@@ -17,6 +17,7 @@ import { hostOf, ticketIdsForTeams } from './ticket-ids';
 import { huddleTicketLabel, redmineIssueLabel } from './ticket-label';
 import { normalizeSource } from './ticket-refs';
 import { PlanUpdate, planUpdateText, timerUpdateText } from './timer-updates-core';
+import { conversationForNewPost } from './conversations';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -147,6 +148,8 @@ export async function postTimerUpdate(action, session, { remember = false, at } 
     const label = audience.label(ids, hostOf(optionalRedmineBaseUrl()));
     const postId = await insertUpdatePost({
       teamId: audience.teamId,
+      // #866: written straight to huddlePosts, so it picks its conversation here.
+      conversationId: await conversationForNewPost(audience.teamId, { at: now }),
       userId: session.userId,
       text: timerUpdateText(action, label),
       at,
