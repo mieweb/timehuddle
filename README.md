@@ -232,6 +232,61 @@ Each user then connects their own account in **Settings → Redmine**.
 
 ## Development
 
+### Run branches side by side
+
+From a Git worktree, `npm run branch` uses the checked-out branch for both the app and the server.
+Each folder runs at most one frontend and one backend. Run `npm run branch -- status` to see
+the live addresses, including servers started with the ordinary development commands.
+One [configuration resolver](scripts/branch-dev-config.mjs) supplies the ports, web and API origins,
+iOS bundle ID, display name and URL scheme. A short hash distinguishes names such as
+`feature/pulse` and `feature-pulse`. Linked worktrees share a port registry in Git's common
+directory, so restarting a branch reuses its addresses.
+
+Use Node 24, a running local Docker engine and Meteor. In a fresh app worktree run `npm ci`.
+In a server worktree also run `git submodule update --init vendor/meteor-wormhole` and
+`npm ci --prefix meteor-backend`.
+
+```bash
+npm run branch -- status           # show what is running in the selected folders
+npm run branch -- config           # show reserved branch ports and app build settings
+npm run branch -- server           # start Meteor and a dedicated Mongo replica set
+npm run branch -- web              # start the frontend, including its Pulse return pages
+npm run branch -- ios --simulator   # build the app for Simulator
+npm run branch -- ios              # build for iPhone using local signing assets
+```
+
+To test your current app branch against the server from the `main` worktree, select it once
+for this shell with `export TIMEHUDDLE_DEV_SERVER=main` and run the same commands. Use
+`unset TIMEHUDDLE_DEV_SERVER` to switch back. For one command you can also pass
+`--app feature/pulse --server main`. Both branches must be checked out. For native builds,
+the selected app branch must include the branch-build changes.
+
+Each app/server pair gets its own Home Screen app, deep-link scheme and browser origin.
+To switch the frontend in a folder to another backend, stop its current frontend first.
+Use `stop-web` with the original pairing for branch-managed frontends, or stop the original
+development command for a manually started frontend. Separate worktrees can run concurrently.
+Run Playwright's dedicated test frontend in a separate worktree when keeping a development
+frontend running during the tests.
+For a ticket, the native link is `<scheme>://open/app/tickets/<id>`, and Pulse's HTTP
+return address is `<webUrl>/app/tickets/<id>`. Each server branch owns its Mongo data,
+uploads and recordings. Apps targeting the same server see the same records. Server-generated
+links such as password resets use that server branch's own frontend origin.
+
+The default host is a private IPv4 address on this machine. Set `TIMEHUDDLE_DEV_HOST` or
+pass `--host` to select the interface reachable from your phone. Use `127.0.0.1` for
+Mac/Simulator-only runs. A wildcard development provisioning profile can sign every branch
+app on the same team. The local iPhone build omits the push entitlement so the wildcard works.
+Use a development role or password for native branch sign-in. Branch builds have OTA updates
+disabled and stage Xcode inputs and outputs in their own directory. The `ios` command
+prints the built app's path.
+
+```bash
+npm run branch -- stop-web         # stop this pair's frontend
+npm run branch -- stop-server      # stop this server for all its clients, retaining its data
+```
+
+Stop the branch's services before removing its worktree.
+
 ### Commands
 
 ```bash

@@ -112,14 +112,17 @@ describe('dev quick login', () => {
     await closeDb();
   });
 
-  it('creates the fixture on first use and reuses it afterwards', async () => {
+  it('shares the fixture across simultaneous first sign-ins and reuses it afterwards', async () => {
     expect(await findFixture(FIXTURES.member.email)).toBeNull();
 
-    const first = await quickLogin('member');
+    const [first, concurrent] = await Promise.all([quickLogin('member'), quickLogin('member')]);
     const created = await findFixture(FIXTURES.member.email);
     expect(created).not.toBeNull();
     expect(created!.emails[0].verified).toBe(true);
     expect(first.token).toBeTruthy();
+    expect(concurrent.id).toBe(first.id);
+    expect(concurrent.token).toBeTruthy();
+    expect(concurrent.token).not.toBe(first.token);
 
     const second = await quickLogin('member');
     expect(second.id).toBe(first.id);
