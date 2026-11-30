@@ -8,6 +8,7 @@
 #   phone.sh deploy [dev|prod]       web build → cap sync → xcodebuild → install → launch
 #   phone.sh launch                  relaunch the installed app
 #   phone.sh shot [PATH.png]         screenshot (no screen sharing; camera/mic stay free)
+#   phone.sh touch                   renew the lock; fails if this session lost it
 #   phone.sh release [--force]       free the lock (Device Hub stays open)
 #
 # Env:
@@ -19,11 +20,13 @@
 # sees the same one. A lock is stale when its owner process (the agent session's PID,
 # captured once at acquire and kept on every renewal) has exited or it has not been
 # touched for STALE_MINUTES; a stale lock may be taken over, and a watchdog started
-# at acquire frees it once the owner exits. Every change to a lock file happens under
-# a short per-device guard, and each lock carries a generation token so a watchdog
-# only ever frees the lock it was started for. Device Hub is never quit:
-# the user keeps it open. Screen sharing ends when the agent ends its Xcode MCP
-# DeviceInteraction session (or the session's mcpbridge process exits with it).
+# at acquire frees it once the owner exits. Xcode MCP taps and typing never run this
+# script, so the agent calls `phone.sh touch` around them to keep the lock fresh.
+# Every change to a lock file happens under a short per-device flock guard, and each
+# lock carries a generation token so a watchdog only ever frees the lock it was
+# started for. Device Hub is never quit: the user keeps it open. Screen sharing ends
+# when the agent ends its Xcode MCP DeviceInteraction session (or the session's
+# mcpbridge process exits with it).
 
 set -euo pipefail
 
@@ -84,20 +87,31 @@ session_pid() {
   echo "$PPID"
 }
 
-# A per-device guard (mkdir is atomic) serializes acquire, renew and release, so two
-# sessions can't both take over the same stale lock or delete each other's.
+# A per-device guard serializes acquire, renew and release, so two sessions can't both
+# take over the same stale lock or delete each other's. It is a kernel flock(2) on fd 9:
+# python3 takes it on the descriptor this shell opened, and it stays held until the
+# shell closes fd 9 (guard_drop) or exits. A killed holder frees it with no stale guard
+# left behind, so no waiter ever has to guess that a guard is abandoned and remove it.
+GUARD_FD_OPEN=0
 guard_take() {
-  local guard="$LOCK_FILE.guard" tries=0 mtime
-  until mkdir "$guard" 2>/dev/null; do
-    # A guard is held for milliseconds; one older than a minute was left by a killed process.
-    mtime="$(stat -f %m "$guard" 2>/dev/null || now)"
-    if (( $(now) - mtime > 60 )); then rmdir "$guard" 2>/dev/null || true; continue; fi
-    (( ++tries > 300 )) && die "timed out waiting for the lock guard on $DEVICE_NAME"
-    sleep 0.1
-  done
-  trap 'rmdir "$LOCK_FILE.guard" 2>/dev/null || true' EXIT
+  local guard="$LOCK_FILE.flock"
+  [[ -e "$guard" ]] || { : >>"$guard" && chmod 666 "$guard"; } 2>/dev/null || true
+  exec 9>>"$guard" || die "cannot open the lock guard $guard"
+  GUARD_FD_OPEN=1
+  python3 -I -c '
+import fcntl, sys, time
+deadline = time.monotonic() + 30
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() > deadline:
+            sys.exit(1)
+        time.sleep(0.1)
+' || die "timed out waiting for the lock guard on $DEVICE_NAME"
 }
-guard_drop() { rmdir "$LOCK_FILE.guard" 2>/dev/null || true; trap - EXIT; }
+guard_drop() { (( GUARD_FD_OPEN )) && exec 9>&-; GUARD_FD_OPEN=0; }
 
 lock_get() { [[ -f "$LOCK_FILE" ]] && sed -n "s/^$1=//p" "$LOCK_FILE" | head -1; }
 
@@ -262,6 +276,9 @@ case "$cmd" in
     ;;
   deploy) deploy "${1:-dev}" ;;
   launch) launch ;;
+  touch)
+    require_lock
+    echo "Renewed the lock on $DEVICE_NAME." ;;
   shot)
     require_lock
     out="${1:-${TMPDIR:-/tmp}/iphone-$(date +%H%M%S).png}"
@@ -286,5 +303,5 @@ case "$cmd" in
       if lock_is_stale; then rm -f "$LOCK_FILE"; else guard_drop; exit 1; fi
     fi
     guard_drop ;;
-  *) sed -n '2,26p' "$0"; exit 2 ;;
+  *) sed -n '2,29p' "$0"; exit 2 ;;
 esac

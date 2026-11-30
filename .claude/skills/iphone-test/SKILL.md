@@ -54,6 +54,7 @@ $S devices                 # what's connected
 $S acquire                 # exit 3 = BUSY → see "Phone is busy"
 $S deploy dev              # this tree → timecore-dev backend (default)
 $S shot "$SCRATCH/home.png" # then Read the PNG to look at it
+$S touch                   # renew the lock around Xcode MCP taps and typing
 $S release
 ```
 
@@ -84,7 +85,9 @@ used. **Never** delete another session's lock or use `--force` on it.
   `phone.sh acquire --wait 600` polls every 10 s, for at most the number of seconds
   you give it.
 - A lock is **stale** once its owner process has exited or it's gone
-  `STALE_MINUTES` (30) without use. `acquire` takes a stale lock over by itself.
+  `STALE_MINUTES` (30) without use. Every `phone.sh` command renews it, and so
+  does `phone.sh touch` (see "Keep the lock fresh" below). `acquire` takes a stale
+  lock over by itself.
 - Each acquire starts a detached watchdog. It drops the lock within ~30 s of the
   owning Claude process exiting, so a crashed or closed session doesn't leave the
   phone held. That session's `mcpbridge` process exits with it, which should end any
@@ -114,6 +117,11 @@ export --output-dir <dir>`; what follows is its guidance, applied here.
   vite step, so it would install stale web code. End every session with
   `DeviceInteractionEndSession` before `phone.sh release`, because open sessions are
   resource-heavy and hold the device's screen sharing.
+- **Keep the lock fresh:** Xcode MCP calls never go through `phone.sh`, so they
+  don't renew the lock, and after `STALE_MINUTES` (30) without renewal another
+  session may take the phone over. Run `phone.sh touch` right after
+  `DeviceInteractionStartSession` and before every observe/act step. If `touch`
+  fails, you've lost the lock: end the session and stop driving the phone.
 - **Observe, act, observe:** `DeviceEventSynthesize` with an empty
   `interactionCommand` captures a screenshot plus the UI hierarchy. **Tap the
   element's `hitPoint` from the hierarchy, never a position guessed from the
