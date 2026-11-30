@@ -57,7 +57,8 @@ ssh <alias> 'bash -s' <<'EOF'
 set -euo pipefail
 cd ~/timehuddle
 echo "before: $(git log -1 --oneline)"; git status -s
-git fetch origin && git checkout main && git reset --hard origin/main && git clean -fd
+git fetch --no-recurse-submodules origin   # a stale vendor/ui submodule ref fails a recursive fetch
+git checkout main; git reset --hard origin/main; git clean -fd   # separate lines: set -e ignores failures inside && chains
 echo "now:    $(git log -1 --oneline)"
 sudo rm -rf /tmp/dist.prev; sudo cp -a dist /tmp/dist.prev 2>/dev/null || true   # instant rollback copy
 sudo rm -rf node_modules && sudo npm ci --no-audit --no-fund   # see "Why npm ci" below
@@ -88,7 +89,8 @@ cd ~/timehuddle
 echo "before: $(git log -1 --oneline)"; git status -s
 TS=$(date -u +%Y%m%dT%H%M%S); mkdir -p ~/backups
 mongodump --quiet --db timecore --out ~/backups/dev_$TS     # cheap safety net
-git fetch origin && git checkout main && git reset --hard origin/main && git clean -fd
+git fetch --no-recurse-submodules origin   # a stale vendor/ui submodule ref fails a recursive fetch
+git checkout main; git reset --hard origin/main; git clean -fd   # separate lines: set -e ignores failures inside && chains
 echo "now:    $(git log -1 --oneline)"
 sudo bash scripts/install-ffmpeg.sh || echo "⚠ keeping current ffmpeg"
 sudo rm -rf node_modules && sudo npm ci --no-audit --no-fund
@@ -165,7 +167,9 @@ only if the change affects media, and check `df -h` first, since the disk is ~80
 
 ```bash
 mkdir -p ~/timehuddle-backups/prod
-rsync -a timecore-prod:backups/predeploy_<TS> ~/timehuddle-backups/prod/
+# keep it as one tarball: the host has no rsync, and timecore has collections that differ
+# only by case (huddleComments/huddlecomments), which overwrite each other on macOS
+ssh timecore-prod 'cd ~/backups && tar -czf - predeploy_<TS>' > ~/timehuddle-backups/prod/predeploy_<TS>.tgz
 ```
 
 **P3 — Build and switch:**
@@ -174,13 +178,14 @@ rsync -a timecore-prod:backups/predeploy_<TS> ~/timehuddle-backups/prod/
 ssh timecore-prod 'bash -s' <<'EOF'
 set -euo pipefail
 cd ~/timehuddle
-git fetch origin && git checkout main && git reset --hard origin/main && git clean -fd
+git fetch --no-recurse-submodules origin   # a stale vendor/ui submodule ref fails a recursive fetch
+git checkout main; git reset --hard origin/main; git clean -fd   # separate lines: set -e ignores failures inside && chains
 echo "now: $(git log -1 --oneline)"
 cd meteor-backend
 sudo rm -rf prod-build.prev && sudo cp -a prod-build prod-build.prev   # rollback copy
 sudo npm install --no-audit --no-fund
 (cd .. && sudo rm -rf node_modules && sudo npm ci --no-audit --no-fund)
-sudo npm run build:prod                     # several minutes; overwrites prod-build/
+npm run build:prod                          # NOT sudo: meteor refuses root; several minutes; overwrites prod-build/
 (cd prod-build/bundle/programs/server && sudo npm install --omit=dev --no-audit --no-fund)
 sudo pm2 restart timehuddle-meteor && sudo pm2 save
 EOF

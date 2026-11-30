@@ -88,7 +88,7 @@ graph LR
 | -------------------- | ------------------------------------------------------------------------------- |
 | pm2 app              | `timehuddle-frontend`: `npm run serve:dist`, cwd `~/timehuddle`, `PORT=80`      |
 | Backend it points at | `https://timecore-dev.os.mieweb.org` (`.env.production` overrides `.env`)       |
-| Last deploy          | 2026-11-22 → `09bd2aa0` (#877), manual; previous build kept in `/tmp/dist.prev` |
+| Last deploy          | 2026-11-30 → `abfc3007` (#905), manual; previous build kept in `/tmp/dist.prev` |
 | Starts on boot?      | **No.** There's no pm2 startup unit. After a reboot, run `sudo pm2 resurrect`   |
 | Logs                 | `/home/pdharamkar/.pm2/logs/timehuddle-frontend-{out,error}.log`                |
 
@@ -103,7 +103,7 @@ graph LR
 | Starts on boot? | Yes (`pm2-root` enabled)                                                                                                                             |
 | History         | About 3,400 crash restarts between Oct 29 and Nov 2. Stable since then                                                                               |
 | Restart time    | Healthy about 20 s after `pm2 restart` (2026-11-22)                                                                                                  |
-| Last deploy     | 2026-11-22 → `09bd2aa0` (#877), manual, backup `~/backups/dev_20261123T013457`                                                                       |
+| Last deploy     | 2026-11-30 → `abfc3007` (#905), manual, backup `~/backups/dev_20261130T201503`                                                                       |
 
 ### huddle (prod frontend)
 
@@ -112,7 +112,7 @@ graph LR
 | pm2 app              | `timehuddle-frontend`: `node scripts/serve-frontend.mjs`, cwd `~/timehuddle`, `PORT=80` |
 | Backend it points at | `https://timecore-prod.os.mieweb.org` (from `.env`)                                     |
 | Starts on boot?      | **No.** There's no pm2 startup unit                                                     |
-| Live commit (Nov 22) | `ed1d0621` (#863)                                                                       |
+| Live commit          | 2026-11-30 → `abfc3007` (#905), manual; previous build in `/tmp/dist.prev`              |
 
 ### betahuddle (beta frontend)
 
@@ -134,8 +134,8 @@ graph LR
 | Files                  | `meteor-backend/uploads` (17 MB), `meteor-backend/data/videos` (**4 GB**), `/opt/timehuddle/ota-bundles` (180 MB)                                                                 |
 | Cron                   | Daily 08:00 `scripts/daily-engagement-report.js`                                                                                                                                  |
 | Starts on boot?        | Yes (`pm2-root` active)                                                                                                                                                           |
-| Disk                   | **80% used, ~9.6 GB free.** `~/backups` (~8 GB) and `~/th-backup-20261102-2058` (1.6 GB) take a lot of it                                                                         |
-| Live bundle (Nov 22)   | Built 2026-11-17 17:40 UTC from `ed1d0621`, after backup `db_backup_2026-11-17T17-36-18`                                                                                          |
+| Disk                   | 73% used, ~13 GB free (2026-11-30, after pruning `~/backups` to 1.1 GB and removing `~/th-backup-20261102-2058`)                                                                  |
+| Live bundle            | Built 2026-11-30 20:54 UTC from `abfc3007`, after backup `predeploy_2026-11-30T20-50-31` (copy at `~/timehuddle-backups/prod/` on the Mac)                                        |
 
 **CI does not ship backend code to prod.** `deploy_prod` in `main.yml` runs
 `npm install` and `pm2 restart`. That restarts the **old bundle**, because nothing
@@ -143,14 +143,16 @@ rebuilds `prod-build/`. Use the manual procedure in SKILL.md for real backend ch
 
 #### Existing backups on timecore-prod (`~/backups`)
 
-| Pattern                                   | What it is                                                                             | Size   |
-| ----------------------------------------- | -------------------------------------------------------------------------------------- | ------ |
-| `db_backup_<ISO>/mongodb/timecore/*.bson` | `mongodump --db timecore`                                                              | ~20 MB |
-| `full_backup_<ISO>/`                      | `mongodb/` + `uploads/` + `data/videos` + `ecosystem.config.cjs` + `app-source.tar.gz` | ~1 GB  |
-| `timecore_*`, `pre_*`, `env_backup_*`     | older one-offs from the July migration                                                 | small  |
+Pruned on 2026-11-30. What's left:
 
-All of them sit on the same container as the database. If the container is lost, so are
-the backups. Pull a copy off the host (SKILL.md step P2).
+| Backup                             | What it is                                                                                    | Size   |
+| ---------------------------------- | --------------------------------------------------------------------------------------------- | ------ |
+| `predeploy_2026-11-30T20-50-31/`   | all dbs (`mongodump`, no `--db`) + uploads + pm2 env + git head, before the `abfc3007` deploy | 37 MB  |
+| `db_backup_2026-11-23T17-48-33/`   | `mongodump --db timecore`                                                                     | ~20 MB |
+| `full_backup_2026-10-13T12-52-08/` | `mongodb/` + `uploads/` + `data/videos` + `ecosystem.config.cjs` + `app-source.tar.gz`        | ~1 GB  |
+
+These sit on the same container as the database. If the container is lost, so are the
+backups. Only `predeploy_2026-11-30T20-50-31` has an off-host copy (SKILL.md step P2).
 
 ## CI status (Nov 22)
 
