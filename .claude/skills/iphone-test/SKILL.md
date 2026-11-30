@@ -65,9 +65,12 @@ $S release
   against a local backend, use the existing `npm run dev:ios` (Xcode, pm2, LAN IP)
   instead.
 - **What you get:** a Debug build of this tree, signed automatically (team
-  `X5873NL7XM`). The OTA updater is **off** (`OTA_CHANNEL=local`), so a newer
-  published testflight/production bundle can't silently replace what you are
-  testing. Say which branch and commit you installed.
+  `X5873NL7XM`). OTA is **off**: `OTA_CHANNEL=local` stops the native updater, and
+  the web build uses Vite mode `device-dev`/`device-prod` rather than
+  `testflight`/`production` so the forced-update gate never runs. A newer published
+  bundle can't replace what you are testing. One side effect: `prod` builds show the
+  Settings sections hidden in a real production build. Say which branch and commit
+  you installed.
 - `deploy` takes about 1–3 min (vite build, then xcodebuild). On failure it prints
   the `error:` lines and the full log path. Still release the phone.
 - `phone.sh launch` relaunches the app without rebuilding.
@@ -89,7 +92,8 @@ used. **Never** delete another session's lock or use `--force` on it.
   afterwards, ask the user to click **Stop Screen Sharing**.
 - **Subagents:** the lock owner is `$CLAUDE_CODE_SESSION_ID`. When you hand phone
   work to a subagent, pass `PHONE_LOCK_OWNER=<your token>` so it acts under your
-  lock instead of fighting it. Only one agent drives the phone at a time.
+  lock instead of fighting it. The lock keeps the PID of the session that acquired
+  it, so a subagent's commands never tie it to their own short-lived process. Only one agent drives the phone at a time.
 - Two sessions in the **same worktree** also share `dist/` and `ios/App/App/public`.
   The lock serializes phone builds, but it can't stop a plain `npm run build` in that
   tree. Use separate worktrees for parallel work.

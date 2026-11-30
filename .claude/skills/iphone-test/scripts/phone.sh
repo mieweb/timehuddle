@@ -16,9 +16,12 @@
 #                      main session's token to a subagent so it acts under the same lock)
 #
 # The lock lives in /Users/Shared so every macOS user and every worktree on this Mac
-# sees the same one. A lock is stale when its owner process (CLAUDE_PID) has exited or
-# it has not been touched for STALE_MINUTES; a stale lock may be taken over, and a
-# watchdog started at acquire frees it once the owner exits. Device Hub is never quit:
+# sees the same one. A lock is stale when its owner process (the agent session's PID,
+# captured once at acquire and kept on every renewal) has exited or it has not been
+# touched for STALE_MINUTES; a stale lock may be taken over, and a watchdog started
+# at acquire frees it once the owner exits. Every change to a lock file happens under
+# a short per-device guard, and each lock carries a generation token so a watchdog
+# only ever frees the lock it was started for. Device Hub is never quit:
 # the user keeps it open. Screen sharing ends when the agent ends its Xcode MCP
 # DeviceInteraction session (or the session's mcpbridge process exits with it).
 
@@ -31,7 +34,6 @@ SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 ROOT_DIR="$(cd "$(dirname "$SELF")/../../../.." && pwd)"
 REENTRANT=0
 OWNER="${PHONE_LOCK_OWNER:-${CLAUDE_CODE_SESSION_ID:-$USER-$PPID}}"
-OWNER_PID="${CLAUDE_PID:-$PPID}"
 
 die() { echo "phone.sh: $*" >&2; exit 1; }
 now() { date +%s; }
@@ -69,6 +71,34 @@ resolve_device() {
 }
 
 # ── Lock ──────────────────────────────────────────────────────────────────────
+# The agent session's PID: CLAUDE_PID, else the nearest `claude` ancestor, else the
+# caller. Read only when a lock is first taken, never on renewal.
+session_pid() {
+  [[ -n "${CLAUDE_PID:-}" ]] && { echo "$CLAUDE_PID"; return; }
+  local p="$PPID" comm
+  while [[ -n "$p" ]] && (( p > 1 )); do
+    comm="$(ps -o comm= -p "$p" 2>/dev/null)" || break
+    [[ "${comm##*/}" == claude ]] && { echo "$p"; return; }
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')" || break
+  done
+  echo "$PPID"
+}
+
+# A per-device guard (mkdir is atomic) serializes acquire, renew and release, so two
+# sessions can't both take over the same stale lock or delete each other's.
+guard_take() {
+  local guard="$LOCK_FILE.guard" tries=0 mtime
+  until mkdir "$guard" 2>/dev/null; do
+    # A guard is held for milliseconds; one older than a minute was left by a killed process.
+    mtime="$(stat -f %m "$guard" 2>/dev/null || now)"
+    if (( $(now) - mtime > 60 )); then rmdir "$guard" 2>/dev/null || true; continue; fi
+    (( ++tries > 300 )) && die "timed out waiting for the lock guard on $DEVICE_NAME"
+    sleep 0.1
+  done
+  trap 'rmdir "$LOCK_FILE.guard" 2>/dev/null || true' EXIT
+}
+guard_drop() { rmdir "$LOCK_FILE.guard" 2>/dev/null || true; trap - EXIT; }
+
 lock_get() { [[ -f "$LOCK_FILE" ]] && sed -n "s/^$1=//p" "$LOCK_FILE" | head -1; }
 
 lock_is_stale() {
@@ -87,12 +117,13 @@ lock_describe() {
 }
 
 lock_write() {
-  local acquired="${1:-$(now)}" tmp
+  local acquired="$1" pid="$2" gen="$3" tmp
   tmp="$(mktemp "$LOCK_DIR/.tmp.XXXXXX")"
   cat >"$tmp" <<EOF
 owner=$OWNER
 user=$USER
-pid=$OWNER_PID
+pid=$pid
+gen=$gen
 tree=$ROOT_DIR
 branch=$(git -C "$ROOT_DIR" branch --show-current 2>/dev/null || echo '?')
 device=$DEVICE_NAME
@@ -103,41 +134,52 @@ EOF
   printf '%s' "$tmp"
 }
 
+# Refresh `touched`, keeping the owner PID and generation captured at acquire, so a
+# subagent acting under PHONE_LOCK_OWNER never rebinds the lock to its own process.
+# Call with the guard held.
+lock_renew() {
+  local tmp
+  tmp="$(lock_write "$(lock_get acquired)" "$(lock_get pid)" "$(lock_get gen)")"
+  mv -f "$tmp" "$LOCK_FILE"
+}
+
 try_acquire() {
   mkdir -p "$LOCK_DIR" 2>/dev/null && chmod 777 "$LOCK_DIR" 2>/dev/null || true
-  local tmp
+  local tmp rc=1
+  guard_take
   if [[ -f "$LOCK_FILE" && "$(lock_get owner)" == "$OWNER" ]]; then
-    tmp="$(lock_write "$(lock_get acquired)")"; mv -f "$tmp" "$LOCK_FILE"
-    REENTRANT=1; return 0
+    lock_renew; REENTRANT=1; rc=0
+  else
+    if [[ -f "$LOCK_FILE" ]] && lock_is_stale; then
+      echo "Taking over a stale lock on $DEVICE_NAME:"; lock_describe
+      rm -f "$LOCK_FILE"
+    fi
+    tmp="$(lock_write "$(now)" "$(session_pid)" "$(now)-$$-$RANDOM")"
+    # ln is atomic and fails if the target exists: a second line of defence behind the guard.
+    if ln "$tmp" "$LOCK_FILE" 2>/dev/null; then rc=0; fi
+    rm -f "$tmp"
   fi
-  if [[ -f "$LOCK_FILE" ]] && lock_is_stale; then
-    echo "Taking over a stale lock on $DEVICE_NAME:"; lock_describe
-    rm -f "$LOCK_FILE"
-  fi
-  tmp="$(lock_write)"
-  # ln is atomic and fails if the target exists: the first session to link wins.
-  if ln "$tmp" "$LOCK_FILE" 2>/dev/null; then rm -f "$tmp"; return 0; fi
-  rm -f "$tmp"; return 1
+  guard_drop
+  return "$rc"
 }
 
 require_lock() {
   resolve_device
+  guard_take
   [[ -f "$LOCK_FILE" && "$(lock_get owner)" == "$OWNER" ]] ||
     die "this session does not hold the lock on $DEVICE_NAME. Run: phone.sh acquire"
-  local tmp; tmp="$(lock_write "$(lock_get acquired)")"; mv -f "$tmp" "$LOCK_FILE"
+  lock_renew
+  guard_drop
 }
 
 start_watchdog() {
   # Detached: releases the phone once the owner process exits or the lock goes stale.
+  # It only ever frees the lock generation it was started for (see _reap).
   nohup bash -c '
-    lock="$1"; owner="$2"; self="$3"
+    lock="$1"; owner="$2"; gen="$3"; self="$4"
     while sleep 30; do
-      [[ -f "$lock" ]] || exit 0
-      [[ "$(sed -n "s/^owner=//p" "$lock")" == "$owner" ]] || exit 0
-      if ! PHONE_LOCK_OWNER="$owner" "$self" _stale-check "$lock"; then continue; fi
-      PHONE_LOCK_OWNER="$owner" IPHONE_DEVICE="$(basename "$lock" .lock)" "$self" release --force >/dev/null 2>&1
-      exit 0
-    done' _ "$LOCK_FILE" "$OWNER" "$SELF" >/dev/null 2>&1 &
+      "$self" _reap "$lock" "$owner" "$gen" && exit 0
+    done' _ "$LOCK_FILE" "$OWNER" "$(lock_get gen)" "$SELF" >/dev/null 2>&1 &
   disown || true
 }
 
@@ -145,8 +187,10 @@ start_watchdog() {
 deploy() {
   local env="${1:-dev}" mode backend app_url
   case "$env" in
-    dev)  mode=testflight; backend=https://timecore-dev.os.mieweb.org;  app_url=https://timehuddledev.os.mieweb.org ;;
-    prod) mode=production; backend=https://timecore-prod.os.mieweb.org; app_url=https://huddle.os.mieweb.org ;;
+    # Not "testflight"/"production": src/lib/ota.ts maps those modes to an OTA channel
+    # and its forced-update gate would swap a published bundle in over this build.
+    dev)  mode=device-dev; backend=https://timecore-dev.os.mieweb.org;  app_url=https://timehuddledev.os.mieweb.org ;;
+    prod) mode=device-prod; backend=https://timecore-prod.os.mieweb.org; app_url=https://huddle.os.mieweb.org ;;
     *) die "env must be dev or prod (local live reload: npm run dev:ios)" ;;
   esac
   require_lock
@@ -156,8 +200,8 @@ deploy() {
   echo "▸ Web build ($env → $backend) from $(git branch --show-current) @ $(git rev-parse --short HEAD)"
   CAPACITOR=1 VITE_TIMECORE_URL="$backend" VITE_PUBLIC_APP_URL="$app_url" \
     npx vite build --mode "$mode" --logLevel warn
-  # OTA_CHANNEL=local turns the updater off, so the phone keeps running this exact
-  # build instead of swapping in a newer published bundle in the background.
+  # OTA_CHANNEL=local turns the native updater off and the device-* mode above turns
+  # the web forced-update gate off, so the phone keeps running this exact build.
   OTA_CHANNEL=local npx cap sync ios >/dev/null
   python3 scripts/patch-ios-spm.py
   # A build number of its own (CFBundleVersion 13 → 13.<epoch>). The updater only
@@ -173,7 +217,8 @@ deploy() {
   if ! xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
       -destination "id=$DEVICE_UDID" -derivedDataPath ios/App/build/device \
       -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$build_number" build >"$log" 2>&1; then
-    grep -E "error:" "$log" | head -20 >&2
+    # Best effort: no `error:` line (or head closing the pipe) must not skip the log path.
+    { grep -E "error:" "$log" | head -20 >&2; } || true
     die "xcodebuild failed; full log: $log"
   fi
   require_lock
@@ -224,12 +269,22 @@ case "$cmd" in
     echo "$out" ;;
   release)
     resolve_device any
+    guard_take
     if [[ -f "$LOCK_FILE" && "$(lock_get owner)" != "$OWNER" && "${1:-}" != "--force" ]]; then
+      guard_drop
       echo "Not releasing: the lock belongs to another session:" >&2; lock_describe >&2; exit 3
     fi
     rm -f "$LOCK_FILE"
+    guard_drop
     echo "Released $DEVICE_NAME." ;;
-  _stale-check)
-    LOCK_FILE="$1"; lock_is_stale ;;
-  *) sed -n '2,22p' "$0"; exit 2 ;;
+  _reap)
+    # Watchdog step. Exit 0 = done watching (lock freed, gone, or now someone else's);
+    # exit 1 = this generation is still live, check again later.
+    LOCK_FILE="$1"; DEVICE_NAME="$(basename "$1" .lock)"
+    guard_take
+    if [[ -f "$LOCK_FILE" && "$(lock_get owner)" == "$2" && "$(lock_get gen)" == "$3" ]]; then
+      if lock_is_stale; then rm -f "$LOCK_FILE"; else guard_drop; exit 1; fi
+    fi
+    guard_drop ;;
+  *) sed -n '2,26p' "$0"; exit 2 ;;
 esac
