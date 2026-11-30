@@ -166,10 +166,11 @@ only if the change affects media, and check `df -h` first, since the disk is ~80
 **P2 — Copy the backup off the host** (to the user's machine, outside the repo):
 
 ```bash
-mkdir -p ~/timehuddle-backups/prod
 # keep it as one tarball: the host has no rsync, and timecore has collections that differ
-# only by case (huddleComments/huddlecomments), which overwrite each other on macOS
-ssh timecore-prod 'cd ~/backups && tar -czf - predeploy_<TS>' > ~/timehuddle-backups/prod/predeploy_<TS>.tgz
+# only by case (huddleComments/huddlecomments), which overwrite each other on macOS.
+# The archive holds the database and P1's env secrets, so keep it owner-only (0700/0600).
+mkdir -p ~/timehuddle-backups/prod && chmod 700 ~/timehuddle-backups ~/timehuddle-backups/prod
+(umask 077; ssh timecore-prod 'cd ~/backups && tar -czf - predeploy_<TS>' > ~/timehuddle-backups/prod/predeploy_<TS>.tgz)
 ```
 
 **P3 — Build and switch:**
