@@ -9,7 +9,8 @@
 #   phone.sh launch                  relaunch the installed app
 #   phone.sh shot [PATH.png]         screenshot (no screen sharing; camera/mic stay free)
 #   phone.sh touch                   renew the lock; fails if this session lost it
-#   phone.sh release [--force]       free the lock (Device Hub stays open)
+#   phone.sh release [--force]       free this session's locks (Device Hub stays open);
+#                                    --force or IPHONE_DEVICE frees that one device
 #
 # Env:
 #   IPHONE_DEVICE      UDID or device name; default = the only connected physical device
@@ -114,20 +115,30 @@ while True:
 guard_drop() { (( GUARD_FD_OPEN )) && exec 9>&-; GUARD_FD_OPEN=0; }
 
 lock_get() { [[ -f "$LOCK_FILE" ]] && sed -n "s/^$1=//p" "$LOCK_FILE" | head -1; }
+# Lock files are world-writable, and Bash arithmetic runs command substitutions inside
+# array subscripts, so a numeric field reaches $(( )) or ps only as plain digits.
+lock_num() {
+  local v; v="$(lock_get "$1")"
+  [[ "$v" =~ ^[0-9]{1,12}$ ]] && echo "$v" || true
+}
 
 lock_is_stale() {
   local pid touched
-  pid="$(lock_get pid)"; touched="$(lock_get touched)"
+  pid="$(lock_num pid)"; touched="$(lock_num touched)"
   # ps, not kill -0: kill -0 fails on another macOS user's live process.
   [[ -n "$pid" ]] && ! ps -p "$pid" >/dev/null 2>&1 && return 0
-  [[ -n "$touched" ]] && (( $(now) - touched > STALE_MINUTES * 60 )) && return 0
+  # Every lock this script writes has a numeric `touched`; one without is malformed.
+  [[ -z "$touched" ]] && return 0
+  (( $(now) - touched > STALE_MINUTES * 60 )) && return 0
   return 1
 }
 
 lock_describe() {
-  echo "  owner:   $(lock_get owner) (user $(lock_get user), pid $(lock_get pid))"
+  echo "  owner:   $(lock_get owner) (user $(lock_get user), pid $(lock_num pid))"
   echo "  tree:    $(lock_get tree) [$(lock_get branch)]"
-  echo "  since:   $(date -r "$(lock_get acquired)" '+%H:%M:%S'), last used $(( ($(now) - $(lock_get touched)) / 60 )) min ago"
+  local acquired touched
+  acquired="$(lock_num acquired)"; touched="$(lock_num touched)"
+  echo "  since:   $(date -r "${acquired:-0}" '+%H:%M:%S'), last used $(( ($(now) - ${touched:-0}) / 60 )) min ago"
 }
 
 lock_write() {
@@ -153,7 +164,7 @@ EOF
 # Call with the guard held.
 lock_renew() {
   local tmp
-  tmp="$(lock_write "$(lock_get acquired)" "$(lock_get pid)" "$(lock_get gen)")"
+  tmp="$(lock_write "$(lock_num acquired)" "$(lock_num pid)" "$(lock_get gen)")"
   mv -f "$tmp" "$LOCK_FILE"
 }
 
@@ -216,7 +227,9 @@ deploy() {
     npx vite build --mode "$mode" --logLevel warn
   # OTA_CHANNEL=local turns the native updater off and the device-* mode above turns
   # the web forced-update gate off, so the phone keeps running this exact build.
-  OTA_CHANNEL=local npx cap sync ios >/dev/null
+  # An exported CAPACITOR_SERVER_URL (live reload) would make capacitor.config.ts point
+  # the app at that server instead of this dist/; empty turns it off.
+  CAPACITOR_SERVER_URL= OTA_CHANNEL=local npx cap sync ios >/dev/null
   python3 scripts/patch-ios-spm.py
   # A build number of its own (CFBundleVersion 13 → 13.<epoch>). The updater only
   # drops a downloaded OTA bundle and boots the built-in one when the build number
@@ -285,6 +298,23 @@ case "$cmd" in
     xcrun devicectl device capture screenshot -d "$DEVICE_UDID" --destination "$out" -q
     echo "$out" ;;
   release)
+    if [[ -z "${IPHONE_DEVICE:-}" && "${1:-}" != "--force" ]]; then
+      # Free every lock this owner holds, found by owner rather than by which phone is
+      # connected now: the phone it locked may have dropped off while another appeared.
+      released=0
+      for LOCK_FILE in "$LOCK_DIR"/*.lock; do
+        [[ -f "$LOCK_FILE" ]] || continue
+        DEVICE_NAME="$(basename "$LOCK_FILE" .lock)"
+        guard_take
+        if [[ -f "$LOCK_FILE" && "$(lock_get owner)" == "$OWNER" ]]; then
+          DEVICE_NAME="$(lock_get device)"; rm -f "$LOCK_FILE"
+          echo "Released $DEVICE_NAME."; released=1
+        fi
+        guard_drop
+      done
+      (( released )) || echo "This session holds no device lock."
+      exit 0
+    fi
     resolve_device any
     guard_take
     if [[ -f "$LOCK_FILE" && "$(lock_get owner)" != "$OWNER" && "${1:-}" != "--force" ]]; then
@@ -303,5 +333,5 @@ case "$cmd" in
       if lock_is_stale; then rm -f "$LOCK_FILE"; else guard_drop; exit 1; fi
     fi
     guard_drop ;;
-  *) sed -n '2,29p' "$0"; exit 2 ;;
+  *) sed -n '2,30p' "$0"; exit 2 ;;
 esac
