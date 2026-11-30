@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# phone.sh — build, install and inspect TimeHuddle on a USB/Wi-Fi paired iPhone,
+# with a per-device lock so concurrent agent sessions never share a phone.
+#
+#   phone.sh devices                 list connected physical iPhones/iPads
+#   phone.sh acquire [--wait SECS]   take the device lock (re-entrant for the owner)
+#   phone.sh status                  who holds the lock
+#   phone.sh deploy [dev|prod]       web build → cap sync → xcodebuild → install → launch
+#   phone.sh launch                  relaunch the installed app
+#   phone.sh shot [PATH.png]         screenshot (no screen sharing; camera/mic stay free)
+#   phone.sh release [--force]       free the lock (Device Hub stays open)
+#
+# Env:
+#   IPHONE_DEVICE      UDID or device name; default = the only connected physical device
+#   PHONE_LOCK_OWNER   lock owner token; default = $CLAUDE_CODE_SESSION_ID (pass the
+#                      main session's token to a subagent so it acts under the same lock)
+#
+# The lock lives in /Users/Shared so every macOS user and every worktree on this Mac
+# sees the same one. A lock is stale when its owner process (CLAUDE_PID) has exited or
+# it has not been touched for STALE_MINUTES; a stale lock may be taken over, and a
+# watchdog started at acquire frees it once the owner exits. Device Hub is never quit:
+# the user keeps it open. Screen sharing ends when the agent ends its Xcode MCP
+# DeviceInteraction session (or the session's mcpbridge process exits with it).
+
+set -euo pipefail
+
+BUNDLE_ID="com.mieweb.timehuddle"
+LOCK_DIR="/Users/Shared/timehuddle/device-locks"
+STALE_MINUTES=30
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+ROOT_DIR="$(cd "$(dirname "$SELF")/../../../.." && pwd)"
+REENTRANT=0
+OWNER="${PHONE_LOCK_OWNER:-${CLAUDE_CODE_SESSION_ID:-$USER-$PPID}}"
+OWNER_PID="${CLAUDE_PID:-$PPID}"
+
+die() { echo "phone.sh: $*" >&2; exit 1; }
+now() { date +%s; }
+
+# ── Device resolution ─────────────────────────────────────────────────────────
+list_devices() {
+  # udid<TAB>name<TAB>tunnelState for physical iOS/iPadOS devices
+  xcrun devicectl list devices -j - 2>/dev/null | python3 -I -c '
+import json, sys
+for d in json.load(sys.stdin)["result"]["devices"]:
+    h, c, p = d["hardwareProperties"], d["connectionProperties"], d["deviceProperties"]
+    if h.get("reality") == "physical" and h.get("platform") in ("iOS", "iPadOS"):
+        print("\t".join([h.get("udid", ""), p.get("name", ""), c.get("tunnelState", "")]))
+'
+}
+
+resolve_device() {
+  local rows match
+  rows="$(list_devices)"
+  if [[ -n "${IPHONE_DEVICE:-}" ]]; then
+    match="$(printf '%s\n' "$rows" | awk -F'\t' -v w="$IPHONE_DEVICE" '$1==w || $2==w' | head -1)"
+    [[ -n "$match" ]] || die "IPHONE_DEVICE='$IPHONE_DEVICE' is not a paired physical device. Run: phone.sh devices"
+  else
+    local connected; connected="$(printf '%s\n' "$rows" | awk -F'\t' '$3=="connected"')"
+    # status/release still work on a sleeping phone: fall back to the paired device.
+    [[ -n "$connected" || "${1:-}" == "any" ]] && rows="${connected:-$rows}" || rows=""
+    [[ -n "$rows" ]] || die "no connected iPhone. Unlock it, keep it on the same Wi-Fi or plug it in, then retry."
+    [[ "$(printf '%s\n' "$rows" | wc -l | tr -d ' ')" == 1 ]] ||
+      die "several devices connected; set IPHONE_DEVICE to one of:"$'\n'"$rows"
+    match="$rows"
+  fi
+  DEVICE_UDID="$(cut -f1 <<<"$match")"
+  DEVICE_NAME="$(cut -f2 <<<"$match")"
+  LOCK_FILE="$LOCK_DIR/$DEVICE_UDID.lock"
+}
+
+# ── Lock ──────────────────────────────────────────────────────────────────────
+lock_get() { [[ -f "$LOCK_FILE" ]] && sed -n "s/^$1=//p" "$LOCK_FILE" | head -1; }
+
+lock_is_stale() {
+  local pid touched
+  pid="$(lock_get pid)"; touched="$(lock_get touched)"
+  # ps, not kill -0: kill -0 fails on another macOS user's live process.
+  [[ -n "$pid" ]] && ! ps -p "$pid" >/dev/null 2>&1 && return 0
+  [[ -n "$touched" ]] && (( $(now) - touched > STALE_MINUTES * 60 )) && return 0
+  return 1
+}
+
+lock_describe() {
+  echo "  owner:   $(lock_get owner) (user $(lock_get user), pid $(lock_get pid))"
+  echo "  tree:    $(lock_get tree) [$(lock_get branch)]"
+  echo "  since:   $(date -r "$(lock_get acquired)" '+%H:%M:%S'), last used $(( ($(now) - $(lock_get touched)) / 60 )) min ago"
+}
+
+lock_write() {
+  local acquired="${1:-$(now)}" tmp
+  tmp="$(mktemp "$LOCK_DIR/.tmp.XXXXXX")"
+  cat >"$tmp" <<EOF
+owner=$OWNER
+user=$USER
+pid=$OWNER_PID
+tree=$ROOT_DIR
+branch=$(git -C "$ROOT_DIR" branch --show-current 2>/dev/null || echo '?')
+device=$DEVICE_NAME
+acquired=$acquired
+touched=$(now)
+EOF
+  chmod 666 "$tmp"
+  printf '%s' "$tmp"
+}
+
+try_acquire() {
+  mkdir -p "$LOCK_DIR" 2>/dev/null && chmod 777 "$LOCK_DIR" 2>/dev/null || true
+  local tmp
+  if [[ -f "$LOCK_FILE" && "$(lock_get owner)" == "$OWNER" ]]; then
+    tmp="$(lock_write "$(lock_get acquired)")"; mv -f "$tmp" "$LOCK_FILE"
+    REENTRANT=1; return 0
+  fi
+  if [[ -f "$LOCK_FILE" ]] && lock_is_stale; then
+    echo "Taking over a stale lock on $DEVICE_NAME:"; lock_describe
+    rm -f "$LOCK_FILE"
+  fi
+  tmp="$(lock_write)"
+  # ln is atomic and fails if the target exists: the first session to link wins.
+  if ln "$tmp" "$LOCK_FILE" 2>/dev/null; then rm -f "$tmp"; return 0; fi
+  rm -f "$tmp"; return 1
+}
+
+require_lock() {
+  resolve_device
+  [[ -f "$LOCK_FILE" && "$(lock_get owner)" == "$OWNER" ]] ||
+    die "this session does not hold the lock on $DEVICE_NAME. Run: phone.sh acquire"
+  local tmp; tmp="$(lock_write "$(lock_get acquired)")"; mv -f "$tmp" "$LOCK_FILE"
+}
+
+start_watchdog() {
+  # Detached: releases the phone once the owner process exits or the lock goes stale.
+  nohup bash -c '
+    lock="$1"; owner="$2"; self="$3"
+    while sleep 30; do
+      [[ -f "$lock" ]] || exit 0
+      [[ "$(sed -n "s/^owner=//p" "$lock")" == "$owner" ]] || exit 0
+      if ! PHONE_LOCK_OWNER="$owner" "$self" _stale-check "$lock"; then continue; fi
+      PHONE_LOCK_OWNER="$owner" IPHONE_DEVICE="$(basename "$lock" .lock)" "$self" release --force >/dev/null 2>&1
+      exit 0
+    done' _ "$LOCK_FILE" "$OWNER" "$SELF" >/dev/null 2>&1 &
+  disown || true
+}
+
+# ── Build / install ──────────────────────────────────────────────────────────
+deploy() {
+  local env="${1:-dev}" mode backend app_url
+  case "$env" in
+    dev)  mode=testflight; backend=https://timecore-dev.os.mieweb.org;  app_url=https://timehuddledev.os.mieweb.org ;;
+    prod) mode=production; backend=https://timecore-prod.os.mieweb.org; app_url=https://huddle.os.mieweb.org ;;
+    *) die "env must be dev or prod (local live reload: npm run dev:ios)" ;;
+  esac
+  require_lock
+  cd "$ROOT_DIR"
+  # shellcheck disable=SC1091
+  [[ -s "$HOME/.nvm/nvm.sh" ]] && { source "$HOME/.nvm/nvm.sh" >/dev/null; nvm use >/dev/null; }
+  echo "▸ Web build ($env → $backend) from $(git branch --show-current) @ $(git rev-parse --short HEAD)"
+  CAPACITOR=1 VITE_TIMECORE_URL="$backend" VITE_PUBLIC_APP_URL="$app_url" \
+    npx vite build --mode "$mode" --logLevel warn
+  # OTA_CHANNEL=local turns the updater off, so the phone keeps running this exact
+  # build instead of swapping in a newer published bundle in the background.
+  OTA_CHANNEL=local npx cap sync ios >/dev/null
+  python3 scripts/patch-ios-spm.py
+  # A build number of its own (CFBundleVersion 13 → 13.<epoch>). The updater only
+  # drops a downloaded OTA bundle and boots the built-in one when the build number
+  # changes, so without this a bundle a TestFlight install fetched keeps running
+  # over every debug build installed after it.
+  local base_build build_number
+  base_build="$(sed -n 's/.*CURRENT_PROJECT_VERSION = \([0-9]*\);.*/\1/p' \
+    ios/App/App.xcodeproj/project.pbxproj | head -1)"
+  build_number="${base_build:-1}.$(date +%s)"
+  echo "▸ Xcode build $build_number for $DEVICE_NAME"
+  local log; log="$(mktemp -t phone-xcodebuild).log"
+  if ! xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+      -destination "id=$DEVICE_UDID" -derivedDataPath ios/App/build/device \
+      -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$build_number" build >"$log" 2>&1; then
+    grep -E "error:" "$log" | head -20 >&2
+    die "xcodebuild failed; full log: $log"
+  fi
+  require_lock
+  echo "▸ Install"
+  xcrun devicectl device install app -d "$DEVICE_UDID" -q \
+    ios/App/build/device/Build/Products/Debug-iphoneos/App.app
+  launch
+}
+
+launch() {
+  require_lock
+  xcrun devicectl device process launch -d "$DEVICE_UDID" --terminate-existing -q "$BUNDLE_ID"
+  echo "▸ Launched $BUNDLE_ID on $DEVICE_NAME"
+}
+
+# ── Commands ──────────────────────────────────────────────────────────────────
+cmd="${1:-status}"; shift || true
+case "$cmd" in
+  devices)
+    list_devices | awk -F'\t' '{printf "%-28s %-26s %s\n", $2, $1, $3}' ;;
+  acquire)
+    wait_s=0; [[ "${1:-}" == "--wait" ]] && wait_s="${2:-0}"
+    resolve_device
+    deadline=$(( $(now) + wait_s ))
+    until try_acquire; do
+      if (( $(now) >= deadline )); then
+        echo "BUSY: $DEVICE_NAME is in use by another session:" >&2; lock_describe >&2
+        exit 3
+      fi
+      sleep 10
+    done
+    (( REENTRANT )) || start_watchdog
+    echo "Locked $DEVICE_NAME ($DEVICE_UDID) for owner $OWNER" ;;
+  status)
+    resolve_device any
+    if [[ -f "$LOCK_FILE" ]]; then
+      echo "$DEVICE_NAME is LOCKED$(lock_is_stale && echo ' (stale)'):"; lock_describe
+    else
+      echo "$DEVICE_NAME is free."
+    fi
+    ;;
+  deploy) deploy "${1:-dev}" ;;
+  launch) launch ;;
+  shot)
+    require_lock
+    out="${1:-${TMPDIR:-/tmp}/iphone-$(date +%H%M%S).png}"
+    xcrun devicectl device capture screenshot -d "$DEVICE_UDID" --destination "$out" -q
+    echo "$out" ;;
+  release)
+    resolve_device any
+    if [[ -f "$LOCK_FILE" && "$(lock_get owner)" != "$OWNER" && "${1:-}" != "--force" ]]; then
+      echo "Not releasing: the lock belongs to another session:" >&2; lock_describe >&2; exit 3
+    fi
+    rm -f "$LOCK_FILE"
+    echo "Released $DEVICE_NAME." ;;
+  _stale-check)
+    LOCK_FILE="$1"; lock_is_stale ;;
+  *) sed -n '2,22p' "$0"; exit 2 ;;
+esac
