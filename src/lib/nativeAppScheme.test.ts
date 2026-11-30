@@ -38,4 +38,16 @@ describe('native app identity', () => {
     vi.stubEnv('VITE_NATIVE_APP_SCHEME', 'timehuddle://auth');
     await expect(import('./nativeAppScheme')).rejects.toThrow('lowercase URL scheme');
   });
+
+  it('pairs Pulse with a callback to this branch build', async () => {
+    vi.stubEnv('VITE_NATIVE_APP_SCHEME', 'timehuddle-dev-feature-a');
+    const { buildPulseLink } = await import('../features/pulse-upload/pulseLinks');
+    const link = buildPulseLink(
+      { videoid: 'clip', uploadToken: 'test' },
+      { nativePath: '/app/tickets/abc?team=own' },
+    );
+    expect(new URLSearchParams(new URL(link).hash.slice(1)).get('nativeReturn')).toBe(
+      'timehuddle-dev-feature-a://open/app/tickets/abc?team=own',
+    );
+  });
 });

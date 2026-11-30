@@ -267,8 +267,12 @@ Use `stop-web` with the original pairing for branch-managed frontends, or stop t
 development command for a manually started frontend. Separate worktrees can run concurrently.
 Run Playwright's dedicated test frontend in a separate worktree when keeping a development
 frontend running during the tests.
-For a ticket, the native link is `<scheme>://open/app/tickets/<id>`, and Pulse's HTTP
-return address is `<webUrl>/app/tickets/<id>`. Each server branch owns its Mongo data,
+When the native app opens Pulse from a ticket, it sends `<scheme>://open/app/tickets/<id>`
+in the proposed `nativeReturn` field, preserving the team query when present. Opening that
+callback after an upload requires [Pulse support](https://github.com/mieweb/pulse/issues/347).
+A phone browser sends the ticket's web address in `return`. Desktop QR links omit both fields.
+
+Each server branch owns its Mongo data,
 uploads and recordings. Apps targeting the same server see the same records. Server-generated
 links such as password resets use that server branch's own frontend origin.
 
