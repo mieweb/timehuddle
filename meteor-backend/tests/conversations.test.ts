@@ -156,6 +156,60 @@ describe('workdays run from one huddle start to the next', () => {
     expect(await openWorkdays()).toHaveLength(1);
   });
 
+  describe('clocking in starts the huddle', () => {
+    const clockIn = (params: Record<string, unknown> = {}) =>
+      wormhole<{ id: string }>('clock.start', { teamId, dateKey: today(), ...params }, authorJwt);
+    beforeEach(async () => {
+      const db = await getDb();
+      await db.collection('clockevents').deleteMany({ teamId });
+    });
+    afterAll(async () => {
+      const db = await getDb();
+      await db.collection('clockevents').deleteMany({ teamId });
+    });
+
+    it("the first clock-in of a new date closes the old workday, opens today's, and takes the plan with it", async () => {
+      const previous = await startWorkday(shiftDay(today(), -1));
+      // The plan is posted before the clock-in, into the workday open then.
+      const plan = await createPost({ content: { text: 'Plan', mentions: [] } });
+      expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
+
+      expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
+
+      const open = await openWorkdays();
+      expect(open).toHaveLength(1);
+      expect(open[0]).toMatchObject({ dateKey: today(), startedBy: authorUserId });
+      expect(open[0]._id.toHexString()).not.toBe(previous.result.id);
+      expect((await storedPost(plan.result.id)).conversationId).toBe(open[0]._id.toHexString());
+    });
+
+    it('opens the first workday when none is open', async () => {
+      expect((await clockIn()).ok).toBe(true);
+      const open = await openWorkdays();
+      expect(open).toHaveLength(1);
+      expect(open[0].dateKey).toBe(today());
+    });
+
+    it('later clock-ins the same day change nothing', async () => {
+      await startWorkday(shiftDay(today(), -1));
+      expect((await clockIn()).ok).toBe(true);
+      const [first] = await openWorkdays();
+      expect((await clockIn()).ok).toBe(true);
+      const open = await openWorkdays();
+      expect(open).toHaveLength(1);
+      expect(open[0]._id.toHexString()).toBe(first._id.toHexString());
+    });
+
+    it('still clocks in, and starts nothing, with no date or a date it refuses', async () => {
+      const previous = await startWorkday(shiftDay(today(), -1));
+      expect((await clockIn({ dateKey: undefined })).ok).toBe(true);
+      expect((await clockIn({ dateKey: '2099-01-01' })).ok).toBe(true);
+      const open = await openWorkdays();
+      expect(open).toHaveLength(1);
+      expect(open[0]._id.toHexString()).toBe(previous.result.id);
+    });
+  });
+
   it('two people starting at the same moment end with one open workday (R1)', async () => {
     await startWorkday(shiftDay(today(), -1));
     const results = await Promise.all([startWorkday(), startWorkday(), startWorkday()]);

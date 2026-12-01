@@ -51,6 +51,7 @@ import {
   userDisplayName,
 } from './notify-core';
 import { carryOverPins } from './carry-over';
+import { startWorkdayOnClockIn } from './conversations';
 import { endSnoozeUntilClockIn } from './notification-prefs';
 import { emitActivity, ActivityType } from './activity-core';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
@@ -331,10 +332,12 @@ Meteor.methods({
   /**
    * Clock in: close any dangling open events, open a new one, fire
    * side-effects. `at`: when Clock in was pressed (clientTimeOrNow).
+   * `dateKey`: the clocker's local date, which starts the team's Huddle
+   * workday when it hasn't started yet today (#866).
    */
-  async 'clock.start'({ teamId, planPostId, at } = {}) {
+  async 'clock.start'({ teamId, planPostId, at, dateKey } = {}) {
     const identity = await requireIdentity(this);
-    return clockStart(identity.userId, { teamId, planPostId, at });
+    return clockStart(identity.userId, { teamId, planPostId, at, dateKey });
   },
 
   /**
@@ -832,7 +835,10 @@ Meteor.publish('clock.liveForUser', async function (targetUserId) {
  * one, link the just-posted plan (plan-first flow), fire side-effects. Shared
  * by the `clock.start` method and server-side callers (a Pulse plan video).
  */
-export async function clockStart(userId, { teamId, planPostId, reuseOpen = false, at } = {}) {
+export async function clockStart(
+  userId,
+  { teamId, planPostId, reuseOpen = false, at, dateKey } = {}
+) {
   const team = await findUserTeam(userId, teamId);
   if (!team) throw new Meteor.Error('forbidden', 'Not a member of this team');
 
@@ -917,6 +923,12 @@ export async function clockStart(userId, { teamId, planPostId, reuseOpen = false
       planPost = null;
     }
   }
+
+  // The first clock-in of the day starts the team's Huddle workday (#866).
+  // After the plan is linked, so it can move into the new workday with it.
+  await startWorkdayOnClockIn(userId, team, { dateKey, planPostId }).catch((err) =>
+    console.error('[clock] could not start the Huddle workday:', err)
+  );
 
   // Schedule 4h break reminder + 7h45m shift-end reminder.
   scheduleClockJobs(created._id.toHexString(), userId, teamId, now).catch((err) =>

@@ -1935,9 +1935,11 @@ export const clockApi = {
   /**
    * Clock in to a team. Returns the new clock event. `at`: when Clock in was
    * pressed (ms since the epoch), recorded when it's at most 30 minutes old.
+   * `dateKey`: the local date (YYYY-MM-DD), so the first clock-in of a day
+   * starts the team's Huddle workday.
    */
-  start: (teamId: string, planPostId?: string, at?: number) =>
-    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at }),
+  start: (teamId: string, planPostId?: string, at?: number, dateKey?: string) =>
+    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at, dateKey }),
 
   /** Clock out of a team. `at`: when Clock out was pressed, as for `start`. */
   stop: (teamId: string, at?: number) => wormholeCall<ClockEvent>('clock.stop', { teamId, at }),

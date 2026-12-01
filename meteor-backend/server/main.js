@@ -1640,6 +1640,7 @@ Meteor.startup(async () => {
         teamId: { type: 'string' },
         planPostId: { type: 'string', description: 'Link this plan post to the new session' },
         at: { type: 'number', description: 'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old' },
+        dateKey: { type: 'string', description: "The clocker's local date (YYYY-MM-DD); the first clock-in of a new date starts the team's Huddle workday" },
       },
       required: ['teamId'],
     },

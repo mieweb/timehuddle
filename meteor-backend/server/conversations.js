@@ -178,6 +178,35 @@ export async function startWorkday(userId, team, dateKey) {
 }
 
 /**
+ * Clocking in starts the team's day (#866): when no workday is open, or the
+ * open one is dated before the clocker's `dateKey`, today's opens. A plan
+ * posted just before the clock-in joined the workday that was open then, so
+ * it moves to the new one. Does nothing when today's workday is already open
+ * (the first clock-in of the day wins), and never fails a clock-in: a bad
+ * date is refused by the same checks as Start huddle.
+ *
+ * @returns {Promise<object | null>} the workday it started, or null
+ */
+export async function startWorkdayOnClockIn(userId, team, { dateKey, planPostId } = {}) {
+  if (typeof dateKey !== 'string') return null;
+  // The clock's team row comes through Meteor's collections, whose `_id` is a
+  // Mongo.ObjectID: `String()` of it is not the hex id the conversations use.
+  const hexTeam = { ...team, _id: team._id.toHexString?.() ?? String(team._id) };
+  const current = await findOpenWorkday(hexTeam._id);
+  if (current && current.dateKey >= dateKey) return null;
+  const workday = await startWorkday(userId, hexTeam, dateKey);
+  if (current && typeof planPostId === 'string' && /^[a-f0-9]{24}$/i.test(planPostId)) {
+    await rawDb()
+      .collection('huddlePosts')
+      .updateOne(
+        { _id: new ObjectId(planPostId), userId, conversationId: current._id.toHexString() },
+        { $set: { conversationId: workday._id.toHexString() } },
+      );
+  }
+  return workday;
+}
+
+/**
  * The conversation a new post joins, checked (#866 M2).
  *
  * - `conversationId` given: it must be on this team, visible to the author,
