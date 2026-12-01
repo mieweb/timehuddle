@@ -83,6 +83,7 @@ import {
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
 import {
   ConversationMenu,
+  MessageDirectlyButton,
   NewConversationButton,
   StartHuddleButton,
 } from '../features/huddle/ConversationControls';
@@ -179,7 +180,7 @@ const THREAD_BY_LABELS: Record<InboxGrouping, string> = {
   all: 'All',
   conversation: 'Conversation',
   session: 'Session',
-  person: 'Person',
+  person: 'Author',
   ticket: 'Ticket',
 };
 // Must not contain another option's label: e2e picks menu items by name.
@@ -187,7 +188,7 @@ const THREAD_BY_DESCRIPTIONS: Record<InboxGrouping, string> = {
   all: 'Every update in one thread, oldest first',
   conversation: 'Stand-up to stand-up threads, team conversations and direct messages',
   session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
-  person: 'One thread per teammate',
+  person: 'Posts written by one teammate, visible to the whole team',
   ticket: 'Updates grouped by the work item they link to',
 };
 
@@ -1125,6 +1126,13 @@ export default function Huddle() {
     );
     if (workday) setParams({ conversation: conversationThreadId(workday.id) });
   }, [conversationParam, topics, setParams]);
+  // Under Author grouping, another teammate's thread holds their posts for the
+  // whole team; a direct message is the way to write to them alone.
+  const authorId = /^person:(.+)$/.exec(activeConversation?.id ?? '')?.[1];
+  const otherAuthor =
+    threadBy === 'person' && authorId && authorId !== user?.id && authorId !== SYSTEM_PARTICIPANT_ID
+      ? { id: authorId, name: activeConversation?.title ?? '' }
+      : null;
   // An open conversation whose details haven't loaded can't be told from a
   // private one: nothing is sent to it, and Pulse (which only posts to the
   // team) is off in it, as in any private conversation.
@@ -1846,6 +1854,14 @@ export default function Huddle() {
                         teamId={selectedTeamId}
                         openWorkday={openWorkday}
                         onStarted={(workday) => void openTopic(workday.id)}
+                      />
+                    )}
+                    {otherAuthor && (
+                      <MessageDirectlyButton
+                        teamId={selectedTeamId}
+                        personId={otherAuthor.id}
+                        personName={otherAuthor.name}
+                        onOpened={(direct) => void openTopic(direct.id)}
                       />
                     )}
                     {activeTopic && (

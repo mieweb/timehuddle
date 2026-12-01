@@ -102,7 +102,7 @@ test.describe('Huddle inbox filters', () => {
       All: 'Every update in one thread, oldest first',
       Conversation: 'Stand-up to stand-up threads, team conversations and direct messages',
       Session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
-      Person: 'One thread per teammate',
+      Author: 'Posts written by one teammate, visible to the whole team',
       Ticket: 'Updates grouped by the work item they link to',
     };
     for (const [option, description] of Object.entries(descriptions)) {
@@ -110,10 +110,10 @@ test.describe('Huddle inbox filters', () => {
     }
     await page.keyboard.press('Escape');
 
-    await groupInboxBy(page, 'Person');
+    await groupInboxBy(page, 'Author');
     await page.reload();
     await expect(page.getByRole('button', { name: /^Group by:/ })).toHaveAccessibleName(
-      'Group by: Person',
+      'Group by: Author',
       { timeout: 20000 },
     );
   });
@@ -278,9 +278,9 @@ test.describe('Huddle inbox filters', () => {
   }
 
   test('a grouping picked while a post sends is kept when it lands (#854)', async ({ page }) => {
-    const token = await sendHeldFromOlderShift(page, () => groupInboxBy(page, 'Person'));
+    const token = await sendHeldFromOlderShift(page, () => groupInboxBy(page, 'Author'));
     await expect(page.getByRole('button', { name: /^Group by:/ })).toHaveAccessibleName(
-      'Group by: Person',
+      'Group by: Author',
     );
     await expect(inboxMessage(page, token).first()).toBeVisible({ timeout: 20000 });
   });
@@ -411,7 +411,7 @@ test.describe('Huddle inbox filters', () => {
       `${token} ${todayKey()}`, // date
     ];
     // Not Session: the post is made off the clock, so Session leaves it out.
-    for (const option of ['Conversation', 'Person', 'Ticket'] as const) {
+    for (const option of ['Conversation', 'Author', 'Ticket'] as const) {
       await groupInboxBy(page, option);
       for (const query of queries) {
         await inboxSearch(page).fill(query);

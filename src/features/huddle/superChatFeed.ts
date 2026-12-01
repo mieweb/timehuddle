@@ -236,7 +236,8 @@ export const DESTINATION_TEXT = {
     `${open} closed when the next huddle started, so new posts go to ${dest}.`,
   otherConversation: (open: string, dest: string) =>
     `You're reading ${open}, but this post goes to ${dest}.`,
-  otherPerson: (name: string) => `You're reading ${name}'s posts; yours won't show there.`,
+  otherPerson: (name: string) =>
+    `You're reading ${name}'s posts. A post here goes to the whole team, not to ${name}, so it won't show there.`,
   otherTicket:
     'A post shows under the first ticket it links, and this one isn’t linked to this ticket first.',
   search: (query: string) => `Your search “${query}” would hide it.`,

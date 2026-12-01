@@ -45,6 +45,9 @@ export const CONVERSATION_TEXT = {
   kindDirectHint: 'Just you and one teammate',
   nameLabel: 'Name',
   membersLabel: 'Members',
+  messageDirectly: (name: string) => `Message ${name} directly`,
+  messageDirectlyLabel: (name: string) =>
+    `Open your direct message with ${name}. Posts here are visible to the whole team.`,
   personLabel: 'Person',
   personPlaceholder: 'Pick a teammate',
   create: 'Create',
@@ -107,6 +110,63 @@ export function StartHuddleButton({
         aria-label={startedToday ? T.huddleStarted : T.startHuddleLabel}
       >
         {startedToday ? T.huddleStarted : T.startHuddle}
+      </Button>
+      {error && (
+        <Text as="span" variant="destructive" size="xs" role="alert">
+          {error}
+        </Text>
+      )}
+    </span>
+  );
+}
+
+// ─── Message a teammate directly ───────────────────────────────────────────
+
+/**
+ * In a teammate's thread under Author grouping, a post goes to the whole team,
+ * not to them. This opens (or creates) the direct message that does.
+ */
+export function MessageDirectlyButton({
+  teamId,
+  personId,
+  personName,
+  onOpened,
+}: {
+  teamId: string;
+  personId: string;
+  personName: string;
+  onOpened: (conversation: HuddleConversation) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const open = async () => {
+    // A second click while the first is in flight would race the create (#866 R18).
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onOpened(
+        await huddleApi.createConversation({ teamId, kind: 'direct', memberIds: [personId] }),
+      );
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="huddle-message-directly flex items-center gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => void open()}
+        disabled={busy}
+        isLoading={busy}
+        aria-label={T.messageDirectlyLabel(personName)}
+      >
+        {T.messageDirectly(personName)}
       </Button>
       {error && (
         <Text as="span" variant="destructive" size="xs" role="alert">

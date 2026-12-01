@@ -1262,6 +1262,10 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
       reasonsFor({ threadBy: 'person', openThreadId: 'person:user-bob', openThreadTitle: 'Bob' }),
     ).toEqual([expect.stringContaining("Bob's posts")]);
     expect(reasonsFor({ threadBy: 'person', openThreadId: 'person:user-aisha' })).toEqual([]);
+    // It says the post goes to the whole team, not to the person whose thread it is.
+    expect(
+      reasonsFor({ threadBy: 'person', openThreadId: 'person:user-bob', openThreadTitle: 'Bob' }),
+    ).toEqual([expect.stringContaining('whole team')]);
     expect(reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1' })).toHaveLength(1);
     expect(
       reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1', ticketIds: ['t1'] }),
