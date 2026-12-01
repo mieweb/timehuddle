@@ -1614,10 +1614,18 @@ Meteor.methods({
   async 'huddle.getPostsByTicket'({ ticketId } = {}) {
     const identity = await requireIdentity(this);
     if (!ticketId) throw new Meteor.Error('bad-request', 'ticketId is required');
+    // Only teams the caller is on now: a post's audience is fixed when it is
+    // written, so someone who has left a team must not read its private posts.
+    const teams = await rawDb()
+      .collection('teams')
+      .find({ $or: [{ members: identity.userId }, { admins: identity.userId }] }, { projection: { _id: 1 } })
+      .toArray();
+    const teamIds = teams.flatMap((t) => [String(t._id), toId(String(t._id))]);
     const posts = await rawDb()
       .collection('huddlePosts')
       .find({
         ticketIds: ticketId,
+        teamId: { $in: teamIds },
         ...PUBLISHED,
         $and: [visibleTo(identity.userId), audienceFilter(identity.userId)],
       })

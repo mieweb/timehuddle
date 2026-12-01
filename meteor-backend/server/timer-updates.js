@@ -82,6 +82,8 @@ export async function insertUpdatePost({ teamId, userId, text, at }) {
     _id: new ObjectId(),
     teamId,
     userId,
+    // #866: written straight to huddlePosts, so it joins the open workday here.
+    conversationId: (await currentWorkday(teamId, { at: now }))._id.toHexString(),
     content: { text, mentions: [] },
     attachments: [],
     likes: [],
@@ -148,8 +150,6 @@ export async function postTimerUpdate(action, session, { remember = false, at } 
     const label = audience.label(ids, hostOf(optionalRedmineBaseUrl()));
     const postId = await insertUpdatePost({
       teamId: audience.teamId,
-      // #866: written straight to huddlePosts, so it picks its conversation here.
-      conversationId: (await currentWorkday(audience.teamId, { at: now }))._id.toHexString(),
       userId: session.userId,
       text: timerUpdateText(action, label),
       at,

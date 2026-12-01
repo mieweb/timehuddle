@@ -229,12 +229,16 @@ export const DESTINATION_TEXT = {
   inTeam: (team: string, conversation: string) =>
     team ? `${team} › ${conversation}` : conversation,
   newWorkday: 'a new workday',
+  loading: 'Loading this conversation…',
+  unresolved:
+    "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
   closedWorkday: (open: string, dest: string) =>
     `${open} closed when the next huddle started, so new posts go to ${dest}.`,
   otherConversation: (open: string, dest: string) =>
     `You're reading ${open}, but this post goes to ${dest}.`,
   otherPerson: (name: string) => `You're reading ${name}'s posts; yours won't show there.`,
-  otherTicket: 'This thread only shows posts linked to its ticket, and this post isn’t.',
+  otherTicket:
+    'A post shows under the first ticket it links, and this one isn’t linked to this ticket first.',
   search: (query: string) => `Your search “${query}” would hide it.`,
 } as const;
 
@@ -248,7 +252,7 @@ export interface SendView {
   /** The text being sent. */
   text: string;
   viewer: { userId: string; name: string };
-  /** Tickets the post links. */
+  /** Tickets picked for the post, in order; ones linked in its text count after them. */
   ticketIds: string[];
 }
 
@@ -286,8 +290,10 @@ export function reasonsPostWontShow(
       }
       break;
     case 'ticket':
-      if (kind === 'ticket' && !view.ticketIds.includes(key))
+      // The post threads under its first ticket: the picked ones, then those linked in its text.
+      if (kind === 'ticket' && [...view.ticketIds, ...ticketIdsInText(view.text)][0] !== key) {
         reasons.push(DESTINATION_TEXT.otherTicket);
+      }
       break;
     case 'day':
     case 'session':

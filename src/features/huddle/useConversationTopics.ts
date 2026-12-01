@@ -9,7 +9,9 @@ import { toConversationTopics, type ConversationTopics } from './superChatFeed';
  * per team. Posts stream in live but the list doesn't, so when a post names a
  * conversation the list doesn't have yet (a direct conversation someone just
  * opened with you, a workday a teammate just started), the list is fetched
- * again — once per unknown id (#866 R22).
+ * again — once per unknown id (#866 R22). A list that failed to load is
+ * tried again whenever the posts change, and when the page is shown again, so
+ * names also catch up with a rename made elsewhere.
  */
 export function useConversationTopics(
   teamId: string | null,
@@ -22,6 +24,8 @@ export function useConversationTopics(
   const [conversations, setConversations] = useState<HuddleConversation[]>([]);
   // The team the list was last loaded for; until then a post can't be "unknown".
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  // Whether the last load failed: nothing can be called "unknown" then, and the list is asked for again.
+  const failed = useRef(false);
   // Answers for a team the reader has since left are dropped.
   const teamRef = useRef(teamId);
   teamRef.current = teamId;
@@ -36,15 +40,28 @@ export function useConversationTopics(
       if (teamRef.current !== teamId) return;
       setConversations(list);
       setLoadedFor(teamId);
+      failed.current = false;
     } catch (err) {
       // The feed still works without names; the next refresh tries again.
       console.error('[Huddle] Failed to load conversations:', err);
+      if (teamRef.current === teamId) failed.current = true;
     }
   }, [teamId]);
 
   useEffect(() => {
     setConversations([]);
+    setLoadedFor(null);
+    failed.current = false;
     void refresh();
+  }, [refresh]);
+
+  // Coming back to the page: names changed by someone else show up.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refresh]);
 
   const asked = useRef(new Set<string>());
@@ -52,7 +69,12 @@ export function useConversationTopics(
     asked.current = new Set();
   }, [teamId]);
   useEffect(() => {
-    if (!teamId || loadedFor !== teamId) return;
+    if (!teamId) return;
+    if (failed.current) {
+      void refresh();
+      return;
+    }
+    if (loadedFor !== teamId) return;
     const known = new Set(conversations.map((c) => c.id));
     const unknown = posts.find(
       (p) =>

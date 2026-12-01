@@ -17,7 +17,6 @@ import {
   canSee,
   checkStartDateKey,
   cleanLabel,
-  DATE_KEY_RE,
   directKey,
   displayLabel,
   isOpen,
@@ -39,7 +38,13 @@ export const conversationLabelsCollection = () => rawDb().collection('huddleConv
 export async function ensureConversationIndexes() {
   const conversations = conversationsCollection();
   await conversations.createIndex({ teamId: 1, kind: 1, closedAt: 1 });
-  // One direct conversation per pair.
+  // A direct conversation's key began as the pair alone; it now names the team
+  // too, so the same pair can talk on each team they share.
+  await conversations.updateMany(
+    { kind: 'direct', $expr: { $ne: [{ $indexOfBytes: ['$directKey', '$teamId'] }, 0] } },
+    [{ $set: { directKey: { $concat: ['$teamId', ':', '$directKey'] } } }],
+  );
+  // One direct conversation per pair on a team.
   await conversations.createIndex(
     { directKey: 1 },
     { unique: true, partialFilterExpression: { kind: 'direct' } },
@@ -218,7 +223,9 @@ export async function resolvePostConversation(
 export async function currentWorkday(teamId, { postDate, at = new Date() } = {}) {
   const open = await findOpenWorkday(teamId);
   if (open) return open;
-  const dateKey = typeof postDate === 'string' && DATE_KEY_RE.test(postDate) ? postDate : utcDateKey(at);
+  // A date a start-huddle request would refuse (far off, or not real) must not
+  // date the workday, or every later Start huddle would be refused too.
+  const dateKey = checkStartDateKey(postDate, null, at) === null ? postDate : utcDateKey(at);
   return openWorkday(teamId, dateKey, null);
 }
 
@@ -332,7 +339,7 @@ export async function createConversation(userId, team, { kind, label, memberIds 
       ...base,
       label: null,
       memberIds: [userId, others[0]],
-      directKey: directKey(userId, others[0]),
+      directKey: directKey(base.teamId, userId, others[0]),
     };
     try {
       await conversationsCollection().insertOne(row);
@@ -351,13 +358,21 @@ export async function createConversation(userId, team, { kind, label, memberIds 
   return row;
 }
 
+/** Whether `userId` administers `team`: a team admin, or an owner of its organization. */
+async function isTeamAdminOrOrgOwner(team, userId) {
+  if ((team.admins ?? []).includes(userId)) return true;
+  if (!team.orgId) return false;
+  const membership = await rawDb().collection('orgMembers').findOne({ orgId: team.orgId, userId });
+  return membership?.role === 'owner';
+}
+
 /** Change a team conversation's shared name, once. Its creator and team admins only; the last rename wins (#866 R20). */
 export async function renameConversation(userId, conversationId, label) {
   const { row, team } = await requireVisibleConversation(userId, conversationId);
   if (row.kind !== 'group') {
     throw new Meteor.Error('bad-request', 'Only a team conversation has a shared name; set your own name instead');
   }
-  if (row.createdBy !== userId && !(team.admins ?? []).includes(userId)) {
+  if (row.createdBy !== userId && !(await isTeamAdminOrOrgOwner(team, userId))) {
     throw new Meteor.Error('forbidden', 'Only its creator or a team admin can rename it for everyone');
   }
   const { label: name, error } = cleanLabel(label);

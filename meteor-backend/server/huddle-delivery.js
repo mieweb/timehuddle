@@ -267,7 +267,6 @@ export async function deliverScheduledPost(postId, { force = false } = {}) {
   try {
     const conversation = await resolvePostConversation(pending.userId, team, {
       conversationId: pending.conversationId,
-      postDate: pending.postDate,
     });
     conversationId = conversation._id.toHexString();
   } catch (err) {

@@ -1266,6 +1266,10 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     expect(
       reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1', ticketIds: ['t1'] }),
     ).toEqual([]);
+    // A post threads under its first ticket only.
+    expect(
+      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t2', ticketIds: ['t1', 't2'] }),
+    ).toHaveLength(1);
     expect(reasonsFor({ threadBy: 'day', openThreadId: 'day:2026-11-11' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'session', openThreadId: 'session:s1' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'all', openThreadId: 'all:feed' })).toEqual([]);

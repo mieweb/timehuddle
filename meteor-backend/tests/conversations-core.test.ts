@@ -36,12 +36,16 @@ describe('isTeamMember', () => {
 
 describe('directKey', () => {
   it('is the same whichever person starts it', () => {
-    expect(directKey('cindy', 'bob')).toBe(directKey('bob', 'cindy'));
-    expect(directKey('cindy', 'bob')).toBe('bob:cindy');
+    expect(directKey('t1', 'cindy', 'bob')).toBe(directKey('t1', 'bob', 'cindy'));
+    expect(directKey('t1', 'cindy', 'bob')).toBe('t1:bob:cindy');
   });
-  it('refuses a conversation with yourself or a missing person', () => {
-    expect(() => directKey('cindy', 'cindy')).toThrow();
-    expect(() => directKey('cindy', '')).toThrow();
+  it('differs by team, so a pair on two teams has a conversation on each', () => {
+    expect(directKey('t1', 'cindy', 'bob')).not.toBe(directKey('t2', 'cindy', 'bob'));
+  });
+  it('refuses a conversation with yourself or a missing person or team', () => {
+    expect(() => directKey('t1', 'cindy', 'cindy')).toThrow();
+    expect(() => directKey('t1', 'cindy', '')).toThrow();
+    expect(() => directKey('', 'cindy', 'bob')).toThrow();
   });
 });
 

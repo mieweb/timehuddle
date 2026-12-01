@@ -22,14 +22,15 @@ export function isTeamMember(team, userId) {
 }
 
 /**
- * The key that makes a pair's direct conversation unique: both user ids,
- * sorted, so Cindy→Bob and Bob→Cindy land on the same key.
+ * The key that makes a pair's direct conversation unique within a team: the
+ * team id and both user ids, sorted, so Cindy→Bob and Bob→Cindy land on the
+ * same key while the same two people get one conversation per team.
  */
-export function directKey(userA, userB) {
-  if (!userA || !userB || userA === userB) {
-    throw new Error('A direct conversation needs two different people');
+export function directKey(teamId, userA, userB) {
+  if (!teamId || !userA || !userB || userA === userB) {
+    throw new Error('A direct conversation needs a team and two different people');
   }
-  return [String(userA), String(userB)].sort().join(':');
+  return [String(teamId), ...[String(userA), String(userB)].sort()].join(':');
 }
 
 /** Whether new posts may go into `conversation`. Only a workday ever closes. */
