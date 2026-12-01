@@ -1,8 +1,9 @@
 /**
  * TicketBulkActionBar — shown above a `TicketList` once at least one row is
  * selected. Delete removes Huddle tickets for good and takes Redmine issues
- * out of TimeHuddle only (never out of Redmine); Archive and Close Issues are static
- * placeholders (no backend/model support yet, always disabled) reserved for
+ * out of TimeHuddle only (never out of Redmine); Close Issues closes them, or
+ * reopens them as Open Issues on the Closed view. Archive is a static
+ * placeholder (no backend/model support yet, always disabled) reserved for
  * a later milestone. The primary action is context-sensitive: "Move to My
  * Board" on All Sources, "Remove from My Board" on the My Board tab.
  */
@@ -11,6 +12,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Button, Text } from '@mieweb/ui';
 import React from 'react';
 
+import { bulkStatusText } from './bulkStatus';
 import { removalText } from './ticketRemovalStrings';
 
 export interface TicketBulkActionBarProps {
@@ -20,6 +22,10 @@ export interface TicketBulkActionBarProps {
   onDelete: () => void;
   primaryLabel: string;
   onPrimaryAction: () => void;
+  /** The list shows closed tickets, so the status action reopens them. */
+  showClosed: boolean;
+  statusLoading: boolean;
+  onSetClosed: (close: boolean) => void;
 }
 
 export const TicketBulkActionBar: React.FC<TicketBulkActionBarProps> = ({
@@ -29,6 +35,9 @@ export const TicketBulkActionBar: React.FC<TicketBulkActionBarProps> = ({
   onDelete,
   primaryLabel,
   onPrimaryAction,
+  showClosed,
+  statusLoading,
+  onSetClosed,
 }) => (
   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-4 py-2 dark:border-neutral-800">
     <div className="flex items-center gap-3">
@@ -62,10 +71,10 @@ export const TicketBulkActionBar: React.FC<TicketBulkActionBarProps> = ({
       <Button
         variant="secondary"
         size="sm"
-        disabled
-        title="Bulk-closing issues is coming in a future milestone"
+        isLoading={statusLoading}
+        onClick={() => onSetClosed(!showClosed)}
       >
-        Close Issues
+        {showClosed ? bulkStatusText.reopen : bulkStatusText.close}
       </Button>
       <Button variant="primary" size="sm" onClick={onPrimaryAction}>
         {primaryLabel}

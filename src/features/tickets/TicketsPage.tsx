@@ -80,6 +80,7 @@ import {
   useUnifiedTickets,
   type UnifiedTicket,
 } from './sources';
+import { bulkStatusText, setTicketsClosed } from './bulkStatus';
 import { removalText } from './ticketRemovalStrings';
 import type { TicketTimerOutcome } from './startTicketTimer';
 import { useBoardActions } from './useBoardActions';
@@ -87,7 +88,7 @@ import { useMeAssigneeKeys } from './useMeAssigneeKeys';
 import { useMyBoardKeys } from './useMyBoardKeys';
 import { useTicketStart } from '../timers/TicketStartProvider';
 import { timerLabel } from '../timers/ticketTimerStrings';
-import { useTicketTableView } from './useTicketTableView';
+import { useTicketTableView, type TicketTableView } from './useTicketTableView';
 import { TodayPlanRowsProvider, todayPlanRows } from './todayPlanRows';
 import { useSessionPlan } from '../clock/useSessionPlan';
 
@@ -828,6 +829,22 @@ export const TicketsPage: React.FC = () => {
     [ticketByKey, requestDelete],
   );
 
+  const [statusLoading, setStatusLoading] = useState(false);
+  const handleBulkSetClosed = useCallback(
+    async (view: TicketTableView, close: boolean) => {
+      const tickets = [...view.selectedKeys]
+        .map((key) => ticketByKey.get(key))
+        .filter((t): t is UnifiedTicket => !!t);
+      setStatusLoading(true);
+      const failed = await setTicketsClosed(tickets, close).finally(() => setStatusLoading(false));
+      refetchAfterRedmineWrite();
+      loadBoard();
+      view.clearSelection();
+      if (failed) toast.error(bulkStatusText.failed(failed, close));
+    },
+    [ticketByKey, refetchAfterRedmineWrite, loadBoard, toast],
+  );
+
   // The writes tell every board reader to look again (`useBoardActions`); the
   // board shown here is updated at once rather than after that read.
   const boardActions = useBoardActions();
@@ -1278,6 +1295,8 @@ export const TicketsPage: React.FC = () => {
                   loading={ticketsLoading}
                   canDeleteSelected={canDeleteSelection(ticketsView.selectedKeys)}
                   onBulkDelete={() => handleBulkDeleteRequest(ticketsView.selectedKeys)}
+                  statusLoading={statusLoading}
+                  onSetClosed={(close) => void handleBulkSetClosed(ticketsView, close)}
                   primaryLabel="Move to My Board"
                   onPrimaryAction={handleMoveToBoard}
                   emptyText={{
@@ -1375,6 +1394,8 @@ export const TicketsPage: React.FC = () => {
                 }
                 canDeleteSelected={canDeleteSelection(boardView.selectedKeys)}
                 onBulkDelete={() => handleBulkDeleteRequest(boardView.selectedKeys)}
+                statusLoading={statusLoading}
+                onSetClosed={(close) => void handleBulkSetClosed(boardView, close)}
                 primaryLabel="Remove from My Board"
                 onPrimaryAction={handleRemoveFromBoard}
                 emptyText={{
