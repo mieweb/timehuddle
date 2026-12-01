@@ -2,10 +2,9 @@
  * TicketBulkActionBar — shown above a `TicketList` once at least one row is
  * selected. Delete removes Huddle tickets for good and takes Redmine issues
  * out of TimeHuddle only (never out of Redmine); Close Issues closes them, or
- * reopens them as Open Issues on the Closed view. Archive is a static
- * placeholder (no backend/model support yet, always disabled) reserved for
- * a later milestone. The primary action is context-sensitive: "Move to My
- * Board" on All Sources, "Remove from My Board" on the My Board tab.
+ * reopens them as Open Issues on the Closed view. The primary action is
+ * context-sensitive: "Move to My Board" on All Sources, "Remove from My Board"
+ * on the My Board tab.
  */
 import { faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
@@ -59,14 +58,6 @@ export const TicketBulkActionBar: React.FC<TicketBulkActionBarProps> = ({
       >
         <FontAwesomeIcon icon={faTrash} className="mr-1.5 text-xs" />
         Delete
-      </Button>
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled
-        title="Archiving is coming in a future milestone"
-      >
-        Archive
       </Button>
       <Button
         variant="secondary"

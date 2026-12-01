@@ -49,17 +49,15 @@ test.describe('My Board', () => {
     await expect(tickets.moveToBoardButton).toHaveCount(0);
   });
 
-  test('bulk action bar shows Delete, static Archive/Close Issues, and the contextual board button', async () => {
+  test('bulk action bar shows Delete, Close Issues, and the contextual board button', async () => {
     const title = `E2E Bulk Bar ${Date.now()}`;
     await tickets.createTicket(title);
     await tickets.selectTicket(title);
 
     await expect(tickets.bulkDeleteButton).toBeVisible();
     await expect(tickets.bulkDeleteButton).toBeEnabled();
-    await expect(tickets.archiveButton).toBeVisible();
-    await expect(tickets.archiveButton).toBeDisabled();
     await expect(tickets.closeIssuesButton).toBeVisible();
-    await expect(tickets.closeIssuesButton).toBeDisabled();
+    await expect(tickets.closeIssuesButton).toBeEnabled();
     await expect(tickets.moveToBoardButton).toBeVisible();
 
     await tickets.deselectAllButton.click();
