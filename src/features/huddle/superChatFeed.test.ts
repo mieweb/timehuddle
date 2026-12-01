@@ -19,6 +19,7 @@ import {
   postDestination,
   reasonsPostWontShow,
   type SendView,
+  topicAcceptsPosts,
 } from './superChatFeed';
 import type { HuddleConversation } from '@lib/api';
 
@@ -1195,6 +1196,26 @@ describe('Conversation grouping (#866)', () => {
   });
 });
 
+describe('topicAcceptsPosts', () => {
+  const closed = (closedAt: string | null) =>
+    ({
+      id: 'a'.repeat(24),
+      teamId: 't',
+      kind: 'workday',
+      displayLabel: null,
+      myLabel: null,
+      closedAt,
+    }) as HuddleConversation;
+  const now = Date.parse('2026-12-02T12:00:00Z');
+
+  it('takes posts while open, and until the window after it closed', () => {
+    expect(topicAcceptsPosts(closed(null), 48, now)).toBe(true);
+    expect(topicAcceptsPosts(closed('2026-11-30T12:00:00Z'), 48, now)).toBe(true);
+    expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 48, now)).toBe(false);
+    expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 168, now)).toBe(true);
+  });
+});
+
 describe('where a post goes, and whether it shows here (#866 M5)', () => {
   const OPEN = 'e5e5e5e5e5e5e5e5e5e5e5e5';
   const CLOSED = 'f6f6f6f6f6f6f6f6f6f6f6f6';
@@ -1229,6 +1250,33 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     expect(postDestination(null, toConversationTopics([]))).toBeNull();
   });
 
+  it("goes to a closed workday that is still inside the team's window (the setting)", () => {
+    const closedYesterday = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    const recent = (hours: number) =>
+      toConversationTopics(
+        [
+          { ...base, id: OPEN, kind: 'workday', dateKey: '2026-11-12', closedAt: null },
+          {
+            ...base,
+            id: CLOSED,
+            kind: 'workday',
+            dateKey: '2026-11-11',
+            closedAt: closedYesterday,
+          },
+        ],
+        hours,
+      );
+    const inside = recent(48);
+    expect(postDestination(conversationThreadId(CLOSED), inside)?.id).toBe(CLOSED);
+    // Nothing to warn about: the post shows in the thread being read.
+    const dest = postDestination(conversationThreadId(CLOSED), inside);
+    expect(
+      reasonsPostWontShow(dest, inside, view({ openThreadId: conversationThreadId(CLOSED) })),
+    ).toEqual([]);
+    // Past the window it goes to the open workday, as before.
+    expect(postDestination(conversationThreadId(CLOSED), recent(12))?.id).toBe(OPEN);
+  });
+
   it('shows here when sent from the thread it goes to', () => {
     const dest = postDestination(conversationThreadId(OPEN), topics);
     expect(reasonsPostWontShow(dest, topics, view())).toEqual([]);
@@ -1241,7 +1289,7 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
       topics,
       view({ openThreadId: conversationThreadId(CLOSED) }),
     );
-    expect(reasons).toEqual([expect.stringContaining('closed when the next huddle started')]);
+    expect(reasons).toEqual([expect.stringContaining('no longer takes new posts')]);
   });
 
   it("warns when a search wouldn't match the post (row 32)", () => {

@@ -44,6 +44,25 @@ describe('resolveFromChain', () => {
     expect(resolved.allowAutoJoin.value).toBe(true);
   });
 
+  it('a closed workday takes posts for two weeks unless the team picks one of the choices', () => {
+    expect(resolveFromChain([team(), org(), enterprise()]).huddleClosedWorkdayHours).toEqual({
+      value: 336,
+      source: 'system',
+      locked: false,
+    });
+    expect(
+      resolveFromChain([team({ huddleClosedWorkdayHours: 48 })]).huddleClosedWorkdayHours.value,
+    ).toBe(48);
+    // A value that isn't a choice, or one set above the team, is ignored.
+    expect(
+      resolveFromChain([team({ huddleClosedWorkdayHours: 100 })]).huddleClosedWorkdayHours.value,
+    ).toBe(336);
+    expect(
+      resolveFromChain([team(), org({ huddleClosedWorkdayHours: 48 })]).huddleClosedWorkdayHours
+        .value,
+    ).toBe(336);
+  });
+
   it('prefers the team value over org and enterprise values', () => {
     const resolved = resolveFromChain([
       team({ requirePlanForClock: false }),

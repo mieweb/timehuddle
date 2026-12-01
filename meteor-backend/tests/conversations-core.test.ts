@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 
 import {
   LABEL_MAX,
+  acceptsPosts,
   audienceFilter,
   audienceOf,
   canSee,
@@ -46,6 +47,25 @@ describe('directKey', () => {
     expect(() => directKey('t1', 'cindy', 'cindy')).toThrow();
     expect(() => directKey('t1', 'cindy', '')).toThrow();
     expect(() => directKey('', 'cindy', 'bob')).toThrow();
+  });
+});
+
+describe('acceptsPosts', () => {
+  const now = new Date('2026-12-02T12:00:00Z');
+  const closed = (closedAt: string) => ({ kind: 'workday', closedAt: new Date(closedAt) });
+
+  it('takes posts into an open conversation whatever the window', () => {
+    expect(acceptsPosts({ kind: 'workday', closedAt: null }, { windowHours: 0, now })).toBe(true);
+    expect(acceptsPosts({ kind: 'group' }, { windowHours: 0, now })).toBe(true);
+  });
+  it('takes posts into a workday closed within the window, and not after it', () => {
+    expect(acceptsPosts(closed('2026-12-01T12:00:00Z'), { windowHours: 48, now })).toBe(true);
+    expect(acceptsPosts(closed('2026-11-30T12:00:00Z'), { windowHours: 48, now })).toBe(true);
+    expect(acceptsPosts(closed('2026-11-30T11:59:00Z'), { windowHours: 48, now })).toBe(false);
+    expect(acceptsPosts(closed('2026-11-30T11:59:00Z'), { windowHours: 168, now })).toBe(true);
+  });
+  it('refuses a missing conversation', () => {
+    expect(acceptsPosts(null, { windowHours: 336, now })).toBe(false);
   });
 });
 

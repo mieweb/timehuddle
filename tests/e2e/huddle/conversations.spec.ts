@@ -52,15 +52,20 @@ async function ensureOpenWorkday(teamId: string): Promise<string> {
   });
 }
 
+const HOUR_MS = 60 * 60 * 1000;
+
 /**
  * A closed workday dated `dateKey` holding one post, so its thread is listed.
- * Returns the workday's and the post's ids, for cleanup.
+ * `closedHoursAgo` is how long ago it closed: the team's window (two weeks by
+ * default) decides whether it still takes posts. Returns the workday's and the
+ * post's ids, for cleanup.
  */
 async function seedClosedWorkday(params: {
   teamId: string;
   userId: string;
   dateKey: string;
   text: string;
+  closedHoursAgo: number;
 }): Promise<{ workdayId: ObjectId; postId: ObjectId }> {
   return withDb(async (db) => {
     const workdayId = new ObjectId();
@@ -69,13 +74,13 @@ async function seedClosedWorkday(params: {
       teamId: params.teamId,
       kind: 'workday',
       dateKey: params.dateKey,
-      startedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-      closedAt: new Date(Date.now() - 60 * 60 * 1000),
+      startedAt: new Date(Date.now() - params.closedHoursAgo * HOUR_MS - 2 * HOUR_MS),
+      closedAt: new Date(Date.now() - params.closedHoursAgo * HOUR_MS),
       startedBy: params.userId,
       createdAt: new Date(),
     });
     const postId = new ObjectId();
-    const createdAt = new Date(Date.now() - 90 * 60 * 1000);
+    const createdAt = new Date(Date.now() - params.closedHoursAgo * HOUR_MS - HOUR_MS);
     await db.collection('huddlePosts').insertOne({
       _id: postId,
       teamId: params.teamId,
@@ -92,12 +97,19 @@ async function seedClosedWorkday(params: {
   });
 }
 
-/** A teammate starts the next huddle behind this page's back: the open workday closes. */
-async function startNextHuddleElsewhere(teamId: string): Promise<ObjectId> {
+/**
+ * A teammate starts the next huddle behind this page's back: the open workday
+ * closes, `closedHoursAgo` hours ago (0 is just now).
+ */
+async function startNextHuddleElsewhere(teamId: string, closedHoursAgo = 0): Promise<ObjectId> {
   return withDb(async (db) => {
-    await db
-      .collection('huddleConversations')
-      .updateOne({ teamId, open: true }, { $set: { closedAt: new Date() }, $unset: { open: '' } });
+    await db.collection('huddleConversations').updateOne(
+      { teamId, open: true },
+      {
+        $set: { closedAt: new Date(Date.now() - closedHoursAgo * HOUR_MS) },
+        $unset: { open: '' },
+      },
+    );
     const { insertedId } = await db.collection('huddleConversations').insertOne({
       teamId,
       kind: 'workday',
@@ -154,6 +166,7 @@ test.describe('Huddle conversation topics', () => {
       userId,
       dateKey: '2026-01-05',
       text: uniqueToken('closed-day'),
+      closedHoursAgo: 21 * 24,
     });
     cleanup.conversations.push(seeded.workdayId);
     cleanup.posts.push(seeded.postId);
@@ -173,7 +186,7 @@ test.describe('Huddle conversation topics', () => {
     const draft = uniqueToken('from-closed');
     await inboxComposer(page).fill(draft);
     await sendFromInbox(page);
-    await expect(sendWarning(page)).toContainText('closed when the next huddle started');
+    await expect(sendWarning(page)).toContainText('no longer takes new posts');
 
     await sendWarning(page).getByRole('button', { name: 'Cancel' }).click();
     await expect(sendWarning(page)).toBeHidden();
@@ -194,7 +207,44 @@ test.describe('Huddle conversation topics', () => {
     expect(sent?.conversationId).not.toBe(seeded.workdayId.toHexString());
   });
 
-  test('a workday that closes while the post is written keeps the draft and says why (row 7)', async ({
+  test('a workday that closed recently still takes the post, with no warning (the team window)', async ({
+    page,
+  }) => {
+    const seeded = await seedClosedWorkday({
+      teamId,
+      userId,
+      dateKey: '2026-01-06',
+      text: uniqueToken('recent-day'),
+      closedHoursAgo: 3,
+    });
+    cleanup.conversations.push(seeded.workdayId);
+    cleanup.posts.push(seeded.postId);
+
+    await page.goto('/app/huddle');
+    await groupInboxBy(page, 'Conversation');
+    await page
+      .getByRole('button', { name: /Tue, Jan 6/ })
+      .first()
+      .click();
+
+    // The composer names this workday as where the post goes.
+    await expect(page.getByRole('button', { name: /^To: .*Jan 6.*Open it$/ })).toBeVisible();
+
+    const draft = uniqueToken('into-recent');
+    await inboxComposer(page).fill(draft);
+    await sendFromInbox(page);
+    await expect(page.getByRole('log', { name: 'Messages' }).getByText(draft)).toBeVisible({
+      timeout: 20000,
+    });
+    await expect(sendWarning(page)).toBeHidden();
+    const sent = await withDb((db) =>
+      db.collection('huddlePosts').findOne({ 'content.text': draft }),
+    );
+    if (sent) cleanup.posts.push(sent._id);
+    expect(sent?.conversationId).toBe(seeded.workdayId.toHexString());
+  });
+
+  test('a workday that closes past the window while the post is written keeps the draft and says why (row 7)', async ({
     page,
   }) => {
     await page.goto('/app/huddle');
@@ -203,10 +253,11 @@ test.describe('Huddle conversation topics', () => {
     const draft = uniqueToken('mid-draft');
     await inboxComposer(page).fill(draft);
 
-    cleanup.conversations.push(await startNextHuddleElsewhere(teamId));
+    // Closed three weeks ago, as far as the server is concerned.
+    cleanup.conversations.push(await startNextHuddleElsewhere(teamId, 21 * 24));
     await sendFromInbox(page);
 
-    await expect(page.getByText(/That workday closed when the next huddle started/)).toBeVisible({
+    await expect(page.getByText(/That workday closed and no longer takes new posts/)).toBeVisible({
       timeout: 20000,
     });
     await expect(inboxComposer(page)).toHaveValue(draft);

@@ -25,6 +25,15 @@ export const SETTINGS = {
     levels: ['enterprise', 'org'],
     personalExempt: false,
   },
+  // How long a closed Huddle workday still takes new posts (#866), in hours.
+  // Team-level only, and one of `allowed`; the system default is two weeks.
+  huddleClosedWorkdayHours: {
+    type: 'number',
+    default: 336,
+    allowed: [48, 168, 336],
+    levels: ['team'],
+    personalExempt: false,
+  },
   // Notifications (#784). Off means the notification isn't sent at all; a lock
   // also stops each person from turning it off for themselves.
   notifyAdminsOnClock: {

@@ -69,7 +69,7 @@ describe('composerErrorMessage', () => {
   it('explains a workday that closed while the post was written, and that the draft is kept (#866)', () => {
     const err = Object.assign(new ApiError('closed', 409), { code: 'conversation-closed' });
     expect(composerErrorMessage(err, 'Failed')).toMatch(
-      /closed when the next huddle started.*draft is still here/,
+      /no longer takes new posts.*draft is still here/,
     );
   });
 });

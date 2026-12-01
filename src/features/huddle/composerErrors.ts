@@ -20,8 +20,8 @@ import { ApiError } from '@lib/api';
 const PAYLOAD_TOO_LARGE_CODE = 'payload-too-large';
 
 /**
- * The workday the composer showed closed while the post was being written
- * (#866): the next huddle started. The draft is still in the box, and the
+ * The workday the composer showed no longer takes new posts (#866): it closed
+ * longer ago than the team's window. The draft is still in the box, and the
  * composer now shows the open workday as where it goes.
  */
 export const CONVERSATION_CLOSED_CODE = 'conversation-closed';
@@ -30,7 +30,7 @@ const MESSAGES = {
   tooLarge: 'This post is too large to send. Shorten it, or remove an image and attach it instead.',
   offline: 'Could not reach the server. Check your connection and try again.',
   conversationClosed:
-    'That workday closed when the next huddle started. Your draft is still here: send it again to post it in the new workday.',
+    'That workday closed and no longer takes new posts. Your draft is still here: send it again to post it in the open workday.',
 } as const;
 
 export function composerErrorMessage(error: unknown, fallback: string): string {

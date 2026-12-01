@@ -32,7 +32,19 @@ export const SETTINGS_STRINGS = {
   failedToSave: 'Failed to update setting',
   teamSettings: {
     clockGroup: 'Clock',
+    huddleGroup: 'Huddle',
     membershipGroup: 'Membership',
+    closedWorkdayHours: {
+      title: 'Posting in a closed workday',
+      description:
+        'How long after a workday closes (when the next one starts) people can still post in it. After that, new posts go to the open workday.',
+      selectLabel: 'How long a closed workday still takes new posts',
+      options: {
+        48: '48 hours',
+        168: '1 week',
+        336: '2 weeks',
+      },
+    },
     requirePlanForClock: {
       title: 'Require a plan for every clock-in/out',
       description:
@@ -90,7 +102,7 @@ export const GITHUB_SOURCE_STRINGS = {
 
 /** One line saying where a setting's value comes from, as seen from `level`. */
 export function describeSetting(
-  setting: ResolvedSetting,
+  setting: ResolvedSetting<unknown>,
   level: SettingsLevel,
   names: SourceNames,
 ): string {

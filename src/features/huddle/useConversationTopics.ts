@@ -16,6 +16,7 @@ import { toConversationTopics, type ConversationTopics } from './superChatFeed';
 export function useConversationTopics(
   teamId: string | null,
   posts: HuddlePost[],
+  postWindowHours?: number,
 ): {
   conversations: HuddleConversation[];
   topics: ConversationTopics;
@@ -85,6 +86,9 @@ export function useConversationTopics(
     void refresh();
   }, [teamId, loadedFor, posts, conversations, refresh]);
 
-  const topics = useMemo(() => toConversationTopics(conversations), [conversations]);
+  const topics = useMemo(
+    () => toConversationTopics(conversations, postWindowHours),
+    [conversations, postWindowHours],
+  );
   return { conversations, topics, refresh };
 }

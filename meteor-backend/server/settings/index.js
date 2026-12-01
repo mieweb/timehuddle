@@ -82,6 +82,7 @@ export function publicTeamSettings(resolved) {
   return {
     requirePlanForClock: resolved.requirePlanForClock,
     autoAcceptJoins: resolved.autoAcceptJoins,
+    huddleClosedWorkdayHours: resolved.huddleClosedWorkdayHours,
   };
 }
 

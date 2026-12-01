@@ -268,10 +268,71 @@ describe('workdays run from one huddle start to the next', () => {
   });
 });
 
-describe('posting to a named conversation', () => {
-  it('the composer is refused a closed workday (R5)', async () => {
+/** Close `workdayId` as if it had closed `hoursAgo` hours ago. */
+async function closedHoursAgo(workdayId: string, hoursAgo: number) {
+  const db = await getDb();
+  await db
+    .collection('huddleConversations')
+    .updateOne({ _id: new ObjectId(workdayId) }, { $set: { closedAt: new Date(Date.now() - hoursAgo * 3_600_000) } });
+}
+
+async function setWindowHours(hours: number | null) {
+  const db = await getDb();
+  await db
+    .collection('teams')
+    .updateOne(
+      { _id: new ObjectId(teamId) },
+      hours === null
+        ? { $unset: { 'settings.huddleClosedWorkdayHours': '' } }
+        : { $set: { 'settings.huddleClosedWorkdayHours': hours } },
+    );
+}
+
+describe('posting to a closed workday (the team window)', () => {
+  afterAll(() => setWindowHours(null));
+
+  it('a workday that just closed still takes the composer\'s post, two weeks by default', async () => {
     const old = await startWorkday(shiftDay(today(), -1));
     await startWorkday(today());
+    const res = await createPost({ conversationId: old.result.id });
+    expect(res.ok).toBe(true);
+    expect((await storedPost(res.result.id)).conversationId).toBe(old.result.id);
+  });
+
+  it('refuses a workday closed longer ago than the team allows', async () => {
+    await setWindowHours(48);
+    const old = await startWorkday(shiftDay(today(), -1));
+    await startWorkday(today());
+    await closedHoursAgo(old.result.id, 72);
+    const res = await createPost({ conversationId: old.result.id });
+    expect(res.ok).toBe(false);
+    await setWindowHours(null);
+  });
+
+  it('takes it again when the team allows a week', async () => {
+    await setWindowHours(168);
+    const old = await startWorkday(shiftDay(today(), -1));
+    await startWorkday(today());
+    await closedHoursAgo(old.result.id, 72);
+    const res = await createPost({ conversationId: old.result.id });
+    expect(res.ok).toBe(true);
+    await setWindowHours(null);
+  });
+
+  it('sends a server-side post to the open workday, whatever the window', async () => {
+    const old = await startWorkday(shiftDay(today(), -1));
+    const open = await startWorkday(today());
+    const res = await createPost();
+    expect((await storedPost(res.result.id)).conversationId).toBe(open.result.id);
+    expect(open.result.id).not.toBe(old.result.id);
+  });
+});
+
+describe('posting to a named conversation', () => {
+  it('the composer is refused a workday closed past the window (R5)', async () => {
+    const old = await startWorkday(shiftDay(today(), -1));
+    await startWorkday(today());
+    await closedHoursAgo(old.result.id, 24 * 20);
     const res = await fetch(`${METEOR_URL}/api/huddle_createPost`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authorJwt}` },

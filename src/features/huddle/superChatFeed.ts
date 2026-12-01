@@ -179,12 +179,24 @@ export interface ConversationTopics {
   byId: Map<string, HuddleConversation>;
   /** The team's open workday, where a post with no conversation yet (a scheduled one) shows. */
   openWorkdayId: string | null;
+  /** Hours a closed workday still takes new posts (the team's setting). */
+  postWindowHours: number;
 }
 
+/** What a team gets when it hasn't chosen: two weeks, as on the server. */
+export const DEFAULT_POST_WINDOW_HOURS = 336;
+
 /** The topics from a fetched list. */
-export function toConversationTopics(list: HuddleConversation[]): ConversationTopics {
+export function toConversationTopics(
+  list: HuddleConversation[],
+  postWindowHours: number = DEFAULT_POST_WINDOW_HOURS,
+): ConversationTopics {
   const open = list.find((c) => c.kind === 'workday' && !c.closedAt);
-  return { byId: new Map(list.map((c) => [c.id, c])), openWorkdayId: open?.id ?? null };
+  return {
+    byId: new Map(list.map((c) => [c.id, c])),
+    openWorkdayId: open?.id ?? null,
+    postWindowHours,
+  };
 }
 
 /** The name a reader sees for a topic: theirs or its shared one, else a workday's date. */
@@ -196,6 +208,20 @@ export function topicTitle(topic: HuddleConversation): string {
 /** Whether new posts can go into `topic`. Only a workday ever closes. */
 export function topicIsOpen(topic: HuddleConversation): boolean {
   return topic.kind !== 'workday' || !topic.closedAt;
+}
+
+/**
+ * Whether a new post can go into `topic` now: an open one, or a workday that
+ * closed within `windowHours`. The server holds the same rule.
+ */
+export function topicAcceptsPosts(
+  topic: HuddleConversation,
+  windowHours: number,
+  now: number = Date.now(),
+): boolean {
+  if (topicIsOpen(topic)) return true;
+  const closedAt = topic.closedAt ? Date.parse(topic.closedAt) : Number.NaN;
+  return Number.isFinite(closedAt) && now - closedAt <= windowHours * 3_600_000;
 }
 
 /** Id of the Conversation thread for a conversation topic. */
@@ -211,7 +237,8 @@ export function topicIdOfThread(threadId: string | null | undefined): string | n
 
 /**
  * Where a post sent now goes: the open thread's conversation if it can take
- * posts, otherwise the team's open workday. Null when no workday is open yet
+ * posts (a closed workday still can within the team's window), otherwise the
+ * team's open workday. Null when no workday is open yet
  * (the server opens one for the post).
  */
 export function postDestination(
@@ -219,7 +246,7 @@ export function postDestination(
   topics: ConversationTopics,
 ): HuddleConversation | null {
   const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
-  if (topic && topicIsOpen(topic)) return topic;
+  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) return topic;
   return topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
 }
 
@@ -233,7 +260,7 @@ export const DESTINATION_TEXT = {
   unresolved:
     "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
   closedWorkday: (open: string, dest: string) =>
-    `${open} closed when the next huddle started, so new posts go to ${dest}.`,
+    `${open} closed and no longer takes new posts, so this one goes to ${dest}.`,
   otherConversation: (open: string, dest: string) =>
     `You're reading ${open}, but this post goes to ${dest}.`,
   otherPerson: (name: string) =>
@@ -278,7 +305,7 @@ export function reasonsPostWontShow(
       const open = topics.byId.get(key);
       if (open && open.id !== destination?.id) {
         reasons.push(
-          topicIsOpen(open)
+          topicAcceptsPosts(open, topics.postWindowHours)
             ? DESTINATION_TEXT.otherConversation(topicTitle(open), dest)
             : DESTINATION_TEXT.closedWorkday(topicTitle(open), dest),
         );

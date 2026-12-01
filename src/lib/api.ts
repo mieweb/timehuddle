@@ -1599,8 +1599,8 @@ export const huddleApi = {
 export type SettingSource = 'team' | 'parentTeam' | 'org' | 'enterprise' | 'system' | 'personal';
 
 /** A setting as the server resolved it: the client never applies its own default. */
-export interface ResolvedSetting {
-  value: boolean;
+export interface ResolvedSetting<T = boolean> {
+  value: T;
   source: SettingSource;
   locked: boolean;
   /** The team, org or enterprise the value comes from; absent for 'system' and 'personal'. */
@@ -1608,6 +1608,10 @@ export interface ResolvedSetting {
 }
 
 export type TeamSettingKey = 'requirePlanForClock' | 'autoAcceptJoins';
+
+/** The hours a closed Huddle workday still takes new posts (#866); the choices a team has. */
+export const CLOSED_WORKDAY_HOURS = [48, 168, 336] as const;
+export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 
 /** Settings an org or enterprise can hold; `allowAutoJoin` has no team-level value. */
 export type DefaultSettingKey =
@@ -1643,7 +1647,10 @@ export interface Team {
   sourcePrefixes: SourcePrefix[];
   /** Plain booleans, kept for app versions that predate `resolvedSettings`. */
   settings: Record<TeamSettingKey, boolean>;
-  resolvedSettings: Record<TeamSettingKey, ResolvedSetting>;
+  resolvedSettings: Record<TeamSettingKey, ResolvedSetting> & {
+    /** Absent from a server that predates it. */
+    huddleClosedWorkdayHours?: ResolvedSetting<ClosedWorkdayHours>;
+  };
   createdAt: string;
   updatedAt: string | null;
 }
@@ -1724,7 +1731,12 @@ export const teamApi = {
     wormholeCall<{ team: Team }>('teams.rename', { teamId: id, newName }).then((r) => r.team),
 
   /** `true`/`false` sets a setting on the team; `null` resets it to the inherited value. */
-  updateSettings: (id: string, settings: Partial<Record<TeamSettingKey, boolean | null>>) =>
+  updateSettings: (
+    id: string,
+    settings: Partial<Record<TeamSettingKey, boolean | null>> & {
+      huddleClosedWorkdayHours?: ClosedWorkdayHours | null;
+    },
+  ) =>
     wormholeCall<{ team: Team }>('teams.updateSettings', { teamId: id, ...settings }).then(
       (r) => r.team,
     ),

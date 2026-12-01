@@ -13,12 +13,14 @@ import { ObjectId } from 'mongodb';
 
 import { requireIdentity } from './auth-bridge';
 import { rawDb } from './collections';
+import { resolveSettings } from './settings';
 import {
   canSee,
   checkStartDateKey,
   cleanLabel,
   directKey,
   displayLabel,
+  acceptsPosts,
   isOpen,
   isTeamMember,
   legacyDateKeyFor,
@@ -210,7 +212,8 @@ export async function startWorkdayOnClockIn(userId, team, { dateKey, planPostId 
  * The conversation a new post joins, checked (#866 M2).
  *
  * - `conversationId` given: it must be on this team, visible to the author,
- *   and open. A closed workday is refused with `conversation-closed` when
+ *   and open, or a workday closed within the team's window
+ *   (`huddleClosedWorkdayHours`). A closed workday past it is refused with `conversation-closed` when
  *   `onClosed` is `'refuse'` (the composer, which keeps the draft and says
  *   why); otherwise the post goes to the open workday instead (#866 R7:
  *   server-side callers have no draft to give back).
@@ -233,11 +236,16 @@ export async function resolvePostConversation(
       throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
     }
     if (isOpen(conversation)) return conversation;
+    // A recently closed workday still takes posts, as long as the team allows.
+    if (conversation.kind === 'workday') {
+      const windowHours = (await resolveSettings(team)).huddleClosedWorkdayHours.value;
+      if (acceptsPosts(conversation, { windowHours, now: new Date(at) })) return conversation;
+    }
     if (onClosed === 'refuse') {
       const open = await findOpenWorkday(teamId);
       throw new Meteor.Error(
         'conversation-closed',
-        'That workday closed when the next huddle started',
+        'That workday closed and no longer takes new posts',
         { openConversationId: open ? open._id.toHexString() : null },
       );
     }

@@ -40,6 +40,18 @@ export function isOpen(conversation) {
 }
 
 /**
+ * Whether new posts may go into `conversation` now: an open one, or a closed
+ * workday that closed no more than `windowHours` ago (the team's setting, so a
+ * follow-up to yesterday's stand-up still has somewhere to go).
+ */
+export function acceptsPosts(conversation, { windowHours, now = new Date() } = {}) {
+  if (!conversation) return false;
+  if (isOpen(conversation)) return true;
+  const closedAt = conversation.closedAt ? new Date(conversation.closedAt).getTime() : Number.NaN;
+  return Number.isFinite(closedAt) && now.getTime() - closedAt <= windowHours * 3_600_000;
+}
+
+/**
  * Whether `userId` may see `conversation`: they must be on its team, and for a
  * group or direct conversation also one of its members. A personal name never
  * changes this.

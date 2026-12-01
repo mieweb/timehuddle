@@ -734,7 +734,13 @@ export default function Huddle() {
   // caller's personal team.
   const activePosts = scope === 'me' ? myPosts : posts;
   // The conversation topics (#866) the posts belong to, with the names I see.
-  const { topics, refresh: refreshTopics } = useConversationTopics(postingTeamId, activePosts);
+  const postWindowHours = allTeams.find((t) => t.id === postingTeamId)?.resolvedSettings
+    .huddleClosedWorkdayHours?.value;
+  const { topics, refresh: refreshTopics } = useConversationTopics(
+    postingTeamId,
+    activePosts,
+    postWindowHours,
+  );
   // Pull-to-refresh reloads the conversations' names too: a rename by someone
   // else reaches no live feed.
   useRefresh(
