@@ -10,6 +10,7 @@
 import { Badge } from '@mieweb/ui';
 import React from 'react';
 
+import { useTicketTimersOn } from '../lib/ticketTimersOn';
 import { formatTimer } from '../lib/timeUtils';
 import { useNow } from '../lib/useNow';
 
@@ -34,7 +35,10 @@ export const TimePill: React.FC<TimePillProps> = ({
   label,
   className = '',
 }) => {
+  const timersOn = useTicketTimersOn();
   const running = runningSince !== null;
+  // Ticket timers off (#915): no time shown, except a timer still running.
+  if (!timersOn && !running) return null;
   return (
     <Badge
       variant={running ? 'success' : 'outline'}
