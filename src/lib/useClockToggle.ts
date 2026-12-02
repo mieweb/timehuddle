@@ -16,7 +16,7 @@ import { useTeam } from './TeamContext';
 
 export function useClockToggle() {
   const {
-    teams,
+    allTeams,
     activeClockEvent,
     selectedTeamId,
     selectedTeam,
@@ -40,7 +40,8 @@ export function useClockToggle() {
   // clocking in). Gate against whichever applies.
   const gateTeamId = activeClockEvent?.teamId ?? selectedTeamId;
   const gateTeam = activeClockEvent
-    ? (teams.find((t) => t.id === activeClockEvent.teamId) ?? null)
+    ? // Every org's teams: the session's team stays found after switching orgs.
+      (allTeams.find((t) => t.id === activeClockEvent.teamId) ?? null)
     : selectedTeam;
   const requirePlan = !!gateTeam && gateTeam.resolvedSettings.requirePlanForClock.value;
   // #915: off, the shift is the only time recorded; no ticket timer starts.

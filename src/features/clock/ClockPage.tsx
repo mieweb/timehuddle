@@ -157,6 +157,7 @@ export const ClockPage: React.FC = () => {
     clockPauseLoading,
     clockOutBlockedReason,
     planGate,
+    ticketTimersOn,
   } = useClockToggle();
 
   const {
@@ -1089,7 +1090,7 @@ export const ClockPage: React.FC = () => {
         </div>
 
         {/* ── A ticket timer waiting for this clock-in (see TicketStartProvider) ── */}
-        {!isClockedIn && pendingStart && (
+        {!isClockedIn && pendingStart && ticketTimersOn && (
           <div
             className="clock-pending-start flex shrink-0 flex-wrap items-center gap-2"
             role="status"

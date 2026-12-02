@@ -135,6 +135,26 @@ describe('useClockToggle', () => {
       setupTeam({});
       expect(renderHook(() => useClockToggle()).result.current.ticketTimersOn).toBe(true);
     });
+
+    it("keeps the session team's setting after switching to another organization", () => {
+      setupTeam({ activeClockEvent: { id: 'evt1', teamId: 'team1' } });
+      // The selected org's `teams` no longer holds the session's team; `allTeams` does.
+      mockUseTeam.mockReturnValue({
+        ...mockUseTeam(),
+        teams: [],
+        allTeams: [
+          {
+            id: 'team1',
+            resolvedSettings: {
+              requirePlanForClock: { value: false, source: 'system', locked: false },
+              ticketTimers: { value: false, source: 'team', locked: false },
+              autoAcceptJoins: { value: false, source: 'system', locked: false },
+            },
+          },
+        ] as any,
+      });
+      expect(renderHook(() => useClockToggle()).result.current.ticketTimersOn).toBe(false);
+    });
   });
 
   // ── clockIn() ───────────────────────────────────────────────────────────────
