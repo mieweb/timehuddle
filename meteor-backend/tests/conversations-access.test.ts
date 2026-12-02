@@ -269,6 +269,24 @@ describe('who sees private posts', () => {
     expect(forBob.result.posts).toHaveLength(2);
   });
 
+  it("a post into a direct message doesn't join the sender's shift, so no clock lines follow it there", async () => {
+    const clock = await call<{ id: string }>('cindy', 'clock.start', {
+      teamId,
+      dateKey: new Date().toISOString().slice(0, 10),
+    });
+    expect(clock.ok).toBe(true);
+    const direct = await createDirect('cindy', 'bob');
+    const toDirect = await post('cindy', { conversationId: direct.result.id });
+    const toTeam = await post('cindy', {});
+    const db = await getDb();
+    const stored = async (id: string) =>
+      (await db.collection('huddlePosts').findOne({ _id: new ObjectId(id) }))!;
+    expect((await stored(toDirect.result.id)).clockEventId).toBeUndefined();
+    // The same shift still takes a post to the team's open workday.
+    expect((await stored(toTeam.result.id)).clockEventId).toBe(clock.result.id);
+    await db.collection('clockevents').deleteMany({ teamId });
+  });
+
   it('@team, @here and @mentions in a private post reach members only (rows 28, 29)', async () => {
     const direct = await createDirect('cindy', 'bob');
     const sent = await post('cindy', {

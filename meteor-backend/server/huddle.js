@@ -37,7 +37,7 @@ import {
 } from './post-attachments-core.js';
 import { ObjectId } from 'mongodb';
 import { resolvePostConversation } from './conversations';
-import { audienceFilter, audienceOf, isOutsideAudience } from './conversations-core';
+import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './conversations-core';
 
 // Where a clock session's post is found lives with the clock (clock-core), so
 // the Agenda jobs can use it without importing this module.
@@ -873,21 +873,14 @@ export async function createHuddlePost(
       throw new Meteor.Error('forbidden', 'Clock event does not belong to you in this team');
     }
   }
-  // A post written in Huddle while clocked in to this team belongs to that
-  // shift, so the Session view shows it there — as an update, never its plan
-  // (SESSION_POST_FILTER). A scheduled post appears later, when the shift may
-  // be over, so it stays unlinked.
-  const updateSessionId =
-    !clockEventId && joinOpenSession && !schedule ? await openSessionId(userId, teamId) : null;
-  const sessionId = clockEventId || updateSessionId;
-
   // #866: every visible post belongs to a checked conversation. A scheduled
   // post bound for a workday gets one when it is delivered
   // (deliverScheduledPost), since the open workday may have changed by then.
   let conversationId = null;
   let audienceIds = null;
+  let conversation = null;
   if (!schedule || requestedConversationId) {
-    const conversation = await resolvePostConversation(userId, team, {
+    conversation = await resolvePostConversation(userId, team, {
       conversationId: requestedConversationId,
       postDate,
       onClosed,
@@ -896,6 +889,20 @@ export async function createHuddlePost(
     // Private to the conversation's members (R21); a workday post has none.
     audienceIds = audienceOf(conversation);
   }
+
+  // A post written in Huddle while clocked in to this team belongs to that
+  // shift, so the Session view shows it there — as an update, never its plan
+  // (SESSION_POST_FILTER). Only in the open workday: a post for an older
+  // workday, a team conversation or a direct message isn't part of the shift's
+  // day, and would drag the shift's clock lines into that thread (#866). A
+  // scheduled post appears later, when the shift may be over, so it stays
+  // unlinked.
+  const joinsShift = conversation?.kind === 'workday' && isOpen(conversation);
+  const updateSessionId =
+    !clockEventId && joinOpenSession && !schedule && joinsShift
+      ? await openSessionId(userId, teamId)
+      : null;
+  const sessionId = clockEventId || updateSessionId;
 
   const { text, media } = await externalizeInlineImages(content.text, userId);
   // An upload or image a post dropped, waiting to be deleted, stays for this text.

@@ -288,6 +288,39 @@ async function setWindowHours(hours: number | null) {
     );
 }
 
+describe('which posts join the shift (#866)', () => {
+  beforeEach(async () => {
+    const db = await getDb();
+    await db.collection('clockevents').deleteMany({ teamId });
+  });
+  afterAll(async () => {
+    const db = await getDb();
+    await db.collection('clockevents').deleteMany({ teamId });
+  });
+
+  const clockedInEvent = async () => {
+    // Today's workday opens with the clock-in, so the older one below is closed.
+    const clock = await wormhole<{ id: string }>('clock.start', { teamId, dateKey: today() }, authorJwt);
+    expect(clock.ok).toBe(true);
+    return clock.result.id;
+  };
+
+  it('a post into the open workday joins the shift', async () => {
+    const eventId = await clockedInEvent();
+    const res = await createPost();
+    expect((await storedPost(res.result.id)).clockEventId).toBe(eventId);
+  });
+
+  it("a post into an older workday doesn't: its clock lines would follow it into that thread", async () => {
+    const old = await startWorkday(shiftDay(today(), -1));
+    await clockedInEvent();
+    const res = await createPost({ conversationId: old.result.id });
+    expect(res.ok).toBe(true);
+    expect((await storedPost(res.result.id)).conversationId).toBe(old.result.id);
+    expect((await storedPost(res.result.id)).clockEventId).toBeUndefined();
+  });
+});
+
 describe('posting to a closed workday (the team window)', () => {
   afterAll(() => setWindowHours(null));
 
