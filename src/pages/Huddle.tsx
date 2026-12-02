@@ -505,6 +505,12 @@ export default function Huddle() {
   // session for the team in scope.
   const liveTeamIds = useMemo(() => (postingTeamId ? [postingTeamId] : []), [postingTeamId]);
   const { docs: liveClockEvents } = useLiveClockEvents(liveTeamIds);
+  // The workday the writer's running shift started in: their posts go there by
+  // default, even once a teammate has opened a later one.
+  const shiftWorkdayId = useMemo(() => {
+    const own = liveClockEvents.find((doc) => doc.userId === user?.id && doc.endTime == null);
+    return typeof own?.conversationId === 'string' ? own.conversationId : null;
+  }, [liveClockEvents, user?.id]);
 
   // Last REST snapshot for the team, replaced wholesale on every refetch (not
   // merged) so an edit or delete that happened while DDP was disconnected is
@@ -1161,12 +1167,33 @@ export default function Huddle() {
   // message box stays off until the writer picks where the post goes.
   const threadLocked = isThreadLocked(activeConversation?.id, topics);
   const composerLocked = threadLocked && !chosenDestination;
+  // When a thread locks under a writer who had the cursor in the message box,
+  // focus moves to the destination menu's chip: the browser would otherwise
+  // leave a caret in the disabled box, and the chip is what to do next. Never
+  // when focus was elsewhere, and it never opens the menu.
+  const destinationChipRef = useRef<HTMLButtonElement>(null);
+  const messageBoxHadFocus = useRef(false);
+  useEffect(() => {
+    const track = (event: FocusEvent) => {
+      const el = event.target;
+      messageBoxHadFocus.current =
+        el instanceof HTMLTextAreaElement && el.getAttribute('aria-label') === 'Message';
+    };
+    document.addEventListener('focusin', track);
+    return () => document.removeEventListener('focusin', track);
+  }, []);
+  useEffect(() => {
+    if (!composerLocked || !messageBoxHadFocus.current) return;
+    messageBoxHadFocus.current = false;
+    destinationChipRef.current?.focus();
+  }, [composerLocked, activeConversation?.id]);
   // Where the composer's next post goes, always shown beside it (#866).
   // The team names it too (a direct message names the person, its audience).
   const composerDestination = postDestination(
     activeConversation?.id,
     topics,
     chosenDestination?.id,
+    shiftWorkdayId,
   );
   const destinationTeamName =
     scope === 'me' ? 'Personal' : (teamOptions.find((t) => t.id === selectedTeamId)?.name ?? '');
@@ -1354,7 +1381,12 @@ export default function Huddle() {
       setInboxError(DESTINATION_TEXT.lockedPlaceholder);
       throw new Error(DESTINATION_TEXT.lockedPlaceholder);
     }
-    const destination = postDestination(conversationId, topics, explicitDestination?.id);
+    const destination = postDestination(
+      conversationId,
+      topics,
+      explicitDestination?.id,
+      shiftWorkdayId,
+    );
     // A scheduled post bound for the open workday names none: it joins whichever
     // is open when it is delivered.
     const postTopicId =
@@ -1377,7 +1409,11 @@ export default function Huddle() {
     });
     // The post won't show where the reader is: they are taken to it once sent.
     const confirmedElsewhere = reasons.length > 0;
-    if (confirmedElsewhere && !explicitDestination) {
+    // A post that follows the running shift to its workday is expected, so it
+    // isn't asked about either; the writer still lands where it went.
+    const followsShift =
+      !!destination && destination.id === shiftWorkdayId && destination.id !== openTopicId;
+    if (confirmedElsewhere && !explicitDestination && !followsShift) {
       await confirmSendElsewhere(
         reasons,
         destination ? topicTitle(destination) : DESTINATION_TEXT.newWorkday,
@@ -1820,6 +1856,7 @@ export default function Huddle() {
                               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                 {/* Where this post goes (#866); a menu of everywhere it can go. */}
                                 <DestinationPicker
+                                  triggerRef={destinationChipRef}
                                   label={
                                     threadUnresolved
                                       ? DESTINATION_TEXT.loading

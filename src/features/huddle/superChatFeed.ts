@@ -290,18 +290,27 @@ export function postableTopics(
 /**
  * Where a post sent now goes: the conversation the writer picked, else the
  * open thread's conversation if it can take posts (a closed workday still can
- * within the team's window), otherwise the team's open workday. Null when no
- * workday is open yet (the server opens one for the post).
+ * within the team's window), otherwise the team's open workday. A running shift
+ * stays in the workday it started in even after a teammate's clock-in opened
+ * the next, so its workday replaces the open one: reading the open workday, or
+ * a thread that takes no posts, still posts to the shift. Null when no workday
+ * is open yet (the server opens one for the post).
  */
 export function postDestination(
   openThreadId: string | null | undefined,
   topics: ConversationTopics,
   chosenId?: string | null,
+  shiftWorkdayId?: string | null,
 ): HuddleConversation | null {
   const chosen = chosenId ? topics.byId.get(chosenId) : undefined;
   if (chosen && topicAcceptsPosts(chosen, topics.postWindowHours)) return chosen;
   const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
-  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) return topic;
+  const shiftWorkday = shiftWorkdayId ? topics.byId.get(shiftWorkdayId) : undefined;
+  const shift = shiftWorkday?.kind === 'workday' ? shiftWorkday : null;
+  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) {
+    return shift && topic.id === topics.openWorkdayId ? shift : topic;
+  }
+  if (shift) return shift;
   return topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
 }
 
@@ -558,6 +567,10 @@ function collectSessions(posts: HuddlePost[]): SessionInfo[] {
   const byId = new Map<string, SessionInfo>();
   for (const post of posts) {
     if (!post.clockEventId || !post.session) continue;
+    // A shift's clock lines belong to the workday it started in; a post that
+    // names it from another conversation doesn't carry them along.
+    const shiftDay = post.session.conversationId;
+    if (shiftDay && post.conversationId && post.conversationId !== shiftDay) continue;
     const createdAt = new Date(post.createdAt).getTime();
     const existing = byId.get(post.clockEventId);
     if (existing) {

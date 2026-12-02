@@ -1409,7 +1409,7 @@ export interface HuddlePost {
   /** Joined its session because it was posted while clocked in: never the session's plan. */
   sessionUpdate?: boolean;
   /** Resolved from `clockEventId` at read time; absent if the session is gone. */
-  session?: { startTime: number; endTime: number | null };
+  session?: { startTime: number; endTime: number | null; conversationId?: string };
   /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
   timer?: {
     startTime: number;
@@ -1835,6 +1835,8 @@ export interface ClockEvent {
    * `clockApi.getPlan`; this is here to say it changed.
    */
   planRev?: number | null;
+  /** The Huddle workday this shift started in; its updates and wrap-up go there. Absent on older shifts. */
+  conversationId?: string;
 }
 
 /** An item of today's plan as shown: a ticket with its name and time this session, or a line of text. */

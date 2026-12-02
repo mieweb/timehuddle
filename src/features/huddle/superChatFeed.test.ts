@@ -142,6 +142,19 @@ describe('postsToConversations', () => {
       expect(conversation.thread.some((m) => m.id === 'evt-1:clock-out')).toBe(false);
     });
 
+    it("shows a shift's clock lines only in the workday it started in", () => {
+      const session = { startTime: SEP_29_0858, endTime: null, conversationId: 'day-1' };
+      const systemLines = (conversationId: string) =>
+        postsToConversations(
+          [makePost({ id: 'p', clockEventId: 'evt-1', conversationId, session })],
+          'person',
+          VIEWER_MEMBER,
+          NOW,
+        )[0].thread.filter((m) => m.type === 'system');
+      expect(systemLines('day-1')).toHaveLength(2);
+      expect(systemLines('day-2')).toHaveLength(0);
+    });
+
     it('says "is still clocked in" with the name for someone else', () => {
       const posts = [
         makePost({
@@ -1241,6 +1254,20 @@ describe('where a post can go (the destination menu)', () => {
     ],
     168,
   );
+
+  it("follows the writer's running shift to its workday unless a thread of its own is open", () => {
+    // The shift's workday ended up closed (hex 2), the open one is hex 3. Reading
+    // the open workday still posts to the shift; a conversation or DM doesn't.
+    expect(postDestination('person:bob', topics, null, hex('2'))?.id).toBe(hex('2'));
+    expect(postDestination(conversationThreadId(hex('3')), topics, null, hex('2'))?.id).toBe(
+      hex('2'),
+    );
+    expect(postDestination(conversationThreadId(hex('5')), topics, null, hex('2'))?.id).toBe(
+      hex('5'),
+    );
+    expect(postDestination('person:bob', topics, hex('4'), hex('2'))?.id).toBe(hex('4'));
+    expect(postDestination('person:bob', topics, null, null)?.id).toBe(hex('3'));
+  });
 
   it('lists what takes posts: open workday, recent ones, then conversations and direct messages', () => {
     expect(postableTopics(topics).map((t) => t.id)).toEqual([

@@ -7,7 +7,7 @@
 import { faCheck } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Dropdown, DropdownItem, DropdownLabel, DropdownSeparator } from '@mieweb/ui';
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 
 import type { HuddleConversation } from '@lib/api';
 
@@ -23,6 +23,7 @@ export function DestinationPicker({
   disabled,
   onChoose,
   onOpen,
+  triggerRef,
 }: {
   /** What the chip says: "To: Team › Thu, Nov 12", or a prompt while nothing is chosen. */
   label: string;
@@ -37,6 +38,8 @@ export function DestinationPicker({
   onChoose: (conversationId: string) => void;
   /** Opens the conversation the post goes to. */
   onOpen?: () => void;
+  /** The chip, so the page can move focus to it. */
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -79,6 +82,7 @@ export function DestinationPicker({
       onOpenChange={setOpen}
       trigger={
         <ComposerChipButton
+          ref={triggerRef}
           disabled={disabled}
           aria-label={current ? DESTINATION_TEXT.pickerLabel(label) : label}
         >

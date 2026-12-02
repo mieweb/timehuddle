@@ -220,21 +220,52 @@ async function movePlanToWorkday(userId, teamId, planPostId, workday) {
  * today's is already open (the first clock-in of the day wins), and never fails
  * a clock-in: a bad date is refused by the same checks as Start huddle.
  *
- * @returns {Promise<object | null>} the workday it started, or null
+ * @returns {Promise<object | null>} the workday this clock-in belongs to: the
+ *   one it started, or the open one it joins (null if none is open and no
+ *   date was given)
  */
 export async function startWorkdayOnClockIn(userId, team, { dateKey, planPostId } = {}) {
-  if (typeof dateKey !== 'string') return null;
   // The clock's team row comes through Meteor's collections, whose `_id` is a
   // Mongo.ObjectID: `String()` of it is not the hex id the conversations use.
   const hexTeam = { ...team, _id: team._id.toHexString?.() ?? String(team._id) };
   const current = await findOpenWorkday(hexTeam._id);
+  if (typeof dateKey !== 'string') return current;
   if (current && current.dateKey >= dateKey) {
     await movePlanToWorkday(userId, hexTeam._id, planPostId, current);
-    return null;
+    return current;
   }
   const workday = await startWorkday(userId, hexTeam, dateKey);
   await movePlanToWorkday(userId, hexTeam._id, planPostId, workday);
   return workday;
+}
+
+/**
+ * The workday a shift started in (#866), recorded on its clock event: where
+ * its updates, wrap-up and typed posts go until it ends, whatever workday a
+ * teammate has started since. Null for a shift with none recorded (one that
+ * began before this), or whose workday no longer exists on this team.
+ *
+ * @param {{ userId: string, teamId: string, clockEventId?: string | null }} shift
+ *   `clockEventId` names the shift; without it, the user's open one in the team.
+ * @returns {Promise<string | null>} the workday's conversation id (hex)
+ */
+export async function shiftWorkdayId({ userId, teamId, clockEventId = null }) {
+  const events = rawDb().collection('clockevents');
+  const byId = typeof clockEventId === 'string' && /^[a-f0-9]{24}$/i.test(clockEventId);
+  const event = await events.findOne(
+    byId
+      ? { _id: new ObjectId(clockEventId), userId }
+      : { userId, teamId: String(teamId), endTime: null },
+    { projection: { conversationId: 1, teamId: 1 }, sort: { startTime: -1 } },
+  );
+  if (!event || String(event.teamId) !== String(teamId)) return null;
+  const id = event.conversationId;
+  if (typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id)) return null;
+  const workday = await conversationsCollection().findOne(
+    { _id: new ObjectId(id), teamId: String(teamId), kind: 'workday' },
+    { projection: { _id: 1 } },
+  );
+  return workday ? id : null;
 }
 
 /**
@@ -253,7 +284,7 @@ export async function startWorkdayOnClockIn(userId, team, { dateKey, planPostId 
 export async function resolvePostConversation(
   userId,
   team,
-  { conversationId, postDate, onClosed = 'redirect', at = new Date() } = {},
+  { conversationId, postDate, onClosed = 'redirect', at = new Date(), shiftConversationId = null } = {},
 ) {
   const teamId = String(team._id);
   if (conversationId !== undefined && conversationId !== null) {
@@ -265,6 +296,9 @@ export async function resolvePostConversation(
       throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
     }
     if (isOpen(conversation)) return conversation;
+    // A running shift stays in the workday it started in, whatever has closed
+    // it since: the shift ends on its own, so it can't hold it open for long.
+    if (conversation.kind === 'workday' && conversationId === shiftConversationId) return conversation;
     // A recently closed workday still takes posts, as long as the team allows.
     if (conversation.kind === 'workday') {
       const windowHours = (await resolveSettings(team)).huddleClosedWorkdayHours.value;

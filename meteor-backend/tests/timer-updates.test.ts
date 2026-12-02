@@ -115,6 +115,24 @@ describe('timer updates in Huddle', () => {
     expect(post!.clockEventId).toBeUndefined();
   });
 
+  it("posts into the workday the shift started in, after a teammate's clock-in opened the next (#866)", async () => {
+    const tomorrow = new Date(Date.now() + 864e5).toISOString().split('T')[0];
+    const first = await wormhole<{ id: string }>('huddle.startWorkday', { teamId, dateKey: today }, jwt);
+    expect(first.ok).toBe(true);
+    const db = await getDb();
+    await db
+      .collection('clockevents')
+      .updateOne({ userId, endTime: null }, { $set: { conversationId: first.result.id } });
+    expect((await wormhole('huddle.startWorkday', { teamId, dateKey: tomorrow }, jwt)).ok).toBe(true);
+
+    const res = await start(ticketA);
+    const post = await db
+      .collection('huddlePosts')
+      .findOne({ _id: new ObjectId(res.result.update!.postId) });
+    expect(post!.conversationId).toBe(first.result.id);
+    await db.collection('huddleConversations').deleteMany({ teamId });
+  });
+
   it('names a numbered ticket by its ID and title (#788)', async () => {
     const numbered = await insertTicket('Charlie', { number: 41 });
     await start(numbered);

@@ -926,9 +926,18 @@ export async function clockStart(
 
   // The first clock-in of the day starts the team's Huddle workday (#866).
   // After the plan is linked, so it can move into the new workday with it.
-  await startWorkdayOnClockIn(userId, team, { dateKey, planPostId }).catch((err) =>
-    console.error('[clock] could not start the Huddle workday:', err)
+  // The shift keeps that workday for its updates and wrap-up (#866).
+  const shiftWorkday = await startWorkdayOnClockIn(userId, team, { dateKey, planPostId }).catch(
+    (err) => {
+      console.error('[clock] could not start the Huddle workday:', err);
+      return null;
+    }
   );
+  if (shiftWorkday) {
+    await ClockEvents.updateAsync(created._id, {
+      $set: { conversationId: shiftWorkday._id.toHexString() },
+    });
+  }
 
   // Schedule 4h break reminder + 7h45m shift-end reminder.
   scheduleClockJobs(created._id.toHexString(), userId, teamId, now).catch((err) =>
