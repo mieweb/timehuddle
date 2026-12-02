@@ -1,7 +1,7 @@
 import { Text } from '@mieweb/ui';
 import React, { useCallback, useMemo, useState } from 'react';
 
-import { teamApi, type Team, type TeamSettingKey } from '../../lib/api';
+import { teamApi, type ResolvedSetting, type Team, type TeamSettingKey } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
 import { TeamSettingRow } from './TeamSettingRow';
 import { SETTINGS_STRINGS } from './settingsCopy';
@@ -13,7 +13,7 @@ const GroupLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /**
- * A team's own settings (plan requirement, auto-accept), each with where its
+ * A team's own settings (plan requirement, ticket timers, auto-accept), each with where its
  * value comes from. Shared by the Teams page's Settings tab and Settings → Team,
  * so both read and write the same team document.
  */
@@ -22,7 +22,8 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
   // The switch shows the value being saved until the server confirms it.
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Partial<Record<TeamSettingKey, boolean>>>({});
-  const [error, setError] = useState<string | null>(null);
+  // A failed save, shown under the setting it was for.
+  const [error, setError] = useState<{ key: TeamSettingKey; message: string } | null>(null);
 
   // Names for "Inherited from …" / "Locked by …"; absent when the viewer can't see them.
   const names = useMemo(() => {
@@ -43,7 +44,7 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
         await teamApi.updateSettings(team.id, { [key]: value });
         refetchTeams();
       } catch (e: any) {
-        setError(e.message || SETTINGS_STRINGS.failedToSave);
+        setError({ key, message: e.message || SETTINGS_STRINGS.failedToSave });
       } finally {
         setSaving(false);
         setPending({});
@@ -54,20 +55,34 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
 
   const row = (key: TeamSettingKey, className: string) => {
     const copy = SETTINGS_STRINGS.teamSettings[key];
-    const setting = team.resolvedSettings[key];
+    const setting = team.resolvedSettings[key] as ResolvedSetting | undefined;
+    // A server from before a setting existed doesn't send it.
+    if (!setting) return null;
     return (
-      <TeamSettingRow
-        className={className}
-        title={copy.title}
-        description={copy.description}
-        switchLabel={copy.switchLabel}
-        setting={setting}
-        names={names}
-        checked={pending[key] ?? setting.value}
-        saving={saving}
-        onToggle={(checked) => void update(key, checked)}
-        onReset={() => void update(key, null)}
-      />
+      <React.Fragment key={key}>
+        <TeamSettingRow
+          className={className}
+          title={copy.title}
+          description={copy.description}
+          switchLabel={copy.switchLabel}
+          setting={setting}
+          names={names}
+          checked={pending[key] ?? setting.value}
+          saving={saving}
+          onToggle={(checked) => void update(key, checked)}
+          onReset={() => void update(key, null)}
+        />
+        {error?.key === key && (
+          <Text
+            variant="destructive"
+            size="xs"
+            className="team-setting-error -mt-4 mb-4"
+            role="alert"
+          >
+            {error.message}
+          </Text>
+        )}
+      </React.Fragment>
     );
   };
 
@@ -75,11 +90,7 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
     <div className="team-settings-rows">
       <GroupLabel>{SETTINGS_STRINGS.teamSettings.clockGroup}</GroupLabel>
       {row('requirePlanForClock', 'team-setting-plan-for-clock')}
-      {error && (
-        <Text variant="destructive" size="xs" className="mb-4" role="alert">
-          {error}
-        </Text>
-      )}
+      {row('ticketTimers', 'team-setting-ticket-timers')}
       <GroupLabel>{SETTINGS_STRINGS.teamSettings.membershipGroup}</GroupLabel>
       {row('autoAcceptJoins', 'team-setting-auto-accept')}
     </div>

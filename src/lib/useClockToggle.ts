@@ -43,6 +43,9 @@ export function useClockToggle() {
     ? (teams.find((t) => t.id === activeClockEvent.teamId) ?? null)
     : selectedTeam;
   const requirePlan = !!gateTeam && gateTeam.resolvedSettings.requirePlanForClock.value;
+  // #915: off, the shift is the only time recorded; no ticket timer starts.
+  // Missing on servers from before the setting, which always had timers.
+  const ticketTimersOn = gateTeam?.resolvedSettings.ticketTimers?.value ?? true;
   // The published post linked to THIS clock session (one post per session).
   const { sessionPost } = useSessionPost(
     requirePlan ? gateTeamId : null,
@@ -115,6 +118,8 @@ export function useClockToggle() {
     clockOutLoading,
     clockPauseLoading,
     clockOutBlockedReason,
+    /** Whether the team the next clock action targets times its tickets (#915). */
+    ticketTimersOn,
     /** Plan-first gate state for the team the next clock action targets. */
     planGate: {
       teamId: gateTeamId,

@@ -1551,7 +1551,7 @@ export interface ResolvedSetting {
   sourceId?: string;
 }
 
-export type TeamSettingKey = 'requirePlanForClock' | 'autoAcceptJoins';
+export type TeamSettingKey = 'requirePlanForClock' | 'ticketTimers' | 'autoAcceptJoins';
 
 /** Settings an org or enterprise can hold; `allowAutoJoin` has no team-level value. */
 export type DefaultSettingKey =

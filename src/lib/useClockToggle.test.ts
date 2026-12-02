@@ -42,6 +42,8 @@ function setupTeam(
     activeClockEvent?: { id: string; teamId: string } | null;
     selectedTeamId?: string | null;
     requirePlan?: boolean;
+    /** Left out, the team has no `ticketTimers`, as from a server before #915. */
+    ticketTimers?: boolean;
     isSelectedTeamMember?: boolean;
   } = {},
 ) {
@@ -72,6 +74,9 @@ function setupTeam(
               sourceId: 'org1',
               locked: false,
             },
+            ...(opts.ticketTimers === undefined
+              ? {}
+              : { ticketTimers: { value: opts.ticketTimers, source: 'team', locked: false } }),
             autoAcceptJoins: { value: false, source: 'system', locked: false },
           },
         }) as any,
@@ -112,6 +117,23 @@ describe('useClockToggle', () => {
       setupTeam({ activeClockEvent: { id: 'evt1', teamId: 'team1' } });
       const { result } = renderHook(() => useClockToggle());
       expect(result.current.isClockedIn).toBe(true);
+    });
+  });
+
+  // ── ticketTimersOn (#915) ───────────────────────────────────────────────────
+
+  describe('ticketTimersOn', () => {
+    it("follows the team's resolved setting", () => {
+      setupTeam({ requirePlan: false, ticketTimers: false });
+      const { result } = renderHook(() => useClockToggle());
+      expect(result.current.ticketTimersOn).toBe(false);
+    });
+
+    it('is on when the server sends no setting, or there is no team', () => {
+      setupTeam({ requirePlan: false });
+      expect(renderHook(() => useClockToggle()).result.current.ticketTimersOn).toBe(true);
+      setupTeam({});
+      expect(renderHook(() => useClockToggle()).result.current.ticketTimersOn).toBe(true);
     });
   });
 

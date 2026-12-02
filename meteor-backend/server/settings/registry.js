@@ -13,6 +13,15 @@ export const SETTINGS = {
     personalExempt: true,
     exemptValue: false,
   },
+  // #915: off means members clock in and out with no timer on any ticket.
+  // A Personal team always keeps its timers: the setting is for managed teams.
+  ticketTimers: {
+    type: 'boolean',
+    default: true,
+    levels: ['enterprise', 'org', 'team'],
+    personalExempt: true,
+    exemptValue: true,
+  },
   autoAcceptJoins: {
     type: 'boolean',
     default: false,

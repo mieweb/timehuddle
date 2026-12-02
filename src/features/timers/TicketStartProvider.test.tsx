@@ -53,7 +53,7 @@ const mockRunning = vi.mocked(useRunningTicket);
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const clock = { isClockedIn: true, planMissing: false, clockIn: vi.fn() };
+const clock = { isClockedIn: true, planMissing: false, ticketTimersOn: true, clockIn: vi.fn() };
 const UPDATE = { postId: 'p1', teamId: 't1' };
 
 /** A ticket that has been running for `ageMs`. */
@@ -77,6 +77,7 @@ function applyMocks() {
     clockIn: clock.clockIn,
     clockInLoading: false,
     planGate: { planMissing: clock.planMissing },
+    ticketTimersOn: clock.ticketTimersOn,
   } as unknown as ReturnType<typeof useClockToggle>);
   mockRunning.mockReturnValue(running);
 }
@@ -99,6 +100,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clock.isClockedIn = true;
   clock.planMissing = false;
+  clock.ticketTimersOn = true;
   clock.clockIn.mockResolvedValue(true);
   running = null;
   mockStart.mockResolvedValue({ outcome: 'started-and-added', update: UPDATE });
@@ -269,6 +271,32 @@ describe('TicketStartProvider', () => {
     });
 
     expect(toast.error).toHaveBeenCalledWith('Clock in to start a ticket timer.');
+  });
+
+  it('starts nothing, and asks nothing, when the team has ticket timers off (#915)', async () => {
+    clock.ticketTimersOn = false;
+    applyMocks();
+    const { result } = renderProvider();
+
+    let outcome;
+    await act(async () => {
+      outcome = await result.current.start(redmineStart);
+    });
+    expect(outcome).toBe('failed');
+    expect(mockStart).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Clock In Now' })).toBeNull();
+  });
+
+  it('says ticket timers are off when the server refuses for that', async () => {
+    mockStart.mockRejectedValue(new ApiError('off', 403, 'ticket-timers-off'));
+    const { result } = renderProvider();
+
+    await act(async () => {
+      await result.current.start(redmineStart);
+    });
+
+    expect(toast.error).toHaveBeenCalledWith('Ticket timers are turned off for this team.');
   });
 
   it('clocked out: prompts, clocks in, then starts', async () => {

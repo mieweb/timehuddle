@@ -420,6 +420,7 @@ describe('teams.byUser publication', () => {
     });
     expect(published(teamId)?.settings).toEqual({
       requirePlanForClock: false,
+      ticketTimers: true,
       autoAcceptJoins: false,
     });
     expect(published(ownValueTeamId)?.resolvedSettings).toMatchObject({

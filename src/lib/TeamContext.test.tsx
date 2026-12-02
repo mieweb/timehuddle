@@ -190,9 +190,10 @@ function team(id: string, orgId: string) {
     isPersonal: false,
     ticketPrefix: 'TH',
     sourcePrefixes: [],
-    settings: { requirePlanForClock: true, autoAcceptJoins: false },
+    settings: { requirePlanForClock: true, ticketTimers: true, autoAcceptJoins: false },
     resolvedSettings: {
       requirePlanForClock: { value: true, source: 'system' as const, locked: false },
+      ticketTimers: { value: true, source: 'system' as const, locked: false },
       autoAcceptJoins: { value: false, source: 'system' as const, locked: false },
     },
     createdAt: '2026-01-01T00:00:00Z',

@@ -24,10 +24,14 @@ export function toDocId(id) {
 }
 
 // One loader per call, so a list of teams reads each org/enterprise once.
-function createLoader() {
+// `override` ({ collection, id, doc }) stands in for one stored document.
+function createLoader(override) {
   const cache = new Map();
   const load = (collection, id) => {
     if (!isValidId(id)) return Promise.resolve(null);
+    if (override && override.collection === collection && override.id === idOf(id)) {
+      return Promise.resolve(override.doc);
+    }
     const key = `${collection}:${id}`;
     if (!cache.has(key)) {
       cache.set(
@@ -81,6 +85,7 @@ async function resolveTeam(team, loader) {
 export function publicTeamSettings(resolved) {
   return {
     requirePlanForClock: resolved.requirePlanForClock,
+    ticketTimers: resolved.ticketTimers,
     autoAcceptJoins: resolved.autoAcceptJoins,
   };
 }
@@ -89,6 +94,7 @@ export function publicTeamSettings(resolved) {
 export function legacyTeamSettings(resolved) {
   return {
     requirePlanForClock: resolved.requirePlanForClock.value,
+    ticketTimers: resolved.ticketTimers.value,
     autoAcceptJoins: resolved.autoAcceptJoins.value,
   };
 }
@@ -100,6 +106,17 @@ export function resolveSettings(team) {
 export function resolveSettingsForTeams(teams) {
   const loader = createLoader();
   return Promise.all(teams.map((team) => resolveTeam(team, loader)));
+}
+
+/**
+ * What `teams` would resolve to with `doc` stored in place of the team, org or
+ * enterprise `{ collection, id }`, so a change can be checked before it's written.
+ */
+export function resolveSettingsForTeamsWith(teams, override) {
+  const loader = createLoader(override);
+  const own = (team) =>
+    override.collection === 'teams' && idOf(team._id) === override.id ? override.doc : team;
+  return Promise.all(teams.map((team) => resolveTeam(own(team), loader)));
 }
 
 // An org's effective settings: its own value, then its enterprise's, then the default.

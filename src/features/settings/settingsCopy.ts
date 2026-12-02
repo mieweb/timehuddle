@@ -39,6 +39,12 @@ export const SETTINGS_STRINGS = {
         'Members post a plan to start each session, and add a wrap-up to it before clocking out — one Huddle post per session.',
       switchLabel: 'Toggle requiring a plan for every clock-in and out',
     },
+    ticketTimers: {
+      title: 'Ticket timers',
+      description:
+        'Members time each ticket they work on. Off, a shift is one clock-in and one clock-out: tickets can still go in the plan as a checklist, but no time is recorded on them.',
+      switchLabel: 'Toggle ticket timers',
+    },
     autoAcceptJoins: {
       title: 'Auto-accept join requests',
       description:

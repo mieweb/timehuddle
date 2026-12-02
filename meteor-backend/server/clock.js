@@ -53,6 +53,7 @@ import {
 import { carryOverPins } from './carry-over';
 import { endSnoozeUntilClockIn } from './notification-prefs';
 import { emitActivity, ActivityType } from './activity-core';
+import { ticketTimersOn } from './ticket-timers';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
 import {
   scheduleClockJobs,
@@ -391,8 +392,9 @@ Meteor.methods({
     );
 
     // Restart the timer that was stopped when the break began.
+    // Not when the team turned ticket timers off during the break (#915).
     const closedTimer = await findClosedAtTime(userId, openBreak.startTime);
-    if (closedTimer) {
+    if (closedTimer && (await ticketTimersOn(event.teamId))) {
       await restartTimerForWorkItem(userId, closedTimer.workItemId, now, eventId);
     }
 

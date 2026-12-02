@@ -28,6 +28,7 @@ import {
   descendantTeams,
 } from './settings';
 import { onSettingsChanged } from './settings/changes';
+import { assertTicketTimersCanTurnOff } from './ticket-timers';
 import { writeNotifyingPlanChanges } from './settings/notify';
 import { sendEmail } from './email';
 import {
@@ -642,12 +643,12 @@ Meteor.methods({
     return { team: await toPublicTeam(updated) };
   },
 
-  async 'teams.updateSettings'({ teamId, requirePlanForClock, autoAcceptJoins }) {
+  async 'teams.updateSettings'({ teamId, requirePlanForClock, ticketTimers, autoAcceptJoins }) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(teamId)) throw new Meteor.Error('not-found', 'Invalid team id');
     const settings = Object.fromEntries(
-      Object.entries({ requirePlanForClock, autoAcceptJoins }).filter(([, value]) => value !== undefined),
+      Object.entries({ requirePlanForClock, ticketTimers, autoAcceptJoins }).filter(([, value]) => value !== undefined),
     );
     if (Object.keys(settings).length === 0) {
       throw new Meteor.Error('bad-request', 'No settings provided');
@@ -659,9 +660,15 @@ Meteor.methods({
     }
     const resolved = await resolveSettings(team);
     const update = settingsUpdateFor({ level: 'team', entity: team, resolved, settings });
+    const affectedTeams = async () => [team, ...(await descendantTeams(team))];
+    await assertTicketTimersCanTurnOff({
+      update,
+      teams: affectedTeams,
+      changed: { collection: 'teams', entity: team },
+    });
     await writeNotifyingPlanChanges({
       update,
-      teams: async () => [team, ...(await descendantTeams(team))],
+      teams: affectedTeams,
       actorUserId: userId,
       write: () => Teams.updateAsync(team._id, update),
     });

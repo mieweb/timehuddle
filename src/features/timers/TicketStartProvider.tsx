@@ -39,6 +39,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 
 import { timerApi, type TimerUpdateRef, type UnsentRedmineTime } from '../../lib/api';
 import { requestHuddleRefresh } from '../../lib/huddleRefresh';
+import { TicketTimersOnContext } from '../../lib/ticketTimersOn';
 import { useTeam } from '../../lib/TeamContext';
 import { useClockToggle } from '../../lib/useClockToggle';
 import { useRunningTicket, type RunningTicket } from '../../lib/useRunningTicket';
@@ -136,7 +137,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const toast = useToast();
   const { pathname, navigate } = useRouter();
   const { memberTeamId } = useTeam();
-  const { isClockedIn, clockIn, clockInLoading, planGate } = useClockToggle();
+  const { isClockedIn, clockIn, clockInLoading, planGate, ticketTimersOn } = useClockToggle();
   const runningTicket = useRunningTicket(isClockedIn);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -218,6 +219,8 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   /** Start now: the user is (or has just been) clocked in. */
   const runStart = useCallback(
     async (request: TicketStartRequest): Promise<TicketTimerOutcome> => {
+      // A start remembered across a clock-in, on a team with ticket timers off.
+      if (!ticketTimersOn) return 'failed';
       const key = requestKey(request);
       // Starting one timer stops any other (`closeRunningSession`).
       const running = runningRef.current;
@@ -268,19 +271,28 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return outcome;
       });
     },
-    [toast, exclusive, askShortStint, viewPostAction, offerRedmineSend, memberTeamId],
+    [
+      toast,
+      exclusive,
+      askShortStint,
+      viewPostAction,
+      offerRedmineSend,
+      memberTeamId,
+      ticketTimersOn,
+    ],
   );
 
   const start = useCallback(
     async (request: TicketStartRequest): Promise<TicketTimerOutcome> => {
       // `isClockedIn` can be stale (another tab clocked out); the server's
       // `no-active-shift` is then shown as an error by `runStart`.
+      if (!ticketTimersOn) return 'failed';
       if (isClockedIn) return runStart(request);
       setPromptError(null);
       setPrompt(request);
       return 'clock-in';
     },
-    [isClockedIn, runStart],
+    [isClockedIn, runStart, ticketTimersOn],
   );
 
   const stop = useCallback(
@@ -370,7 +382,10 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
     <TicketStartContext.Provider
       value={{ start, stop, startSession, busyKey, pending, cancelPending }}
     >
-      {children}
+      {/* Off (#915): no timer buttons anywhere, and `start` does nothing. */}
+      <TicketTimersOnContext.Provider value={ticketTimersOn}>
+        {children}
+      </TicketTimersOnContext.Provider>
 
       <AppModal
         open={prompt !== null}

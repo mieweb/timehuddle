@@ -2,11 +2,14 @@
  * TimerToggleButton — Shared start/stop timer button.
  *
  * Reused across WorkWeek, TicketsPage, the Redmine search suggestions and the
- * Redmine issue page for consistent timer controls.
+ * Redmine issue page for consistent timer controls. Not shown at all when the
+ * user's team has ticket timers turned off (#915), unless one is running.
  */
 import { Button, Tooltip } from '@mieweb/ui';
 import { Pause, Play } from 'lucide-react';
 import React from 'react';
+
+import { useTicketTimersOn } from '../lib/ticketTimersOn';
 
 export interface TimerToggleButtonProps {
   isRunning: boolean;
@@ -41,6 +44,8 @@ export const TimerToggleButton: React.FC<TimerToggleButtonProps> = ({
   'aria-hidden': ariaHidden,
   onMouseDown,
 }) => {
+  const timersOn = useTicketTimersOn();
+  if (!timersOn && !isRunning) return null;
   const Icon = isRunning ? Pause : Play;
   const buttonContent = (
     <Button

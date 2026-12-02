@@ -28,6 +28,7 @@ import { unsentRedmineFor } from './redmine';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
 import { redmineStampFor } from './timer-core';
+import { assertTicketTimersOn } from './ticket-timers';
 import { discardTimerUpdate, postCheckedOff, postTimerUpdate } from './timer-updates';
 import { TimerUpdate, startAction } from './timer-updates-core';
 import { planTouchAndGo } from './session-plan';
@@ -132,7 +133,8 @@ async function announceStart(userId, session, previous, discardSessionId) {
 }
 
 /**
- * The caller's running shift, or a hard stop.
+ * The caller's running shift, or a hard stop. Also refused when the shift's
+ * team has ticket timers turned off (#915).
  *
  * A ticket timer may only run inside a shift. That is what lets the
  * existing 8h auto-clockout close ticket sessions for free, and what lets the
@@ -143,6 +145,7 @@ async function announceStart(userId, session, previous, discardSessionId) {
 async function requireActiveShift(userId) {
   const shift = await ClockEvents.findOneAsync({ userId, endTime: null });
   if (!shift) throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
+  await assertTicketTimersOn(shift.teamId);
   return shift._id.toHexString();
 }
 
