@@ -17,8 +17,8 @@ interface ComposerAttachButtonsProps {
   teamId?: string | null;
   /** Called with each picked file, to stage and upload (useComposerUploads). */
   onFiles: (files: File[]) => void;
-  /** Focuses the editor, for the Ticket button to type `#` into. */
-  focusEditor: () => void;
+  /** Focuses the editor, for the Ticket button to type `#` into; left out until it exists. */
+  focusEditor?: () => void;
 }
 
 /** The Media / Ticket button row. */

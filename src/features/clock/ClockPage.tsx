@@ -1216,7 +1216,7 @@ export const ClockPage: React.FC = () => {
                     <ComposerAttachButtons
                       teamId={gateTeamId}
                       onFiles={attach}
-                      focusEditor={() => editorHandle?.focus()}
+                      focusEditor={editorHandle ? () => editorHandle.focus() : undefined}
                     />
                   </div>
 
