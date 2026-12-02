@@ -56,6 +56,26 @@ export async function setSharedTeamPlanGate(enabled: boolean): Promise<void> {
   );
 }
 
+/**
+ * Turn the shared team's (TEST01) ticket timers on or off (#915). Off, members
+ * clock in and out with no timer on any ticket. Restore with `true` in
+ * `afterAll`, the default the rest of the suite expects.
+ */
+export async function setSharedTeamTicketTimers(enabled: boolean): Promise<void> {
+  await withDb((db) =>
+    db
+      .collection('teams')
+      .updateOne({ code: 'TEST01' }, { $set: { 'settings.ticketTimers': enabled } }),
+  );
+}
+
+/** How many ticket timer sessions `userId` has started since `sinceMs`. */
+export async function countTimerSessionsSince(userId: string, sinceMs: number): Promise<number> {
+  return withDb((db) =>
+    db.collection('timers').countDocuments({ userId, startTime: { $gte: sinceMs } }),
+  );
+}
+
 /** The seed user's `_id`. */
 export async function getUserIdByEmail(email: string): Promise<string> {
   const user = await withDb((db) =>
