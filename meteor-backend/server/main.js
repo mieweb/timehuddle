@@ -2544,7 +2544,7 @@ Meteor.startup(async () => {
         autoAcceptJoins: { type: ['boolean', 'null'] },
         huddleClosedWorkdayHours: {
           type: ['number', 'null'],
-          description: 'Hours a closed Huddle workday still takes new posts: 48, 168 or 336',
+          description: 'Hours a closed Huddle workday still takes new posts: 48, 168, 336 or 720 (30 days)',
         },
       },
       required: ['teamId'],

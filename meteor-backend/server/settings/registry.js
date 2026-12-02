@@ -26,11 +26,12 @@ export const SETTINGS = {
     personalExempt: false,
   },
   // How long a closed Huddle workday still takes new posts (#866), in hours.
-  // Team-level only, and one of `allowed`; the system default is two weeks.
+  // Team-level only, and one of `allowed` (48 hours, 1 week, 2 weeks, 30 days);
+  // the system default is two weeks.
   huddleClosedWorkdayHours: {
     type: 'number',
     default: 336,
-    allowed: [48, 168, 336],
+    allowed: [48, 168, 336, 720],
     levels: ['team'],
     personalExempt: false,
   },

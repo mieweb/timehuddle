@@ -43,6 +43,7 @@ export const SETTINGS_STRINGS = {
         48: '48 hours',
         168: '1 week',
         336: '2 weeks',
+        720: '1 month',
       },
     },
     requirePlanForClock: {

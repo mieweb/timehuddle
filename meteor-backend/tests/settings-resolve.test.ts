@@ -53,6 +53,9 @@ describe('resolveFromChain', () => {
     expect(
       resolveFromChain([team({ huddleClosedWorkdayHours: 48 })]).huddleClosedWorkdayHours.value,
     ).toBe(48);
+    expect(
+      resolveFromChain([team({ huddleClosedWorkdayHours: 720 })]).huddleClosedWorkdayHours.value,
+    ).toBe(720);
     // A value that isn't a choice, or one set above the team, is ignored.
     expect(
       resolveFromChain([team({ huddleClosedWorkdayHours: 100 })]).huddleClosedWorkdayHours.value,

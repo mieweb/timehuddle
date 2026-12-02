@@ -1610,7 +1610,7 @@ export interface ResolvedSetting<T = boolean> {
 export type TeamSettingKey = 'requirePlanForClock' | 'autoAcceptJoins';
 
 /** The hours a closed Huddle workday still takes new posts (#866); the choices a team has. */
-export const CLOSED_WORKDAY_HOURS = [48, 168, 336] as const;
+export const CLOSED_WORKDAY_HOURS = [48, 168, 336, 720] as const;
 export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 
 /** Settings an org or enterprise can hold; `allowAutoJoin` has no team-level value. */
