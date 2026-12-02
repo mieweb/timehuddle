@@ -1362,21 +1362,22 @@ export default function Huddle() {
         ? destination.id
         : null;
     // Warn before sending a post that won't show in the thread being read.
-    // Cancelling rejects, so SuperChat puts the draft back.
-    const reasons = explicitDestination
-      ? []
-      : reasonsPostWontShow(destination, topics, {
-          threadBy,
-          openThreadId: conversationId,
-          openThreadTitle: conversations.find((c) => c.id === conversationId)?.title ?? '',
-          searchQuery,
-          text,
-          viewer: { userId: user?.id ?? '', name: user?.name ?? '' },
-          ticketIds,
-        });
-    // The reader agreed to a post that won't show where they are: they are taken to it.
+    // Cancelling rejects, so SuperChat puts the draft back. A destination the
+    // writer picked is the decision, so it isn't asked about; but the post
+    // still lands out of sight the same way, so it takes the same landing
+    // below (open its thread, clear a search that hides it).
+    const reasons = reasonsPostWontShow(destination, topics, {
+      threadBy,
+      openThreadId: conversationId,
+      openThreadTitle: conversations.find((c) => c.id === conversationId)?.title ?? '',
+      searchQuery,
+      text,
+      viewer: { userId: user?.id ?? '', name: user?.name ?? '' },
+      ticketIds,
+    });
+    // The post won't show where the reader is: they are taken to it once sent.
     const confirmedElsewhere = reasons.length > 0;
-    if (confirmedElsewhere) {
+    if (confirmedElsewhere && !explicitDestination) {
       await confirmSendElsewhere(
         reasons,
         destination ? topicTitle(destination) : DESTINATION_TEXT.newWorkday,
@@ -1484,9 +1485,12 @@ export default function Huddle() {
     // Not if the reader left Huddle or moved to another team, view, grouping
     // or conversation meanwhile: opening it would undo their choice.
     const openLanding = async (postLoaded: boolean) => {
-      if (!landing || landing === conversationId || !postLoaded) return;
+      if (!postLoaded) return;
+      const opensThread = !!landing && landing !== conversationId;
+      // Nothing to do: it landed in the thread being read, and nothing hides it.
+      if (!opensThread && !confirmedElsewhere) return;
       // The new workday may not be in the topics yet.
-      if (landedTopicId && !topics.byId.has(landedTopicId)) await refreshTopics();
+      if (opensThread && landedTopicId && !topics.byId.has(landedTopicId)) await refreshTopics();
       // The live URL: hidden behind another page, Huddle's own render (and
       // `onScreen`) is paused at the moment it was left.
       const stillHere = liveLocation().pathname === HUDDLE_PATH;
@@ -1499,7 +1503,7 @@ export default function Huddle() {
         return;
       // A search that would hide the post stays on the screen otherwise.
       if (confirmedElsewhere) setSearchQuery('');
-      openConversation(landing);
+      if (opensThread) openConversation(landing);
     };
 
     // The Personal view reads its own cross-team list, not the team feed —

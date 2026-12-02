@@ -239,6 +239,34 @@ test.describe('Huddle conversation topics', () => {
     ).toBe(0);
   });
 
+  test('a destination picked by hand skips the warning, then clears a search that would hide the post', async ({
+    page,
+  }) => {
+    const needle = uniqueToken('needle');
+    const needlePostId = await seedPost(page, { teamId, text: needle });
+    cleanup.posts.push(new ObjectId(needlePostId));
+    await page.goto('/app/huddle');
+    await groupInboxBy(page, 'All');
+    await inboxSearch(page).fill(needle);
+    const draft = uniqueToken('picked-hidden');
+    await inboxComposer(page).fill(draft);
+
+    await page.getByRole('button', { name: /Choose where this post goes/ }).click();
+    await page.getByRole('menuitem', { name: /Open$/ }).first().click();
+    await sendFromInbox(page);
+
+    // Picking was the decision: no dialog. But the search would hide the post, so it is cleared.
+    await expect(sendWarning(page)).toBeHidden();
+    await expect(inboxSearch(page)).toHaveValue('', { timeout: 20000 });
+    await expect(page.getByRole('log', { name: 'Messages' }).getByText(draft)).toBeVisible({
+      timeout: 20000,
+    });
+    const sent = await withDb((db) =>
+      db.collection('huddlePosts').findOne({ 'content.text': draft }),
+    );
+    if (sent) cleanup.posts.push(sent._id);
+  });
+
   test('a workday that closed recently still takes the post, with no warning (the team window)', async ({
     page,
   }) => {
