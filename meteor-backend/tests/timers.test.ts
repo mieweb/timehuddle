@@ -441,6 +441,53 @@ describe('timers (wormhole)', () => {
     }
   });
 
+  it('totals the caller’s own time on several tickets at once (#916)', async () => {
+    const db = await getDb();
+    const [first, second, untouched] = [1, 2, 3].map(() => new ObjectId().toHexString());
+    const otherUserId = 'wh-timer-other-user-totals';
+    const date = new Date().toISOString().split('T')[0];
+    const insertClosedSession = async (ownerId: string, ticketId: string, seconds: number) => {
+      const workItemId = new ObjectId();
+      await db.collection('workitems').insertOne({
+        _id: workItemId,
+        userId: ownerId,
+        ticketId,
+        source: 'huddle',
+        date,
+      });
+      await db.collection('timers').insertOne({
+        userId: ownerId,
+        workItemId: workItemId.toHexString(),
+        startTime: Date.now() - seconds * 1000,
+        endTime: Date.now(),
+        durationSeconds: seconds,
+      });
+    };
+
+    try {
+      await insertClosedSession(userId, first, 120);
+      await insertClosedSession(userId, first, 60);
+      await insertClosedSession(userId, second, 300);
+      await insertClosedSession(otherUserId, second, 3600);
+
+      const res = await wormhole<{ totals: Record<string, number> }>(
+        'timers.getTicketTotals',
+        { ticketIds: [first, second, untouched] },
+        jwt,
+      );
+      expect(res.ok).toBe(true);
+      expect(res.result.totals).toEqual({ [first]: 180, [second]: 300 });
+    } finally {
+      await db.collection('workitems').deleteMany({ ticketId: { $in: [first, second] } });
+      await db.collection('timers').deleteMany({ userId: otherUserId });
+    }
+  });
+
+  it('refuses a totals call without a list of ticket ids', async () => {
+    const res = await wormhole('timers.getTicketTotals', {}, jwt);
+    expect(res.ok).toBe(false);
+  });
+
   describe('time on a ticket linked to a Redmine issue (#636)', () => {
     const today = new Date().toISOString().split('T')[0];
     let linkedTicketId: string;

@@ -7,8 +7,10 @@
  * session carried over from / into an adjacent day.
  *
  * A shift that had ticket timers running inside it also gets an expandable
- * sub-list of those sessions. Because a ticket timer can only run while a shift
- * is running, every such session is contained by the shift it is nested under.
+ * sub-list of its tickets, one row each with the time on it and, on your own
+ * sheet, what of that time reached Redmine (#916). Because a ticket timer can
+ * only run while a shift is running, every such session is contained by the
+ * shift it is nested under.
  */
 import {
   faChevronDown,
@@ -25,6 +27,10 @@ import { type ClockEvent, type ShiftTicketSession } from '../../lib/api';
 import { LinkifiedText } from '../../ui/LinkifiedText';
 import { useRouter } from '../../ui/router';
 import { ticketDetailPath } from '../tickets/sources/types';
+import { receiptLine } from '../timers/redmineReceipt';
+import { RedmineReceiptNote } from '../timers/RedmineReceiptNote';
+import { timeLogText } from '../timers/timeLogStrings';
+import { shiftTicketRows } from './shiftTicketRows';
 import {
   roundDurationSecondsForDisplay,
   STICKY_ACTIONS_CELL,
@@ -245,7 +251,7 @@ export const TimesheetRow: React.FC<Props> = ({
 }) => {
   const teamName = teams.find((t) => t.id === session.teamId)?.name ?? session.teamId;
   const timelineRows = splitAtMidnight(buildTimelineRows(session, Date.now()));
-  const ticketSessions = session.ticketSessions ?? [];
+  const ticketRows = shiftTicketRows(session.ticketSessions ?? []);
   const [ticketsOpen, setTicketsOpen] = useState(false);
   const ticketListId = `shift-tickets-${session.id}`;
   // While the table scrolls sideways, the Status column starts off-screen and
@@ -260,7 +266,7 @@ export const TimesheetRow: React.FC<Props> = ({
         const showActions = idx === 0;
         // The disclosure belongs on the chronologically-first segment, next to
         // the date the shift actually started on.
-        const showTicketToggle = ticketSessions.length > 0 && idx === timelineRows.length - 1;
+        const showTicketToggle = ticketRows.length > 0 && idx === timelineRows.length - 1;
         // Team name belongs on the chronologically-first segment (last in desc-sorted array)
         const showTeam = idx === timelineRows.length - 1;
         return (
@@ -275,9 +281,7 @@ export const TimesheetRow: React.FC<Props> = ({
                       className="h-5 w-5 shrink-0"
                       aria-expanded={ticketsOpen}
                       aria-controls={ticketListId}
-                      aria-label={`${ticketsOpen ? 'Hide' : 'Show'} ${ticketSessions.length} ticket timer${
-                        ticketSessions.length === 1 ? '' : 's'
-                      } for this shift`}
+                      aria-label={timeLogText.shiftTicketsToggle(ticketsOpen, ticketRows.length)}
                       onClick={() => setTicketsOpen((open) => !open)}
                     >
                       <FontAwesomeIcon
@@ -418,38 +422,46 @@ export const TimesheetRow: React.FC<Props> = ({
       })}
 
       {ticketsOpen &&
-        ticketSessions.map((ticket, idx) => (
+        ticketRows.map((row, idx) => (
           <TableRow
-            key={ticket.id}
+            key={row.key}
             // `aria-controls` needs one target: the first row anchors the group.
             {...(idx === 0 ? { id: ticketListId } : {})}
-            className="bg-neutral-50 dark:bg-neutral-900/40"
+            className="timesheet-ticket-row bg-neutral-50 dark:bg-neutral-900/40"
           >
             <TableCell className="pl-10">
-              <TicketSessionLink ticket={ticket} />
+              <TicketSessionLink ticket={row.ticket} />
             </TableCell>
             <TableCell>
               <Text size="xs" variant="muted">
-                {formatTime(new Date(ticket.startTime))}
+                {formatTime(new Date(row.startTime))}
               </Text>
             </TableCell>
             <TableCell>
               <Text size="xs" variant="muted">
-                {ticket.endTime === null ? '—' : formatTime(new Date(ticket.endTime))}
+                {row.endTime === null ? '—' : formatTime(new Date(row.endTime))}
               </Text>
             </TableCell>
-            <TableCell className="font-mono">
+            <TableCell className="timesheet-ticket-duration font-mono">
               <Text size="xs" variant="muted">
-                {ticket.durationSeconds === null
+                {row.endTime === null && row.durationSeconds === 0
                   ? '—'
-                  : formatDuration(roundDurationSecondsForDisplay(ticket.durationSeconds))}
+                  : formatDuration(roundDurationSecondsForDisplay(row.durationSeconds))}
               </Text>
             </TableCell>
             <TableCell />
             <TableCell>
-              <Badge variant="outline" size="sm">
-                {ticket.source === 'redmine' ? 'Redmine' : 'Ticket'}
-              </Badge>
+              <div className="timesheet-ticket-status flex flex-col items-start gap-1">
+                <Badge variant="outline" size="sm">
+                  {row.ticket.source === 'redmine' ? 'Redmine' : 'Ticket'}
+                </Badge>
+                {row.receipts.map((receipt) => (
+                  <RedmineReceiptNote
+                    key={`${receipt.issueId}|${receipt.date}`}
+                    line={receiptLine(receipt)}
+                  />
+                ))}
+              </div>
             </TableCell>
             <TableCell />
           </TableRow>

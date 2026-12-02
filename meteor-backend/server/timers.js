@@ -9,7 +9,7 @@
  */
 import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
-import { Timers, WorkItems, Tickets, Teams, ClockEvents, isValidId, rawDb } from './collections';
+import { Timers, WorkItems, Tickets, Teams, ClockEvents, isObjectIdHex, isValidId, rawDb } from './collections';
 import { requireIdentity } from './auth-bridge';
 import { createNotification, userDisplayName } from './notify-core';
 import { requiresApproval, submitChangeRequest } from './timesheet-change-requests';
@@ -25,6 +25,7 @@ import {
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
 import { unsentRedmineFor } from './redmine';
+import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
 import { redmineStampFor } from './timer-core';
@@ -384,6 +385,21 @@ async function getDayEntries(userId, dateStr) {
 /** Most sessions a ticket page's Activity lists. */
 const TICKET_SESSIONS_LIMIT = 100;
 
+/** Most tickets one `getTicketTotals` call answers for: a page of the Tickets list. */
+const TICKET_TOTALS_LIMIT = 500;
+
+/** Each session with its work item, as `redmineReceiptsFor` takes them. */
+async function withWorkItems(sessions) {
+  const ids = [...new Set(sessions.map((s) => s.workItemId))].filter(isObjectIdHex);
+  const items = ids.length
+    ? await WorkItems.find({ _id: { $in: ids.map((id) => new Mongo.ObjectID(id)) } }, {
+        fields: { source: 1, ticketId: 1 },
+      }).fetchAsync()
+    : [];
+  const byId = new Map(items.map((e) => [e._id.toHexString(), e]));
+  return sessions.map((session) => ({ session, workItem: byId.get(session.workItemId) ?? null }));
+}
+
 /** Ids (hex) of the caller's WorkItems for one ticket in one source. */
 async function callerWorkItemIds(userId, ticketId, source) {
   const items = await WorkItems.find(
@@ -568,15 +584,48 @@ Meteor.methods({
       await callerSessionSelector(userId, ticketId, source),
       { sort: { startTime: -1 }, limit: TICKET_SESSIONS_LIMIT }
     ).fetchAsync();
+    const receipts = await redmineReceiptsFor(userId, await withWorkItems(sessions));
     return {
-      sessions: sessions.map((t) => ({
+      sessions: sessions.map((t, i) => ({
         id: t._id.toHexString(),
         date: t.date,
         startTime: t.startTime,
         endTime: t.endTime ?? null,
         durationSeconds: t.durationSeconds ?? null,
+        redmine: receipts[i],
       })),
     };
+  },
+
+  /**
+   * The caller's own total closed seconds on each of several TimeHuddle
+   * tickets, for the Tickets list's timer buttons: `{ totals: { [ticketId]: seconds } }`,
+   * with tickets that have none left out. The same time `getTicketTotal` counts
+   * for one ticket.
+   */
+  async 'timers.getTicketTotals'({ ticketIds } = {}) {
+    const { userId } = await requireIdentity(this);
+    if (!Array.isArray(ticketIds) || ticketIds.length > TICKET_TOTALS_LIMIT) {
+      throw new Meteor.Error('bad-request', `Up to ${TICKET_TOTALS_LIMIT} ticket ids are required`);
+    }
+    const ids = [...new Set(ticketIds.filter((id) => typeof id === 'string' && id))];
+    if (!ids.length) return { totals: {} };
+    const items = await WorkItems.find(
+      { userId, ticketId: { $in: ids }, ...sourceSelector(HUDDLE) },
+      { fields: { ticketId: 1 } }
+    ).fetchAsync();
+    if (!items.length) return { totals: {} };
+    const ticketByItem = new Map(items.map((e) => [e._id.toHexString(), e.ticketId]));
+    const perItem = await rawDb().collection('timers').aggregate([
+      { $match: { userId, workItemId: { $in: [...ticketByItem.keys()] }, endTime: { $ne: null } } },
+      { $group: { _id: '$workItemId', total: { $sum: '$durationSeconds' } } },
+    ]).toArray();
+    const totals = {};
+    for (const { _id, total } of perItem) {
+      const id = ticketByItem.get(_id);
+      if (total > 0) totals[id] = (totals[id] ?? 0) + total;
+    }
+    return { totals };
   },
 
   /**

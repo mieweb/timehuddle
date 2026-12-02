@@ -1327,12 +1327,6 @@ export const ticketApi = {
   /** The lock plus the caller's time figures, for a dialog about to change the link. */
   linkStatus: (id: string) =>
     wormholeCall<TicketLinkStatus>('tickets.linkStatus', { ticketId: id }),
-
-  /** Get total accumulated seconds for a ticket from Timers. */
-  getTotal: (ticketId: string) =>
-    wormholeCall<{ totalSeconds: number }>('timers.getTicketTotal', { ticketId }).then(
-      (r) => r.totalSeconds,
-    ),
 };
 
 // ─── Huddle API ───────────────────────────────────────────────────────────────
@@ -1726,6 +1720,20 @@ export const teamApi = {
  * `title`/`url` are resolved server-side at read time — a Huddle ticket links
  * in-app, a Redmine issue links out to the instance.
  */
+/**
+ * What of one day's time on a Redmine issue reached Redmine (#916): the
+ * entries TimeHuddle created for it, whether some was marked "Never send", and
+ * the seconds still waiting to be sent.
+ */
+export interface RedmineReceipt {
+  issueId: string;
+  /** `YYYY-MM-DD`, the entries' `spent_on`. */
+  date: string;
+  entries: { id: number; hours: number; url: string }[];
+  discarded: boolean;
+  unsentSeconds: number;
+}
+
 export interface ShiftTicketSession {
   id: string;
   workItemId: string;
@@ -1736,6 +1744,8 @@ export interface ShiftTicketSession {
   startTime: number;
   endTime: number | null;
   durationSeconds: number | null;
+  /** On your own timesheet only; null when its time doesn't go to Redmine. */
+  redmine?: RedmineReceipt | null;
 }
 
 export interface ClockEvent {
@@ -2278,6 +2288,8 @@ export interface TicketSession {
   startTime: number;
   endTime: number | null;
   durationSeconds: number | null;
+  /** Null when its time doesn't go to Redmine, or is still running. */
+  redmine?: RedmineReceipt | null;
 }
 
 /**
@@ -2421,6 +2433,15 @@ export const timerApi = {
   getTicketTotal: (ticketId: string, source: TicketSourceId = 'huddle') =>
     wormholeCall<{ totalSeconds: number }>('timers.getTicketTotal', { ticketId, source }).then(
       (r) => r.totalSeconds,
+    ),
+
+  /**
+   * The caller's own closed seconds on each of several TimeHuddle tickets, by
+   * ticket id; tickets with none are left out.
+   */
+  getTicketTotals: (ticketIds: string[]) =>
+    wormholeCall<{ totals: Record<string, number> }>('timers.getTicketTotals', { ticketIds }).then(
+      (r) => r.totals,
     ),
 
   /**

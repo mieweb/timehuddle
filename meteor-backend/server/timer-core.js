@@ -269,6 +269,9 @@ export async function ticketSessionsForClockEvents(userId, clockEventIds, viewer
       workItemId: session.workItemId,
       source,
       ticketId: item.ticketId,
+      date: session.date,
+      // The issue its ticket was linked to when it ran, which its time went to.
+      redmineIssueId: session.redmineIssueId ?? null,
       title: shown?.title ?? null,
       url: shown?.url ?? null,
       startTime: session.startTime,

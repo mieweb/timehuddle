@@ -37,6 +37,7 @@ import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
+import { formatDuration } from '../../lib/timeUtils';
 import { useCopyLink } from '../../lib/useCopyLink';
 import { useRouter } from '../../ui/router';
 import { RowListItem } from '../../ui/RowList';
@@ -44,6 +45,7 @@ import { TimePill } from '../../ui/TimePill';
 import { TimerToggleButton } from '../../ui/TimerToggleButton';
 
 import { ticketTimerText } from '../timers/ticketTimerStrings';
+import { timeLogText } from '../timers/timeLogStrings';
 
 import { BoardToggleButton } from './BoardToggleButton';
 import { FilterDropdown } from './FilterDropdown';
@@ -81,6 +83,8 @@ export interface TicketRowProps {
   pinned?: boolean;
   /** Offered on My Board only: puts the ticket in Pinned, or back in the rest (#884). */
   onTogglePin?: (ticket: UnifiedTicket) => void;
+  /** The viewer's own time already on the ticket, in seconds: its timer resumes it (#916). */
+  loggedSeconds?: number;
   onEditRequest: (ticket: UnifiedTicket) => void;
   onDeleteRequest: (ticket: UnifiedTicket) => void;
   onChangeStatusRequest: (ticket: UnifiedTicket) => void;
@@ -136,6 +140,7 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   hideBoardButton = false,
   pinned = false,
   onTogglePin,
+  loggedSeconds = 0,
   onEditRequest,
   onDeleteRequest,
   onChangeStatusRequest,
@@ -160,6 +165,15 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   // Starting a timer puts the ticket on My Board, so off the board the button
   // says it will: in its name, and in its tooltip.
   const addsToBoard = boardKnown && !onBoard && !isTimerRunning;
+  // With time already on it, the timer continues that time, and says how much.
+  const logged = loggedSeconds > 0 ? formatDuration(loggedSeconds) : null;
+  const [startTitle, startLabel] = logged
+    ? addsToBoard
+      ? [timeLogText.addAndResume(logged), timeLogText.addAndResumeLabel(ticket.title, logged)]
+      : [timeLogText.resume(logged), timeLogText.resumeLabel(ticket.title, logged)]
+    : addsToBoard
+      ? [ticketTimerText.addAndStart, ticketTimerText.addAndStartLabel(ticket.title)]
+      : [undefined, text.startTimer(ticket.title)];
   const leading = (
     <>
       {selecting && (
@@ -187,14 +201,8 @@ export const TicketRow: React.FC<TicketRowProps> = ({
           isLoading={timerLoading}
           disabled={timerDisabled || boardLoading}
           onClick={() => onToggleTimer(ticket)}
-          title={addsToBoard ? ticketTimerText.addAndStart : undefined}
-          ariaLabel={
-            isTimerRunning
-              ? text.stopTimer(ticket.title)
-              : addsToBoard
-                ? ticketTimerText.addAndStartLabel(ticket.title)
-                : text.startTimer(ticket.title)
-          }
+          title={isTimerRunning ? undefined : startTitle}
+          ariaLabel={isTimerRunning ? text.stopTimer(ticket.title) : startLabel}
           className="h-8 w-8 shrink-0"
         />
       )}

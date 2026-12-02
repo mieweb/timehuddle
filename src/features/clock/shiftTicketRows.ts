@@ -1,0 +1,39 @@
+/**
+ * A shift's ticket timers, one row per ticket (#916): when work on it began
+ * and ended in the shift, the time on it, and what of that time reached Redmine.
+ */
+import type { RedmineReceipt, ShiftTicketSession } from '../../lib/api';
+import { distinctReceipts } from '../timers/redmineReceipt';
+
+export interface ShiftTicketRow {
+  key: string;
+  /** The ticket's first session, which names and links the ticket. */
+  ticket: ShiftTicketSession;
+  startTime: number;
+  /** Null while one of its sessions is still running. */
+  endTime: number | null;
+  /** Closed sessions only; a running one has no duration yet. */
+  durationSeconds: number;
+  /** One per Redmine issue-day its sessions fall on. */
+  receipts: RedmineReceipt[];
+}
+
+/** One row per ticket, in the order the shift first worked on each. */
+export function shiftTicketRows(sessions: ShiftTicketSession[]): ShiftTicketRow[] {
+  const byTicket = new Map<string, ShiftTicketSession[]>();
+  for (const session of [...sessions].sort((a, b) => a.startTime - b.startTime)) {
+    const key = `${session.source}:${session.ticketId}`;
+    byTicket.set(key, [...(byTicket.get(key) ?? []), session]);
+  }
+  return [...byTicket].map(([key, ticketSessions]) => {
+    const running = ticketSessions.some((s) => s.endTime === null);
+    return {
+      key,
+      ticket: ticketSessions[0],
+      startTime: ticketSessions[0].startTime,
+      endTime: running ? null : Math.max(...ticketSessions.map((s) => s.endTime as number)),
+      durationSeconds: ticketSessions.reduce((sum, s) => sum + (s.durationSeconds ?? 0), 0),
+      receipts: distinctReceipts(ticketSessions.map((s) => s.redmine)),
+    };
+  });
+}

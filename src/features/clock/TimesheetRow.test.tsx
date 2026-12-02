@@ -188,7 +188,7 @@ describe('TimesheetRow', () => {
       </table>,
     );
 
-    expect(screen.queryByRole('button', { name: /ticket timer/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /tickets? for this shift/i })).toBeNull();
   });
 
   it('nests ticket sessions under the shift they ran inside', () => {
@@ -235,7 +235,7 @@ describe('TimesheetRow', () => {
     // Collapsed by default — the shift reads the same until it is expanded.
     expect(screen.queryByText('Fix the thing')).toBeNull();
 
-    const toggle = screen.getByRole('button', { name: /Show 2 ticket timers for this shift/i });
+    const toggle = screen.getByRole('button', { name: /Show 2 tickets for this shift/i });
     fireEvent.click(toggle);
 
     // Both open the ticket's page inside TimeHuddle; a Redmine issue's page
@@ -251,8 +251,55 @@ describe('TimesheetRow', () => {
     expect(screen.getByText('15m')).toBeTruthy();
     expect(screen.getByText('Redmine')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /Hide 2 ticket timers/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Hide 2 tickets/i }));
     expect(screen.queryByText('Fix the thing')).toBeNull();
+  });
+
+  it('gives each ticket one row with its time and what reached Redmine (#916)', () => {
+    const at = (time: string) => new Date(`2026-05-19T${time}`).getTime();
+    const receipt = {
+      issueId: '42',
+      date: '2026-05-19',
+      entries: [{ id: 7, hours: 0.5, url: 'https://rm.example/time_entries/7/edit' }],
+      discarded: false,
+      unsentSeconds: 0,
+    };
+    const run = (id: string, start: string, end: string, seconds: number) => ({
+      id,
+      workItemId: 'wi1',
+      source: 'huddle' as const,
+      ticketId: 'tkt1',
+      title: 'Fix the thing',
+      url: null,
+      startTime: at(start),
+      endTime: at(end),
+      durationSeconds: seconds,
+      redmine: receipt,
+    });
+    render(
+      <table>
+        <tbody>
+          <TimesheetRow
+            session={{
+              ...buildSession(),
+              ticketSessions: [
+                run('a', '10:00:00', '10:20:00', 1200),
+                run('b', '11:00:00', '11:10:00', 600),
+              ],
+            }}
+            teams={[{ id: 'team-1', name: 'Mobile test' }]}
+            onEdit={vi.fn()}
+          />
+        </tbody>
+      </table>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Show 1 ticket for this shift/i }));
+    expect(screen.getAllByText('Fix the thing')).toHaveLength(1);
+    expect(document.querySelector('.timesheet-ticket-duration')?.textContent).toBe('30m');
+    expect(screen.getByText(/Sent 0.5 h to Redmine/)).toBeTruthy();
+    const entry = screen.getByRole('link', { name: /Open Redmine time entry 7/ });
+    expect(entry.getAttribute('href')).toBe('https://rm.example/time_entries/7/edit');
   });
 
   it('rounds duration display to match minute-level timestamps', () => {
@@ -426,7 +473,7 @@ describe('TimesheetRow', () => {
         </table>
       </RouterContext.Provider>,
     );
-    fireEvent.click(screen.getByRole('button', { name: /Show 1 ticket timer/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Show 1 ticket for this shift/i }));
 
     const link = screen.getByText('Upstream bug');
     // Cmd-click is left to the browser (new tab); a plain click routes in-app.
