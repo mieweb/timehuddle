@@ -255,6 +255,33 @@ describe('who sees private posts', () => {
     }
   });
 
+  it("a member who has left the team stops receiving a private conversation's new posts on a feed that was already open", async () => {
+    const ws = METEOR_URL.replace(/^http/, 'ws') + '/websocket';
+    const bob = new DDPConnection(ws);
+    const db = await getDb();
+    try {
+      await bob.connect();
+      await bob.login(PEOPLE.bob.email, PEOPLE.bob.password);
+      await bob.subscribe('huddlePosts.byTeam', [teamId, new Date(Date.now() - 864e5).toISOString()]);
+      const direct = await createDirect('cindy', 'bob');
+      // Bob leaves the team; his open subscription and the DM's fixed audience remain.
+      await db.collection('teams').updateOne({ _id: new ObjectId(teamId) }, { $pull: { members: uid.bob } } as never);
+      const sent = await post('cindy', { conversationId: direct.result.id });
+      const open = await post('cindy', {});
+      const received = (id: string) => {
+        const docs = bob.docs.get('huddlePosts');
+        return !!docs && (docs.has(id) || docs.has(`-${id}`));
+      };
+      // The workday post reaching Bob shows the stream had its chance to deliver the private one.
+      for (let i = 0; i < 50 && !received(open.result.id); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(received(open.result.id)).toBe(true);
+      expect(received(sent.result.id)).toBe(false);
+    } finally {
+      bob.close();
+      await db.collection('teams').updateOne({ _id: new ObjectId(teamId) }, { $addToSet: { members: uid.bob } } as never);
+    }
+  });
+
   it("a ticket's posts leave out ones the reader isn't in the audience of (row 27)", async () => {
     const db = await getDb();
     const ticketId = new ObjectId().toHexString();

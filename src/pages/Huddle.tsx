@@ -553,6 +553,8 @@ export default function Huddle() {
           deliverAt: restPost.deliverAt,
           deliveredAt: restPost.deliveredAt,
           postDate: restPost.postDate,
+          // Delivery gives the post its conversation.
+          conversationId: restPost.conversationId,
           scheduleVersion: restPost.scheduleVersion,
         });
       }

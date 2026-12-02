@@ -223,7 +223,8 @@ test.describe('Huddle conversation topics', () => {
     const needlePostId = await seedPost(page, { teamId, text: needle });
     cleanup.posts.push(new ObjectId(needlePostId));
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    // In All a search filters post by post; a thread-based grouping keeps the whole thread.
+    await groupInboxBy(page, 'All');
     await inboxSearch(page).fill(needle);
     const draft = uniqueToken('hidden-by-search');
     await inboxComposer(page).fill(draft);

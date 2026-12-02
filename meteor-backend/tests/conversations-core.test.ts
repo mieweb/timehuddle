@@ -156,6 +156,16 @@ describe('legacyDateKeyFor', () => {
       '2026-11-11',
     );
   });
+  it('uses the day a scheduled post was delivered, not the day it was scheduled for', () => {
+    expect(
+      legacyDateKeyFor({
+        postDate: '2026-11-20',
+        deliverAt: new Date('2026-11-20T09:00:00Z'),
+        deliveredAt: new Date('2026-11-12T07:00:00Z'),
+        createdAt: new Date('2026-11-01T07:00:00Z'),
+      }),
+    ).toBe('2026-11-12');
+  });
   it('falls back to the UTC date it went out', () => {
     expect(legacyDateKeyFor({ createdAt: new Date('2026-11-12T07:00:00Z') })).toBe('2026-11-12');
     expect(

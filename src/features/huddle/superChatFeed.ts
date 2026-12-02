@@ -395,8 +395,15 @@ export function reasonsPostWontShow(
       break;
   }
   const query = view.searchQuery.trim();
-  if (query) {
-    const haystack = normalizeForSearch(`${view.text}\n${view.viewer.name}`);
+  // A search keeps a whole thread once any of its posts matches, so a post that
+  // lands in the thread being read stays visible whatever its own text says.
+  // Only All filters single posts; Session's landing thread isn't known here.
+  const staysInOpenThread =
+    reasons.length === 0 &&
+    (view.threadBy === 'conversation' || kind === 'person' || kind === 'ticket');
+  if (query && !staysInOpenThread) {
+    // Link targets aren't searched, as in the feed's own search.
+    const haystack = normalizeForSearch(`${withoutLinkTargets(view.text)}\n${view.viewer.name}`);
     if (!searchWords(query).every((word) => haystack.includes(word))) {
       reasons.push(DESTINATION_TEXT.search(query));
     }

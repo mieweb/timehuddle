@@ -1344,14 +1344,29 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     expect(reasons).toEqual([expect.stringContaining('no longer takes new posts')]);
   });
 
-  it("warns when a search wouldn't match the post (row 32)", () => {
+  it("warns when a search wouldn't match the post, in All, where posts are filtered one by one (row 32)", () => {
+    const all = (overrides: Partial<SendView>) =>
+      view({ threadBy: 'all', openThreadId: 'all:feed', ...overrides });
     const dest = postDestination(conversationThreadId(OPEN), topics);
-    expect(reasonsPostWontShow(dest, topics, view({ searchQuery: 'migration' }))).toEqual([
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'migration' }))).toEqual([
       expect.stringContaining('“migration”'),
     ]);
-    expect(reasonsPostWontShow(dest, topics, view({ searchQuery: 'deploy' }))).toEqual([]);
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'deploy' }))).toEqual([]);
     // The author's own name matches too.
-    expect(reasonsPostWontShow(dest, topics, view({ searchQuery: 'aisha' }))).toEqual([]);
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'aisha' }))).toEqual([]);
+    // A link's target isn't searched, as in the feed's own search.
+    expect(
+      reasonsPostWontShow(
+        dest,
+        topics,
+        all({ searchQuery: 'migration', text: '[Runbook](https://docs.example/migration)' }),
+      ),
+    ).toEqual([expect.stringContaining('“migration”')]);
+  });
+
+  it('a search keeps the whole thread being read, so a post there needs no search warning', () => {
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, view({ searchQuery: 'migration' }))).toEqual([]);
   });
 
   it('warns from another person or ticket; Day and Session open the landing thread instead (row 33)', () => {

@@ -167,11 +167,13 @@ export function utcDateKey(date) {
 
 /**
  * The calendar day an existing post belongs to, for mapping old posts onto
- * workdays: its `postDate` (the sender's local date) when it has one, else the
- * UTC date it went out. Mirrors the client's `getPostDateKey`, minus the local
- * timezone the server doesn't know.
+ * workdays: the UTC day a scheduled post was delivered (it keeps the `postDate`
+ * it was scheduled with), else its `postDate` (the sender's local date), else
+ * the UTC date it went out. Mirrors the client's `getPostDateKey`, minus the
+ * local timezone the server doesn't know.
  */
 export function legacyDateKeyFor(post) {
+  if (post.deliverAt && post.deliveredAt) return utcDateKey(post.deliveredAt);
   if (typeof post.postDate === 'string' && DATE_KEY_RE.test(post.postDate)) return post.postDate;
   return utcDateKey(post.deliveredAt ?? post.createdAt);
 }

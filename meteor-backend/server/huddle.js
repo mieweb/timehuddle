@@ -623,9 +623,20 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
         // Older than the window: not this subscription's to send — unless it's a
         // scheduled post delivered within it, or the caller's own still-waiting post.
         if (isOutsideWindow(change.fullDocument, sinceDate, self.userId)) return;
+        // A private post's audience is fixed when it is written, so a reader who
+        // has since left the team is still on it: membership is read again for
+        // each one, as this subscription only checked it when it started (#866).
+        let leftTeam = false;
+        if (Array.isArray(change.fullDocument.audienceIds)) {
+          const current = await getTeam(teamId);
+          leftTeam =
+            !current ||
+            !((current.members ?? []).includes(self.userId) || (current.admins ?? []).includes(self.userId));
+        }
         // Drafts never reach the feed; nor does someone else's undelivered hidden
         // post, nor a post in a conversation this reader isn't in (#866 R21).
         if (
+          leftTeam ||
           change.fullDocument.status === 'draft' ||
           isHiddenFrom(change.fullDocument, self.userId) ||
           isOutsideAudience(change.fullDocument, self.userId)

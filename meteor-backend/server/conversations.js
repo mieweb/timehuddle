@@ -545,7 +545,7 @@ const POSTS_WITHOUT_CONVERSATION = {
 export async function backfillPostConversations() {
   const posts = rawDb().collection('huddlePosts');
   const cursor = posts.find(POSTS_WITHOUT_CONVERSATION, {
-    projection: { teamId: 1, postDate: 1, createdAt: 1, deliveredAt: 1 },
+    projection: { teamId: 1, postDate: 1, createdAt: 1, deliverAt: 1, deliveredAt: 1 },
   });
   /** `${teamId}|${dateKey}` → { teamId, dateKey, ids, lastAt } */
   const groups = new Map();
