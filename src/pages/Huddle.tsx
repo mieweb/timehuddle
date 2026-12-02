@@ -41,7 +41,6 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { discardMedia, uploadedMedia, toPostAttachment } from '../features/huddle/api';
-import { ComposerChips, TicketVideoChips } from '../features/huddle/ComposerAttachments';
 import { ComposerError } from '../features/huddle/ComposerError';
 import {
   composerErrorMessage,
@@ -80,7 +79,7 @@ import { pulseArtifactId, videoLabel } from '../features/pulse-upload/artifact';
 import { PulseVideoPlayer, VIDEO_CARD_SIZE } from '../features/pulse-upload/PulseVideoPlayer';
 import { VideoMenu } from '../features/pulse-upload/VideoMenu';
 import { noteVideoNames, useVideoNamesVersion } from '../features/pulse-upload/videoNames';
-import { TicketPicker } from '../features/huddle/TicketPicker';
+import { focusChatComposer, TicketButton } from '../features/huddle/TicketButton';
 import {
   PlanStartProvider,
   withPlanStart,
@@ -108,8 +107,7 @@ import {
 import { PERSON_LINKS, TICKET_LINKS, useTicketTrigger } from '../features/huddle/referenceTriggers';
 import { editedTicketIds } from '../features/huddle/planItems';
 import { fetchTeamRefs, postRefsIn, refsNeeded } from '../features/huddle/postRefs';
-import { fetchTicketVideos, useTicketVideos } from '../features/huddle/useTicketVideos';
-import { useTicketSelection } from '../features/huddle/useTicketSelection';
+import { fetchTicketVideos } from '../features/huddle/ticketVideos';
 import { AppPage } from '../ui/AppPage';
 import { NoAccessState } from '../ui/NoAccessState';
 import { liveLocation, useQueryParams, useRouter, useSearchParam } from '../ui/router';
@@ -349,29 +347,17 @@ export default function Huddle() {
   // view, the selected team otherwise.
   const postingTeamId = scope === 'me' ? personalTeamId : selectedTeamId;
 
-  // The tickets the chat input's Ticket button adds to the next post, reset
-  // per team so one picked for one team can't land in another team's post.
-  // (Pulse isn't staged here: the server posts a Pulse video itself — see PulseButton.)
-  const {
-    tickets: selectedTickets,
-    ticketIds: selectedTicketIds,
-    setTickets: setSelectedTickets,
-    addTicket,
-    removeTicket,
-  } = useTicketSelection();
-  // The picked tickets' own videos come along with them.
-  const ticketVideos = useTicketVideos(selectedTicketIds);
   // @mentions reach the whole team, not just whoever is in the open thread.
   const mentions = useTeamMentions(postingTeamId);
-  // `#` searches the team's tickets; a pick goes in as a link to it.
+  // `#` searches the team's tickets; a pick goes in as a link to it. The
+  // Ticket button types the `#` (TicketButton).
   const ticketTrigger = useTicketTrigger(
     postingTeamId,
     allTeams.find((t) => t.id === postingTeamId),
   );
-  // The conversations with a send in flight, each with the tickets it carries:
-  // guards re-entry in each, as SuperChat's busy Send does, and keeps a
-  // ticket from going out twice from two conversations (see handleMessageSent).
-  const sendingInRef = useRef(new Map<string, readonly string[]>());
+  // The conversations with a send in flight: guards re-entry in each, as
+  // SuperChat's busy Send does (see handleMessageSent).
+  const sendingInRef = useRef(new Set<string>());
   // The open "Send later…" dialog: settles the send that is waiting on it.
   const [schedulePrompt, setSchedulePrompt] = useState<{
     resolve: (schedule: PostSchedule) => void;
@@ -381,10 +367,6 @@ export default function Huddle() {
     new Promise<PostSchedule>((resolve, reject) =>
       setSchedulePrompt({ resolve, reject: () => reject(new Error('Scheduling cancelled')) }),
     );
-  useEffect(() => {
-    setSelectedTickets([]);
-  }, [postingTeamId, setSelectedTickets]);
-
   const teamOptions = teams.filter((t) => !t.isPersonal && isTeamMember(t, user?.id ?? null));
   const teamPickerValue = scope === 'me' ? PERSONAL_VIEW : (selectedTeamId ?? '');
   const teamPickerLabel =
@@ -1149,35 +1131,25 @@ export default function Huddle() {
     conversationId: string,
     sendOption?: string,
   ) {
-    // A Pulse video or ticket keeps the send button live with an empty box, so
-    // a second click during the upload would post the same thing again.
+    // A second click during an upload would post the same thing again.
     // SuperChat shows this conversation's Send busy a render later; the ref
     // covers the click that lands before that render. Refused out loud (a
     // rejection), so SuperChat puts this draft and its files back rather than
-    // dropping them. Another conversation can post meanwhile, but not with
-    // tickets a post in flight carries: the picked tickets are page-wide.
+    // dropping them.
     const sendingIn = sendingInRef.current;
-    // Snapshot what's staged now: anything picked while this posts belongs to
-    // the *next* post, not this one.
-    const ticketIds = selectedTicketIds;
     // Said here, not just thrown: SuperChat reports the rejection as
     // 'send-failed', which handleComposerError leaves to this handler. Cleared
     // when the post it waited on is done (see the `finally` below).
     const refuseIfBusy = () => {
-      const busy = sendingIn.has(conversationId)
-        ? SEND_BUSY.conversation
-        : [...sendingIn.values()].some((sending) => sending.some((t) => ticketIds.includes(t)))
-          ? SEND_BUSY.ticket
-          : null;
-      if (!busy) return;
-      setInboxError(busy);
-      throw new Error(busy);
+      if (!sendingIn.has(conversationId)) return;
+      setInboxError(SEND_BUSY.conversation);
+      throw new Error(SEND_BUSY.conversation);
     };
     refuseIfBusy();
     // Cancelling the dialog rejects, so SuperChat puts the typed text back.
     const sendSchedule = sendOption === SEND_LATER ? await askForSchedule() : null;
     refuseIfBusy();
-    sendingIn.set(conversationId, ticketIds);
+    sendingIn.add(conversationId);
     setInboxError(null);
     let id: string;
     let clockEventId: string | undefined;
@@ -1190,12 +1162,6 @@ export default function Huddle() {
     const sentFromParam = openConversationParam();
     try {
       if (!postingTeamId) throw new Error('Select a team before posting.');
-      // The picked tickets' videos, read now if they're still loading: Send
-      // isn't held busy for them.
-      if (!ticketVideos.loading && ticketVideos.error) throw new Error(ticketVideos.error);
-      const staged = ticketVideos.loading
-        ? await fetchTicketVideos(ticketIds)
-        : ticketVideos.videos;
       // Every file was uploaded as it was attached (composerProps.uploadAttachment),
       // and the composer waited for the rest before calling this.
       const media = composerAttachments.map(uploadedMedia);
@@ -1206,12 +1172,8 @@ export default function Huddle() {
         text,
         await fetchTeamRefs(postingTeamId, refsNeeded(text)),
       );
-      // Tickets linked with # bring their videos, as picked ones do.
-      const inlineOnly = linkedTicketIds.filter((ticketId) => !ticketIds.includes(ticketId));
-      const inlineVideos = inlineOnly.length ? await fetchTicketVideos(inlineOnly) : [];
-      const videos = [
-        ...new Map([...staged, ...inlineVideos].map((video) => [video.id, video])).values(),
-      ];
+      // Tickets linked with # bring their Pulse videos along.
+      const videos = linkedTicketIds.length ? await fetchTicketVideos(linkedTicketIds) : [];
       ({ id, clockEventId } = await huddleApi.createPost({
         teamId: postingTeamId,
         content: {
@@ -1222,8 +1184,8 @@ export default function Huddle() {
           // @team / @here only mean something in a team's Huddle, not Personal.
           groupMentions: scope === 'team' ? detectGroupMentions(text) : [],
         },
-        // Picked with the Ticket button, or linked in the text with #.
-        ticketIds: [...new Set([...ticketIds, ...linkedTicketIds])],
+        // Linked in the text with # (typed, or by the Ticket button).
+        ticketIds: linkedTicketIds,
         attachments: [...media, ...videos].map(toPostAttachment),
         postDate,
         ...(sendSchedule && { deliverAt: sendSchedule.deliverAt.toISOString() }),
@@ -1254,9 +1216,6 @@ export default function Huddle() {
     // after the refresh below, once the post (maybe a shift's first) is in.
     const sessionLanding =
       threadBy !== 'session' ? null : clockEventId ? sessionConversationId(clockEventId) : dayId;
-    // Clear only what this post actually took: a ticket picked while it was in
-    // flight belongs to the next one.
-    setSelectedTickets((prev) => prev.filter((t) => !ticketIds.includes(t.id)));
 
     // Only once the post is in the loaded feed (else it opens on not-found),
     // and not if the reader left Huddle or moved to another team, view,
@@ -1532,8 +1491,6 @@ export default function Huddle() {
                           uploadAttachment: uploadAttachment,
                           discardAttachment: discardAttachment,
                           uploadLabels: UPLOAD_TEXT,
-                          // A ticket is a post on its own.
-                          canSendWhenEmpty: selectedTicketIds.length > 0,
                           // SuperChat shows Send busy in the conversation whose post
                           // is on its way; tickets' videos still loading at send are
                           // read in handleSend.
@@ -1556,20 +1513,7 @@ export default function Huddle() {
                             // CSS module lets its two children join the composer's row.
                             <>
                               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                {postingTeamId && (
-                                  <TicketPicker
-                                    teamId={postingTeamId}
-                                    onSelect={addTicket}
-                                    selectedIds={selectedTicketIds}
-                                  />
-                                )}
-                                <TicketVideoChips videos={ticketVideos.videos} />
-                                <ComposerChips
-                                  selectedTickets={selectedTickets}
-                                  onTicketRemove={removeTicket}
-                                  attachments={[]}
-                                  onAttachmentRemove={() => {}}
-                                />
+                                {postingTeamId && <TicketButton focusEditor={focusChatComposer} />}
                                 <ScheduledPostsButton
                                   posts={myScheduledPosts}
                                   onSendNow={async (post) => {

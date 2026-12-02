@@ -16,7 +16,7 @@ import {
 } from '@timehuddle/plan-items';
 import { huddleTicketRef } from '../tickets/sources/huddleSource';
 import { ticketOutsideRefOf } from '../tickets/ticketIds';
-import type { TicketRef } from './useTicketSelection';
+import type { Ticket } from './types';
 
 /** In-app path of a ticket's page (see src/ui/ROUTING.md). */
 export function ticketPath(ticketId: string): string {
@@ -28,6 +28,15 @@ export interface TicketNaming {
   ticketPrefix?: string;
   sourcePrefixes?: readonly SourcePrefix[];
 }
+
+/**
+ * A ticket as a plan names it. `title` is null when it can't be resolved (e.g.
+ * deleted); `number` names it as `TH-12`, and its link, when known, by the
+ * outside ID it goes by.
+ */
+type TicketRef = { id: string; title: string | null; number?: number } & Partial<
+  Pick<Ticket, 'github' | 'linkIsIssue' | 'linkedIssue'>
+>;
 
 /**
  * How a plan names a ticket, by the ID My Board shows it under: its outside

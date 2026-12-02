@@ -87,10 +87,10 @@ test.describe('Huddle message box — post failures are visible', () => {
     const ticketTitle = `Duplicate send ticket ${Date.now()}`;
     await createTicket(page, ticketTitle);
     await page.goto('/app/huddle');
-    await attachTicket(page, ticketTitle);
 
     const draft = `Duplicate send ${Date.now()}`;
     await inboxComposer(page).fill(draft);
+    await attachTicket(page, ticketTitle);
 
     let postRequests = 0;
     page.on('request', (request) => {
@@ -98,7 +98,7 @@ test.describe('Huddle message box — post failures are visible', () => {
     });
 
     // Dispatch both clicks before React can render isSending; this exercises
-    // the synchronous re-entry guard with the ticket keeping send available.
+    // the synchronous re-entry guard.
     await page.getByRole('button', { name: 'Send message' }).evaluate((button) => {
       const click = () => button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       click();
