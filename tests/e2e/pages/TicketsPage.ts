@@ -44,7 +44,6 @@ export class TicketsPage extends BasePage {
   readonly removeFromBoardButton: Locator;
   readonly deselectAllButton: Locator;
   readonly bulkDeleteButton: Locator;
-  readonly archiveButton: Locator;
   readonly closeIssuesButton: Locator;
 
   constructor(page: Page) {
@@ -73,7 +72,6 @@ export class TicketsPage extends BasePage {
     this.removeFromBoardButton = this.page.getByRole('button', { name: 'Remove from My Board' });
     this.deselectAllButton = this.page.getByRole('button', { name: 'Deselect all' });
     this.bulkDeleteButton = this.page.getByRole('button', { name: 'Delete selected tickets' });
-    this.archiveButton = this.page.getByRole('button', { name: 'Archive' });
     this.closeIssuesButton = this.page.getByRole('button', { name: 'Close Issues' });
     // Specs here stop and switch timers within seconds; see the fixture.
     void keepShortStintUpdates(page);
