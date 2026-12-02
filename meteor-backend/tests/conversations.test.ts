@@ -383,6 +383,16 @@ describe('a shift stays in the workday it started in (#866)', () => {
     return { eventId: shift.result.id, dayId: day._id.toHexString(), nextId: next.result.id };
   }
 
+  it("returns the shift's workday from clock.start", async () => {
+    const shift = await wormhole<{ id: string; conversationId?: string }>(
+      'clock.start',
+      { teamId, dateKey: today() },
+      authorJwt,
+    );
+    const [day] = await openWorkdays();
+    expect(shift.result.conversationId).toBe(day._id.toHexString());
+  });
+
   it('records the workday on the clock event', async () => {
     const { eventId, dayId } = await overnight();
     const db = await getDb();

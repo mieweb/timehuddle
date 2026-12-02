@@ -269,6 +269,19 @@ export async function shiftWorkdayId({ userId, teamId, clockEventId = null }) {
 }
 
 /**
+ * A plan linked to a shift that was already running (a Pulse plan reusing the
+ * open shift) goes to that shift's workday, not the open one: the shift's
+ * updates belong there, so the plan should sit above them (#866). It doesn't
+ * roll the shift forward. Does nothing for a shift with no workday recorded.
+ */
+export async function movePlanToShiftWorkday(userId, teamId, planPostId, clockEventId) {
+  const workdayId = await shiftWorkdayId({ userId, teamId, clockEventId });
+  if (!workdayId) return;
+  const workday = await conversationsCollection().findOne({ _id: new ObjectId(workdayId) });
+  if (workday) await movePlanToWorkday(userId, String(teamId), planPostId, workday);
+}
+
+/**
  * The conversation a new post joins, checked (#866 M2).
  *
  * - `conversationId` given: it must be on this team, visible to the author,

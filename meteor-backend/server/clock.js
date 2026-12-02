@@ -51,7 +51,7 @@ import {
   userDisplayName,
 } from './notify-core';
 import { carryOverPins } from './carry-over';
-import { startWorkdayOnClockIn } from './conversations';
+import { movePlanToShiftWorkday, startWorkdayOnClockIn } from './conversations';
 import { endSnoozeUntilClockIn } from './notification-prefs';
 import { emitActivity, ActivityType } from './activity-core';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
@@ -876,6 +876,10 @@ export async function clockStart(
             { $set: { clockEventId: shift._id.toHexString() }, $unset: { sessionUpdate: '' } }
           );
       }
+      // A plan lands in the workday the shift belongs to, not the open one.
+      await movePlanToShiftWorkday(userId, teamId, planPostId, shift._id.toHexString()).catch(
+        (err) => console.error('[clock] could not move the plan to the shift workday:', err)
+      );
       return toPublicClockEvent(shift, await findBreaksForEvent(shift._id.toHexString()));
     }
     created = shift;
@@ -895,7 +899,6 @@ export async function clockStart(
     });
     created = await ClockEvents.findOneAsync(_id);
   }
-  const pub = toPublicClockEvent(created, []);
   endSnoozeUntilClockIn(userId).catch((err) =>
     console.error('[notification-prefs] ending snooze on clock-in failed:', err)
   );
@@ -937,7 +940,9 @@ export async function clockStart(
     await ClockEvents.updateAsync(created._id, {
       $set: { conversationId: shiftWorkday._id.toHexString() },
     });
+    created = { ...created, conversationId: shiftWorkday._id.toHexString() };
   }
+  const pub = toPublicClockEvent(created, []);
 
   // Schedule 4h break reminder + 7h45m shift-end reminder.
   scheduleClockJobs(created._id.toHexString(), userId, teamId, now).catch((err) =>
