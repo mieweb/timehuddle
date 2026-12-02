@@ -13,7 +13,7 @@ import { resolveMediaUrl } from '@lib/api';
 import type { HuddleConversation, HuddlePost } from '@lib/api';
 import { avatarColorToCss, getUserColor } from './avatar';
 import { ticketIdsInText, ticketLinkMarkdown } from './planItems';
-import { formatDuration } from '@lib/timeUtils';
+import { formatDuration, formatTime } from '@lib/timeUtils';
 import { artifactPath, posterPath, pulseArtifactId } from '../pulse-upload/artifact';
 import { knownVideoName } from '../pulse-upload/videoNames';
 import type {
@@ -472,10 +472,9 @@ function getPostDateKey(post: HuddlePost): string {
   return post.postDate ?? localDateKey(new Date(post.createdAt).getTime());
 }
 
-/** "08:58" — local wall-clock time, matching the rest of the app's clock UI. */
+/** "8:58 AM" — local wall-clock time, matching the post timestamps in the feed. */
 function formatClockTime(epochMs: number): string {
-  const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return formatTime(new Date(epochMs));
 }
 
 /** "Tue, Sep 29" for a "YYYY-MM-DD" key, parsed as a local calendar date. */

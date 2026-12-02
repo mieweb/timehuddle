@@ -26,10 +26,13 @@ import {
 const MINUTE = 60 * 1000;
 const PLAN_LEAD = 20 * 1000;
 
-/** "08:58" — the same local wall-clock format the thread uses. */
+/** "8:58 AM" — the same local wall-clock format the thread uses (formatTime in @lib/timeUtils). */
 function clockTime(epochMs: number): string {
-  const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return new Date(epochMs).toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
 }
 
 /** "Mon, Oct 12" — the day label Author threads add. */

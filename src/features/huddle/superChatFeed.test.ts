@@ -135,8 +135,8 @@ describe('postsToConversations', () => {
       expect(conversation.title).toContain('● Live');
       const systemMessages = conversation.thread.filter((m) => m.type === 'system');
       expect(systemMessages.map((m) => m.text)).toEqual([
-        'You clocked in · 08:58',
-        'You are still clocked in · since 08:58',
+        'You clocked in · 8:58 AM',
+        'You are still clocked in · since 8:58 AM',
       ]);
       expect(conversation.thread.at(-1)?.id).toBe('evt-1:still-in');
       expect(conversation.thread.some((m) => m.id === 'evt-1:clock-out')).toBe(false);
@@ -151,7 +151,9 @@ describe('postsToConversations', () => {
         }),
       ];
       const [conversation] = postsToConversations(posts, 'session', VIEWER_OTHER_MEMBER, NOW);
-      expect(conversation.thread.at(-1)?.text).toBe('Aisha Khan is still clocked in · since 08:58');
+      expect(conversation.thread.at(-1)?.text).toBe(
+        'Aisha Khan is still clocked in · since 8:58 AM',
+      );
     });
 
     it('keeps the still-clocked-in line last when a post lands after the minute NOW was rounded to', () => {
@@ -184,8 +186,8 @@ describe('postsToConversations', () => {
       expect(conversation.title).not.toContain('Live');
       const systemMessages = conversation.thread.filter((m) => m.type === 'system');
       expect(systemMessages.map((m) => m.text)).toEqual([
-        'You clocked in · 08:58',
-        'You clocked out · 10:32',
+        'You clocked in · 8:58 AM',
+        'You clocked out · 10:32 AM',
       ]);
     });
   });
@@ -199,8 +201,8 @@ describe('postsToConversations', () => {
       const posts = [makePost({ id: 'p1', clockEventId: 'evt-1', session: closed })];
       const [asOther] = postsToConversations(posts, 'session', VIEWER_OTHER_MEMBER, NOW);
       expect(systemTexts(asOther)).toEqual([
-        'Aisha Khan clocked in · 08:58',
-        'Aisha Khan clocked out · 10:32',
+        'Aisha Khan clocked in · 8:58 AM',
+        'Aisha Khan clocked out · 10:32 AM',
       ]);
     });
 
@@ -219,10 +221,10 @@ describe('postsToConversations', () => {
       ];
       const [conversation] = postsToConversations(posts, 'day', VIEWER_OTHER_MEMBER, NOW);
       expect(systemTexts(conversation)).toEqual([
-        'Aisha Khan clocked in · 08:58',
-        'Ravi Shah clocked in · 09:30',
-        'Aisha Khan clocked out · 10:32',
-        'Ravi Shah is still clocked in · since 09:30',
+        'Aisha Khan clocked in · 8:58 AM',
+        'Ravi Shah clocked in · 9:30 AM',
+        'Aisha Khan clocked out · 10:32 AM',
+        'Ravi Shah is still clocked in · since 9:30 AM',
       ]);
     });
 
@@ -230,20 +232,20 @@ describe('postsToConversations', () => {
       const posts = [makePost({ id: 'p1', clockEventId: 'evt-1', session: closed })];
       const [adminView] = postsToConversations(posts, 'session', VIEWER_ADMIN, NOW);
       const [memberView] = postsToConversations(posts, 'session', VIEWER_MEMBER, NOW);
-      expect(systemTexts(adminView)).toContain('Aisha Khan clocked out · 10:32 · 1h 34m');
-      expect(systemTexts(memberView)).toContain('You clocked out · 10:32');
+      expect(systemTexts(adminView)).toContain('Aisha Khan clocked out · 10:32 AM · 1h 34m');
+      expect(systemTexts(memberView)).toContain('You clocked out · 10:32 AM');
     });
 
     it('includes the day in Person threads, not in Session or Day threads', () => {
       const posts = [makePost({ id: 'p1', clockEventId: 'evt-1', session: closed })];
       const [person] = postsToConversations(posts, 'person', VIEWER_MEMBER, NOW);
       expect(systemTexts(person)).toEqual([
-        'You clocked in · Tue, Sep 29 · 08:58',
-        'You clocked out · Tue, Sep 29 · 10:32',
+        'You clocked in · Tue, Sep 29 · 8:58 AM',
+        'You clocked out · Tue, Sep 29 · 10:32 AM',
       ]);
       for (const threadBy of ['session', 'day'] as const) {
         const [conversation] = postsToConversations(posts, threadBy, VIEWER_MEMBER, NOW);
-        expect(systemTexts(conversation)[0]).toBe('You clocked in · 08:58');
+        expect(systemTexts(conversation)[0]).toBe('You clocked in · 8:58 AM');
       }
     });
 
@@ -1070,7 +1072,7 @@ describe('the All grouping', () => {
   it('finds a post by the clock lines of its session, as the other groupings do', () => {
     const search = (query: string) => searchPosts(posts, query, VIEWER_MEMBER).map((p) => p.id);
     expect(search('clocked out')).toEqual(['p-plan']);
-    expect(search('you clocked in 09:00')).toEqual(['p-plan']);
+    expect(search('you clocked in 9:00 AM')).toEqual(['p-plan']);
   });
 
   it('gives an empty feed an All thread of its own, so an all:feed link still opens', () => {

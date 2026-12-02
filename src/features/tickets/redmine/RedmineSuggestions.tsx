@@ -37,6 +37,7 @@ import {
 import { useCombobox, type UseComboboxState, type UseComboboxStateChangeOptions } from 'downshift';
 import React, {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -47,6 +48,7 @@ import React, {
 import { createPortal, flushSync } from 'react-dom';
 
 import {
+  sourcesApi,
   ticketApi,
   type RedmineIssue,
   type RedmineRelevantIssue,
@@ -59,6 +61,7 @@ import {
 import { isNativeApp } from '../../../lib/device';
 import { useTeam } from '../../../lib/TeamContext';
 import { useRouter } from '../../../ui/router';
+import { RowListContent } from '../../../ui/RowList';
 import { MINIMAL_SCROLLBAR_CLASS } from '../../../ui/scrollbar';
 import { TimerToggleButton } from '../../../ui/TimerToggleButton';
 import { huddleTicketRef } from '../sources/huddleSource';
@@ -197,6 +200,14 @@ export function RedmineSuggestions({
   const sourceSearch = useSourceSearch(userId, query);
   const foundTickets = ticketSearch.tickets;
   const [showAll, setShowAll] = useState(false);
+  // Asks to connect a source only once GitHub is known to be unlinked too.
+  const [githubConnected, setGithubConnected] = useState<boolean | null>(null);
+  useEffect(() => {
+    sourcesApi.github().then(
+      (github) => setGithubConnected(github.connected),
+      () => setGithubConnected(null),
+    );
+  }, [userId]);
   // In the app the results are a full-screen search, open until Cancel.
   const [fullScreen] = useState(isNativeApp);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -300,7 +311,9 @@ export function RedmineSuggestions({
     if (matching.length > visible.length) list.push({ kind: 'show-all', count: matching.length });
     for (const issue of moreResults) list.push({ kind: 'issue', section: 'more', issue });
     list.push(...sourceRows);
-    if (suggestions.status === 'not-connected') list.push({ kind: 'connect' });
+    if (suggestions.status === 'not-connected' && githubConnected === false) {
+      list.push({ kind: 'connect' });
+    }
     if (suggestions.status === 'error' || search.status === 'error') list.push({ kind: 'retry' });
     return list;
   }, [
@@ -312,6 +325,7 @@ export function RedmineSuggestions({
     showAll,
     suggestions.status,
     search.status,
+    githubConnected,
   ]);
 
   const runTimer = useCallback(
@@ -655,11 +669,7 @@ export function RedmineSuggestions({
                     <SectionHeading>{text.fromSource(sourceName(row.server))}</SectionHeading>
                   )}
                 <li
-                  className={
-                    fullScreen
-                      ? 'redmine-suggestion group flex cursor-pointer items-start gap-2.5 border-b border-border px-3 py-2.5 text-sm aria-selected:bg-muted'
-                      : 'redmine-suggestion group flex cursor-pointer items-center gap-2 px-3 py-2 text-sm aria-selected:bg-muted'
-                  }
+                  className="redmine-suggestion group flex cursor-pointer items-start gap-2.5 border-b border-border px-3 py-2.5 text-sm aria-selected:bg-muted"
                   {...getItemProps({ item: row, index })}
                   {...(row.kind === 'source' ? { 'aria-describedby': searchShortcutsId } : {})}
                   {...(row.kind === 'issue'
@@ -673,7 +683,6 @@ export function RedmineSuggestions({
                 >
                   {row.kind === 'ticket' ? (
                     <FoundTicketRow
-                      sheet={fullScreen}
                       ticket={row.ticket}
                       team={teamById.get(row.ticket.teamId)}
                       showTeam={row.ticket.teamId !== selectedTeamId}
@@ -688,7 +697,6 @@ export function RedmineSuggestions({
                     />
                   ) : row.kind === 'source' ? (
                     <IssueRow
-                      sheet={fullScreen}
                       issue={row.issue}
                       issueRef={row.issue.ref ?? `${row.server.prefix}-${row.issue.id}`}
                       reason={row.issue.pull ? text.pullRequest : null}
@@ -713,7 +721,6 @@ export function RedmineSuggestions({
                     />
                   ) : row.kind === 'issue' ? (
                     <IssueRow
-                      sheet={fullScreen}
                       issue={row.issue}
                       issueRef={issueRef(row.issue.id)}
                       reason={
@@ -1000,18 +1007,14 @@ function hostOfUrl(url: string | null): string | null {
   }
 }
 
-/** The ID column, shared by ticket and issue rows so titles line up. */
-const ID_CLASS = 'redmine-suggestion-id w-20 shrink-0 break-all tabular-nums';
-
 /**
- * A ticket a typed ID named. It leads with the ID it is shown by in the table,
- * the outside one when it has one (`RMX-150`, `pulse-223`), with its own
- * (`TH-12`) under it, and the title beside them; its team shows when that is
- * not the current one. Choosing it opens the ticket; its timer button, like
+ * A ticket a typed ID named, laid out like My Board's rows: its line shows the
+ * ID it is shown by in the table, the outside one when it has one (`RMX-150`,
+ * `pulse-223`) with its own (`TH-12`) after it, and its team when that is not
+ * the current one; the title is under it. Choosing it opens the ticket; its timer button, like
  * an issue row's, starts or stops a timer on it (Shift+Enter from the keyboard).
  */
 function FoundTicketRow({
-  sheet = false,
   ticket,
   team,
   showTeam,
@@ -1021,8 +1024,6 @@ function FoundTicketRow({
   timerLoading,
   onToggleTimer,
 }: {
-  /** Laid out like My Board's ticket rows, for the app's full-screen search. */
-  sheet?: boolean;
   ticket: Ticket;
   team: Team | undefined;
   showTeam: boolean;
@@ -1044,7 +1045,7 @@ function FoundTicketRow({
         isRunning={running}
         isLoading={timerLoading}
         disabled={timerBusy}
-        className={sheet ? 'h-8 w-8 shrink-0' : 'h-7 w-7 shrink-0'}
+        className="h-8 w-8 shrink-0"
         tabIndex={-1}
         aria-hidden
         title={timerName}
@@ -1055,74 +1056,21 @@ function FoundTicketRow({
           onToggleTimer();
         }}
       />
-      {sheet ? (
-        <SheetRowBody
-          meta={
-            <>
-              {showTeam && team && <span className="min-w-0 break-words">{team.name}</span>}
-              <span className="font-semibold text-foreground">{outside ?? own}</span>
-              {outside && <span className="text-xs">{own}</span>}
-            </>
-          }
-          title={ticket.title}
-        />
-      ) : (
-        <>
-          <span className={`${ID_CLASS} flex flex-col self-start pt-0.5`}>
-            <Text as="span" size="xs" className="redmine-suggestion-primary-id font-semibold">
-              {outside ?? own}
-            </Text>
-            {outside && (
-              <Text as="span" size="xs" variant="muted" className="redmine-suggestion-own-id">
-                {own}
-              </Text>
-            )}
-          </span>
-          <span className="redmine-suggestion-body min-w-0 flex-1">
-            <span className="redmine-suggestion-title block break-words">{ticket.title}</span>
-            {showTeam && team && (
-              <Text as="span" size="xs" variant="muted" className="block truncate">
-                {text.inTeam(team.name)}
-              </Text>
-            )}
-          </span>
-        </>
-      )}
+      <RowListContent
+        meta={
+          <>
+            {showTeam && team && <span className="min-w-0 break-words">{team.name}</span>}
+            <span className="font-semibold text-foreground">{outside ?? own}</span>
+            {outside && <span className="text-xs">{own}</span>}
+          </>
+        }
+        title={ticket.title}
+      />
     </>
   );
 }
 
-/**
- * A result's text as My Board's ticket rows lay theirs out: where it sits and
- * what it is called by on a line, the title under it, then any `properties`.
- */
-function SheetRowBody({
-  meta,
-  title,
-  properties,
-}: {
-  meta: React.ReactNode;
-  title: string;
-  properties?: React.ReactNode;
-}) {
-  return (
-    <span className="redmine-suggestion-body min-w-0 flex-1">
-      <span className="redmine-suggestion-meta flex min-h-8 min-w-0 flex-wrap items-center gap-x-2.5 text-sm text-muted-foreground">
-        {meta}
-      </span>
-      <span className="redmine-suggestion-title-line flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 pb-1">
-        <span className="redmine-suggestion-title min-w-0 text-sm leading-snug break-words">
-          {title}
-        </span>
-        {properties}
-      </span>
-    </span>
-  );
-}
-
 interface IssueRowProps {
-  /** Laid out like My Board's ticket rows, for the app's full-screen search. */
-  sheet?: boolean;
   issue: RedmineIssue;
   /** What the issue is shown as: `RMX-219` when its server has a prefix, else `#219`. */
   issueRef: string;
@@ -1144,20 +1092,17 @@ interface IssueRowProps {
 }
 
 /**
- * One suggestion. Only its ID and the title always show; the rest is placed by
- * priority so a row stays readable at 320 px:
- * - project: second line, `sm` and up
- * - reason chip: under the title, ahead of the project
- * - timer: always, at the start of the row
- * - My Board and hide: on the highlighted or hovered row, always on touch. They
- *   keep their space when hidden, so the title does not rewrap on hover.
+ * One suggestion, laid out like My Board's rows (`RowListContent`): project and
+ * ID on a line, the title under it with the reason chip beside it. The timer
+ * leads the row; My Board and hide show on the highlighted or hovered row,
+ * always on touch, and keep their space when hidden so the title does not
+ * rewrap on hover.
  *
  * The actions are mouse-only (`tabIndex={-1}`, `aria-hidden`): a combobox
  * option cannot hold its own buttons, so the keyboard gets Delete, Shift+Enter
  * and Alt+Enter instead, announced through the row's `aria-describedby`.
  */
 function IssueRow({
-  sheet = false,
   issue,
   issueRef,
   reason,
@@ -1187,7 +1132,7 @@ function IssueRow({
         isRunning={running}
         isLoading={timerLoading}
         disabled={timerBusy || boardLoading}
-        className={sheet ? 'h-8 w-8 shrink-0' : 'h-7 w-7 shrink-0'}
+        className="h-8 w-8 shrink-0"
         tabIndex={-1}
         aria-hidden
         title={timerName}
@@ -1199,46 +1144,22 @@ function IssueRow({
         }}
       />
 
-      {sheet ? (
-        <SheetRowBody
-          meta={
-            <>
-              {issue.project && <span className="min-w-0 break-words">{issue.project.name}</span>}
-              <span className="font-semibold text-foreground">{label}</span>
-            </>
-          }
-          title={issue.subject}
-          properties={
-            reason && (
-              <Badge size="sm" variant="secondary" className={CHIP_CLASS}>
-                {reason}
-              </Badge>
-            )
-          }
-        />
-      ) : (
-        <>
-          <Text as="span" size="xs" variant="muted" className={ID_CLASS}>
-            {label}
-          </Text>
-
-          <span className="redmine-suggestion-body min-w-0 flex-1">
-            <span className="redmine-suggestion-title block break-words">{issue.subject}</span>
-            <span className="redmine-suggestion-meta flex min-w-0 items-center gap-2 empty:hidden">
-              {reason && (
-                <Badge size="sm" variant="secondary" className={CHIP_CLASS}>
-                  {reason}
-                </Badge>
-              )}
-              {issue.project && (
-                <Text as="span" size="xs" variant="muted" className="hidden truncate sm:block">
-                  {issue.project.name}
-                </Text>
-              )}
-            </span>
-          </span>
-        </>
-      )}
+      <RowListContent
+        meta={
+          <>
+            {issue.project && <span className="min-w-0 break-words">{issue.project.name}</span>}
+            <span className="font-semibold text-foreground">{label}</span>
+          </>
+        }
+        title={issue.subject}
+        properties={
+          reason && (
+            <Badge size="sm" variant="secondary" className={CHIP_CLASS}>
+              {reason}
+            </Badge>
+          )
+        }
+      />
 
       <ButtonGroup
         orientation="horizontal"
@@ -1251,7 +1172,7 @@ function IssueRow({
           // Not while this row's timer is starting (see `TicketTableRow`), nor
           // while another row's board action is, nor before the board is read.
           disabled={timerLoading || !boardKnown || (boardBusy && !boardLoading)}
-          className={`${sheet ? 'h-8 w-8' : 'h-7 w-7'} ${ON_ACTIVE_ROW_CLASS}`}
+          className={`h-8 w-8 ${ON_ACTIVE_ROW_CLASS}`}
           tabIndex={-1}
           aria-hidden
           ariaLabel={onBoard ? boardText.removeLabel(label) : boardText.addLabel(label)}
@@ -1266,7 +1187,7 @@ function IssueRow({
             <Button
               variant="ghost"
               size="icon"
-              className={`${sheet ? 'h-8 w-8' : 'h-7 w-7'} [&_[data-slot=button-label]]:flex ${ON_ACTIVE_ROW_CLASS}`}
+              className={`h-8 w-8 [&_[data-slot=button-label]]:flex ${ON_ACTIVE_ROW_CLASS}`}
               tabIndex={-1}
               aria-label={text.hide(label)}
               onMouseDown={keepFocus}

@@ -16,7 +16,6 @@ export const suggestionText = {
   cancel: 'Cancel',
 
   ticketsHeading: 'Tickets',
-  inTeam: (team: string) => `In ${team}`,
   suggestedHeading: 'Suggested for you',
   moreHeading: 'More from Redmine',
   showAll: (count: number) => `Show all ${count} suggestions`,
@@ -57,7 +56,7 @@ export const suggestionText = {
     `Rate limit reached on ${names.join(', ')}. Try again in a few minutes.`,
   noTeam: 'Select a team first.',
   carryFailed: "Couldn't make a ticket for that issue.",
-  connect: 'Connect Redmine to see your issues',
+  connect: 'Connect sources to see your tickets',
   noSuggestions: 'No suggestions right now. Type to search Redmine.',
 
   emptyById: (ref: string) => `No issue ${ref}, or you can't see it.`,

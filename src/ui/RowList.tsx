@@ -65,6 +65,31 @@ export interface RowListItemProps extends Omit<React.HTMLAttributes<HTMLDivEleme
   onOpen?: () => void;
 }
 
+/**
+ * A row's text without the row: its detail line, then the title with its
+ * properties. For lists that are not a `RowList`, such as the ticket search's
+ * results, so they read the same as the board's rows.
+ */
+export const RowListContent: React.FC<
+  Pick<RowListItemProps, 'meta' | 'title' | 'properties' | 'footer'>
+> = ({ meta, title, properties, footer }) => (
+  <div className="row-list-content min-w-0 flex-1">
+    {meta && (
+      <div className="row-list-meta flex min-h-8 min-w-0 flex-wrap items-center gap-x-2.5 text-sm text-muted-foreground">
+        {meta}
+      </div>
+    )}
+    {/* The properties follow the title on its line, and drop under it a
+        piece at a time as the row narrows; a title too long for one line
+        takes the whole width and they start on the next. */}
+    <div className="row-list-title-line flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 pb-1">
+      <div className="row-list-title min-w-0 text-sm leading-snug break-words">{title}</div>
+      {properties && <div className="row-list-properties contents">{properties}</div>}
+    </div>
+    {footer && <div className="row-list-footer flex min-w-0 items-center pb-1">{footer}</div>}
+  </div>
+);
+
 export const RowListItem: React.FC<RowListItemProps> = ({
   leading,
   title,
@@ -109,21 +134,7 @@ export const RowListItem: React.FC<RowListItemProps> = ({
           {leading}
         </div>
       )}
-      <div className="row-list-content min-w-0 flex-1">
-        {meta && (
-          <div className="row-list-meta flex min-h-8 min-w-0 flex-wrap items-center gap-x-2.5 text-sm text-muted-foreground">
-            {meta}
-          </div>
-        )}
-        {/* The properties follow the title on its line, and drop under it a
-            piece at a time as the row narrows; a title too long for one line
-            takes the whole width and they start on the next. */}
-        <div className="row-list-title-line flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 pb-1">
-          <div className="row-list-title min-w-0 text-sm leading-snug break-words">{title}</div>
-          {properties && <div className="row-list-properties contents">{properties}</div>}
-        </div>
-        {footer && <div className="row-list-footer flex min-w-0 items-center pb-1">{footer}</div>}
-      </div>
+      <RowListContent meta={meta} title={title} properties={properties} footer={footer} />
       {actions && (
         <div className="row-list-actions flex h-8 shrink-0 items-center" data-row-list-control>
           {actions}
