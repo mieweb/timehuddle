@@ -43,7 +43,7 @@ import {
 import { createPortal } from 'react-dom';
 import { discardMedia, uploadedMedia, toPostAttachment } from '../features/huddle/api';
 import { ComposerChips, TicketVideoChips } from '../features/huddle/ComposerAttachments';
-import { ComposerChipButton } from '../features/huddle/ComposerChipButton';
+import { DestinationPicker } from '../features/huddle/DestinationPicker';
 import { ComposerError } from '../features/huddle/ComposerError';
 import {
   composerErrorMessage,
@@ -74,8 +74,11 @@ import {
   SYSTEM_PARTICIPANT_ID,
   type ThreadBy,
   DESTINATION_TEXT,
+  isThreadLocked,
   postDestination,
+  postableTopics,
   reasonsPostWontShow,
+  topicAcceptsPosts,
   topicIdOfThread,
   topicTitle,
   withTopicConversations,
@@ -1139,14 +1142,30 @@ export default function Huddle() {
     threadBy === 'person' && authorId && authorId !== user?.id && authorId !== SYSTEM_PARTICIPANT_ID
       ? { id: authorId, name: activeConversation?.title ?? '' }
       : null;
+  // Where the writer sent the next post by picking it in the destination menu;
+  // null follows the open thread. One-shot: cleared once the post is sent, and
+  // when the thread or team changes.
+  const [chosenDestinationId, setChosenDestinationId] = useState<string | null>(null);
+  useEffect(() => {
+    setChosenDestinationId(null);
+  }, [activeConversation?.id, postingTeamId]);
+  const chosenTopic = chosenDestinationId ? topics.byId.get(chosenDestinationId) : undefined;
+  const chosenDestination =
+    chosenTopic && topicAcceptsPosts(chosenTopic, topics.postWindowHours) ? chosenTopic : null;
   // An open conversation whose details haven't loaded can't be told from a
-  // private one: nothing is sent to it, and Pulse (which only posts to the
-  // team) is off in it, as in any private conversation.
-  const threadUnresolved = !!activeTopicId && !activeTopic;
-  const privateThread = !!activeTopic && activeTopic.kind !== 'workday';
+  // private one: nothing is sent to it unless the writer picked somewhere else.
+  const threadUnresolved = !!activeTopicId && !activeTopic && !chosenDestination;
+  // A workday that closed longer ago than the team's window takes no posts: the
+  // message box stays off until the writer picks where the post goes.
+  const threadLocked = isThreadLocked(activeConversation?.id, topics);
+  const composerLocked = threadLocked && !chosenDestination;
   // Where the composer's next post goes, always shown beside it (#866).
   // The team names it too (a direct message names the person, its audience).
-  const composerDestination = postDestination(activeConversation?.id, topics);
+  const composerDestination = postDestination(
+    activeConversation?.id,
+    topics,
+    chosenDestination?.id,
+  );
   const destinationTeamName =
     scope === 'me' ? 'Personal' : (teamOptions.find((t) => t.id === selectedTeamId)?.name ?? '');
   const composerDestinationName = composerDestination
@@ -1154,6 +1173,19 @@ export default function Huddle() {
       ? topicTitle(composerDestination)
       : DESTINATION_TEXT.inTeam(destinationTeamName, topicTitle(composerDestination))
     : DESTINATION_TEXT.inTeam(destinationTeamName, DESTINATION_TEXT.newWorkday);
+  // Pulse posts team-wide, into the open workday, so it is only on when that is
+  // where the post goes.
+  const pulseDisabled =
+    threadUnresolved ||
+    composerLocked ||
+    (!!composerDestination && composerDestination.id !== topics.openWorkdayId);
+  // The open thread when it is a workday that no longer takes posts: its header
+  // says so. One still inside the window takes posts like any other, so it
+  // carries no badge (the destination menu says until when).
+  const lockedWorkday = threadLocked ? activeTopic : null;
+  const lockedWorkdayNote = lockedWorkday
+    ? DESTINATION_TEXT.closedBadgeLabel(topicTitle(lockedWorkday))
+    : undefined;
 
   // Switching team or view leaves the open conversation behind. Compared with
   // the previous value so a linked conversation survives the first render.
@@ -1296,8 +1328,11 @@ export default function Huddle() {
     // audience, and posting would fall back to the team's workday: a private
     // reply would reach everyone. Refused until its details are in, and the
     // draft is kept.
+    // Where the writer picked in the destination menu is explicit: there is
+    // nothing unresolved about it, and no warning to give.
+    const explicitDestination = chosenDestination;
     const openTopicId = topicIdOfThread(conversationId);
-    if (openTopicId && !topics.byId.has(openTopicId)) {
+    if (!explicitDestination && openTopicId && !topics.byId.has(openTopicId)) {
       void refreshTopics();
       setInboxError(DESTINATION_TEXT.unresolved);
       throw new Error(DESTINATION_TEXT.unresolved);
@@ -1312,20 +1347,31 @@ export default function Huddle() {
     // rather than the post moving silently (#866 R5). A scheduled post bound
     // for a workday names none: its workday is the one open when it is
     // delivered.
-    const destination = postDestination(conversationId, topics);
+    // A workday that no longer takes posts has none to give until one is picked.
+    if (!explicitDestination && isThreadLocked(conversationId, topics)) {
+      setInboxError(DESTINATION_TEXT.lockedPlaceholder);
+      throw new Error(DESTINATION_TEXT.lockedPlaceholder);
+    }
+    const destination = postDestination(conversationId, topics, explicitDestination?.id);
+    // A scheduled post bound for the open workday names none: it joins whichever
+    // is open when it is delivered.
     const postTopicId =
-      destination && !(sendSchedule && destination.kind === 'workday') ? destination.id : null;
+      destination && !(sendSchedule && destination.id === topics.openWorkdayId)
+        ? destination.id
+        : null;
     // Warn before sending a post that won't show in the thread being read.
     // Cancelling rejects, so SuperChat puts the draft back.
-    const reasons = reasonsPostWontShow(destination, topics, {
-      threadBy,
-      openThreadId: conversationId,
-      openThreadTitle: conversations.find((c) => c.id === conversationId)?.title ?? '',
-      searchQuery,
-      text,
-      viewer: { userId: user?.id ?? '', name: user?.name ?? '' },
-      ticketIds,
-    });
+    const reasons = explicitDestination
+      ? []
+      : reasonsPostWontShow(destination, topics, {
+          threadBy,
+          openThreadId: conversationId,
+          openThreadTitle: conversations.find((c) => c.id === conversationId)?.title ?? '',
+          searchQuery,
+          text,
+          viewer: { userId: user?.id ?? '', name: user?.name ?? '' },
+          ticketIds,
+        });
     // The reader agreed to a post that won't show where they are: they are taken to it.
     const confirmedElsewhere = reasons.length > 0;
     if (confirmedElsewhere) {
@@ -1430,6 +1476,8 @@ export default function Huddle() {
     // Clear only what this post actually took: a ticket picked while it was in
     // flight belongs to the next one.
     setSelectedTickets((prev) => prev.filter((t) => !ticketIds.includes(t.id)));
+    // The picked destination was for this post only.
+    setChosenDestinationId(null);
 
     // Not if the reader left Huddle or moved to another team, view, grouping
     // or conversation meanwhile: opening it would undo their choice.
@@ -1725,9 +1773,14 @@ export default function Huddle() {
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',
                           // Pulse sits in this row; say it's another way to post.
-                          placeholder: postingTeamId
-                            ? 'Share an update, or post a Pulse…'
-                            : 'Share an update…',
+                          placeholder: composerLocked
+                            ? DESTINATION_TEXT.lockedPlaceholder
+                            : postingTeamId
+                              ? 'Share an update, or post a Pulse…'
+                              : 'Share an update…',
+                          // A closed workday past the team's window takes no
+                          // posts until the writer picks where this one goes.
+                          disabled: composerLocked,
                           // 500 MB for a video (PulseVault), 100 MB for anything else.
                           maxFileSize: attachmentSizeLimit,
                           // Each file uploads as it's attached, in place; removing
@@ -1759,9 +1812,22 @@ export default function Huddle() {
                             // CSS module lets its two children join the composer's row.
                             <>
                               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                {/* Where this post goes (#866); opens it. */}
-                                <ComposerChipButton
-                                  onClick={
+                                {/* Where this post goes (#866); a menu of everywhere it can go. */}
+                                <DestinationPicker
+                                  label={
+                                    threadUnresolved
+                                      ? DESTINATION_TEXT.loading
+                                      : composerLocked
+                                        ? DESTINATION_TEXT.chooseWhere
+                                        : DESTINATION_TEXT.to(composerDestinationName)
+                                  }
+                                  current={composerLocked ? null : composerDestination}
+                                  options={postableTopics(topics)}
+                                  windowHours={topics.postWindowHours}
+                                  openWorkdayId={topics.openWorkdayId}
+                                  disabled={threadUnresolved}
+                                  onChoose={setChosenDestinationId}
+                                  onOpen={
                                     composerDestination
                                       ? () =>
                                           openConversation(
@@ -1769,17 +1835,7 @@ export default function Huddle() {
                                           )
                                       : undefined
                                   }
-                                  disabled={!composerDestination || threadUnresolved}
-                                  aria-label={
-                                    threadUnresolved
-                                      ? DESTINATION_TEXT.loading
-                                      : `${DESTINATION_TEXT.to(composerDestinationName)}. Open it`
-                                  }
-                                >
-                                  {threadUnresolved
-                                    ? DESTINATION_TEXT.loading
-                                    : DESTINATION_TEXT.to(composerDestinationName)}
-                                </ComposerChipButton>
+                                />
                                 {postingTeamId && (
                                   <TicketPicker
                                     teamId={postingTeamId}
@@ -1833,7 +1889,7 @@ export default function Huddle() {
                                     destination={{ kind: 'huddle', teamId: postingTeamId }}
                                     ariaLabel="Post a video with Pulse"
                                     // A Pulse video posts team-wide, so it can't go to a private conversation.
-                                    disabled={threadUnresolved || privateThread}
+                                    disabled={pulseDisabled}
                                     onSettled={() => void refreshActiveScope()}
                                   />
                                 </div>
@@ -1855,12 +1911,22 @@ export default function Huddle() {
                 selectedTeamId &&
                 createPortal(
                   <div className="huddle-conversation-actions flex items-center gap-1">
-                    {threadBy === 'conversation' && (
-                      <StartHuddleButton
-                        teamId={selectedTeamId}
-                        openWorkday={openWorkday}
-                        onStarted={(workday) => void openTopic(workday.id)}
-                      />
+                    {threadBy === 'conversation' &&
+                      (!activeTopic || activeTopic.kind === 'workday') && (
+                        <StartHuddleButton
+                          teamId={selectedTeamId}
+                          openWorkday={openWorkday}
+                          onStarted={(workday) => void openTopic(workday.id)}
+                        />
+                      )}
+                    {lockedWorkday && (
+                      <Badge
+                        variant="secondary"
+                        aria-label={lockedWorkdayNote}
+                        title={lockedWorkdayNote}
+                      >
+                        {DESTINATION_TEXT.closedBadge}
+                      </Badge>
                     )}
                     {otherAuthor && (
                       <MessageDirectlyButton

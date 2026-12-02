@@ -9,7 +9,14 @@ import { expect, test, type Page } from '@playwright/test';
 import { MongoClient, ObjectId } from 'mongodb';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { selectSharedTestTeam } from '../fixtures/team';
-import { getUserIdByEmail, groupInboxBy, inboxComposer, sendFromInbox } from './helpers';
+import {
+  getUserIdByEmail,
+  groupInboxBy,
+  inboxComposer,
+  inboxSearch,
+  seedPost,
+  sendFromInbox,
+} from './helpers';
 
 const MONGO_URL =
   process.env.MONGO_URL ?? 'mongodb://127.0.0.1:27017/timehuddle_test?replicaSet=rs0';
@@ -158,7 +165,7 @@ test.describe('Huddle conversation topics', () => {
     cleanup.conversations = [];
   });
 
-  test('sending from a closed workday warns first; Cancel keeps the draft; Send goes to the open workday (rows 8, 34)', async ({
+  test('a workday past the team window is locked: the box is off until a destination is picked, then the post goes there (rows 8, 34)', async ({
     page,
   }) => {
     const seeded = await seedClosedWorkday({
@@ -178,22 +185,25 @@ test.describe('Huddle conversation topics', () => {
       .first()
       .click();
 
-    // The composer names where the post will go: not this closed day.
-    await expect(page.getByRole('button', { name: /^To: .*Open it$/ })).not.toHaveAccessibleName(
-      /Jan 5/,
-    );
+    // Closed, and nothing can be written until the writer says where it goes.
+    await expect(page.getByText('Closed', { exact: true })).toBeVisible();
+    await expect(inboxComposer(page)).toBeDisabled();
+    await expect(inboxComposer(page)).toHaveAttribute('placeholder', /Choose where to post/);
 
+    await page.getByRole('button', { name: 'Choose where to post' }).click();
+    // The closed day itself is not on the list; the open workday is.
+    await expect(page.getByRole('menuitem', { name: /Mon, Jan 5/ })).toHaveCount(0);
+    await page
+      .getByRole('menuitem', { name: new RegExp(`Open$`) })
+      .first()
+      .click();
+
+    await expect(inboxComposer(page)).toBeEnabled();
     const draft = uniqueToken('from-closed');
     await inboxComposer(page).fill(draft);
     await sendFromInbox(page);
-    await expect(sendWarning(page)).toContainText('no longer takes new posts');
-
-    await sendWarning(page).getByRole('button', { name: 'Cancel' }).click();
+    // Picking the destination was the decision: no warning, and the post opens there.
     await expect(sendWarning(page)).toBeHidden();
-    await expect(inboxComposer(page)).toHaveValue(draft);
-
-    await sendFromInbox(page);
-    await sendWarning(page).getByRole('button', { name: 'Send and open it' }).click();
     await expect(page.getByRole('log', { name: 'Messages' }).getByText(draft)).toBeVisible({
       timeout: 20000,
     });
@@ -205,6 +215,27 @@ test.describe('Huddle conversation topics', () => {
     );
     if (sent) cleanup.posts.push(sent._id);
     expect(sent?.conversationId).not.toBe(seeded.workdayId.toHexString());
+  });
+
+  test('a post a search would hide warns first; Cancel keeps the draft', async ({ page }) => {
+    // A post to find, so the search leaves its thread (and the message box) on screen.
+    const needle = uniqueToken('needle');
+    const needlePostId = await seedPost(page, { teamId, text: needle });
+    cleanup.posts.push(new ObjectId(needlePostId));
+    await page.goto('/app/huddle');
+    await groupInboxBy(page, 'Conversation');
+    await inboxSearch(page).fill(needle);
+    const draft = uniqueToken('hidden-by-search');
+    await inboxComposer(page).fill(draft);
+
+    await sendFromInbox(page);
+    await expect(sendWarning(page)).toContainText('would hide it');
+    await sendWarning(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect(sendWarning(page)).toBeHidden();
+    await expect(inboxComposer(page)).toHaveValue(draft);
+    expect(
+      await withDb((db) => db.collection('huddlePosts').countDocuments({ 'content.text': draft })),
+    ).toBe(0);
   });
 
   test('a workday that closed recently still takes the post, with no warning (the team window)', async ({
@@ -228,7 +259,7 @@ test.describe('Huddle conversation topics', () => {
       .click();
 
     // The composer names this workday as where the post goes.
-    await expect(page.getByRole('button', { name: /^To: .*Jan 6.*Open it$/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^To: .*Jan 6/ })).toBeVisible();
 
     const draft = uniqueToken('into-recent');
     await inboxComposer(page).fill(draft);

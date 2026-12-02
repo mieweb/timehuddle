@@ -20,6 +20,8 @@ import {
   reasonsPostWontShow,
   type SendView,
   topicAcceptsPosts,
+  isThreadLocked,
+  postableTopics,
 } from './superChatFeed';
 import type { HuddleConversation } from '@lib/api';
 
@@ -1213,6 +1215,54 @@ describe('topicAcceptsPosts', () => {
     expect(topicAcceptsPosts(closed('2026-11-30T12:00:00Z'), 48, now)).toBe(true);
     expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 48, now)).toBe(false);
     expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 168, now)).toBe(true);
+  });
+});
+
+describe('where a post can go (the destination menu)', () => {
+  const hex = (c: string) => c.repeat(24);
+  const base = { teamId: 'team-1', displayLabel: null, myLabel: null } as const;
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const topics = toConversationTopics(
+    [
+      {
+        ...base,
+        id: hex('1'),
+        kind: 'workday',
+        dateKey: '2026-11-20',
+        closedAt: hoursAgo(24 * 30),
+      },
+      { ...base, id: hex('2'), kind: 'workday', dateKey: '2026-11-30', closedAt: hoursAgo(30) },
+      { ...base, id: hex('3'), kind: 'workday', dateKey: '2026-12-01', closedAt: null },
+      { ...base, id: hex('4'), kind: 'group', displayLabel: 'Release planning' },
+      { ...base, id: hex('5'), kind: 'direct', displayLabel: 'Bob' },
+      { ...base, id: hex('6'), kind: 'group', displayLabel: 'Alpha' },
+    ],
+    168,
+  );
+
+  it('lists what takes posts: open workday, recent ones, then conversations and direct messages', () => {
+    expect(postableTopics(topics).map((t) => t.id)).toEqual([
+      hex('3'),
+      hex('2'),
+      hex('6'),
+      hex('4'),
+      hex('5'),
+    ]);
+  });
+
+  it('goes where the writer picked, if it still takes posts, whatever thread is open', () => {
+    const thread = conversationThreadId(hex('2'));
+    expect(postDestination(thread, topics, hex('5'))?.id).toBe(hex('5'));
+    // A workday past the window can't be picked: the default applies.
+    expect(postDestination(thread, topics, hex('1'))?.id).toBe(hex('2'));
+  });
+
+  it('locks a thread that is a workday past the window, and no other', () => {
+    expect(isThreadLocked(conversationThreadId(hex('1')), topics)).toBe(true);
+    expect(isThreadLocked(conversationThreadId(hex('2')), topics)).toBe(false);
+    expect(isThreadLocked(conversationThreadId(hex('3')), topics)).toBe(false);
+    expect(isThreadLocked(conversationThreadId(hex('4')), topics)).toBe(false);
+    expect(isThreadLocked('person:bob', topics)).toBe(false);
   });
 });
 

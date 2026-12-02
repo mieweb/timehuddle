@@ -235,16 +235,71 @@ export function topicIdOfThread(threadId: string | null | undefined): string | n
   return match ? match[1] : null;
 }
 
+/** When a closed workday stops taking posts (epoch ms), or null for one that is open or has no close time. */
+export function postingEndsAt(topic: HuddleConversation, windowHours: number): number | null {
+  if (topicIsOpen(topic) || !topic.closedAt) return null;
+  const closedAt = Date.parse(topic.closedAt);
+  return Number.isFinite(closedAt) ? closedAt + windowHours * 3_600_000 : null;
+}
+
+/** "Thu, Dec 3"-style short date for when a closed workday stops taking posts. */
+export const shortDate = (epochMs: number) =>
+  new Date(epochMs).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
 /**
- * Where a post sent now goes: the open thread's conversation if it can take
- * posts (a closed workday still can within the team's window), otherwise the
- * team's open workday. Null when no workday is open yet
- * (the server opens one for the post).
+ * Whether the open thread is a workday that no longer takes posts (#866): it
+ * closed longer ago than the team's window. Writing in it isn't possible until
+ * the writer picks where the post goes.
+ */
+export function isThreadLocked(
+  openThreadId: string | null | undefined,
+  topics: ConversationTopics,
+  now: number = Date.now(),
+): boolean {
+  const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
+  return (
+    !!topic && topic.kind === 'workday' && !topicAcceptsPosts(topic, topics.postWindowHours, now)
+  );
+}
+
+/**
+ * Every conversation a post can go to now, in the order the picker lists them:
+ * the open workday, workdays still inside the window (newest first), then team
+ * conversations and direct messages by name.
+ */
+export function postableTopics(
+  topics: ConversationTopics,
+  now: number = Date.now(),
+): HuddleConversation[] {
+  const accepting = [...topics.byId.values()].filter((t) =>
+    topicAcceptsPosts(t, topics.postWindowHours, now),
+  );
+  const byTitle = (a: HuddleConversation, b: HuddleConversation) =>
+    topicTitle(a).localeCompare(topicTitle(b));
+  const closedAtOf = (t: HuddleConversation) => (t.closedAt ? Date.parse(t.closedAt) : Infinity);
+  const workdays = accepting
+    .filter((t) => t.kind === 'workday')
+    .sort((a, b) => closedAtOf(b) - closedAtOf(a));
+  return [
+    ...workdays,
+    ...accepting.filter((t) => t.kind === 'group').sort(byTitle),
+    ...accepting.filter((t) => t.kind === 'direct').sort(byTitle),
+  ];
+}
+
+/**
+ * Where a post sent now goes: the conversation the writer picked, else the
+ * open thread's conversation if it can take posts (a closed workday still can
+ * within the team's window), otherwise the team's open workday. Null when no
+ * workday is open yet (the server opens one for the post).
  */
 export function postDestination(
   openThreadId: string | null | undefined,
   topics: ConversationTopics,
+  chosenId?: string | null,
 ): HuddleConversation | null {
+  const chosen = chosenId ? topics.byId.get(chosenId) : undefined;
+  if (chosen && topicAcceptsPosts(chosen, topics.postWindowHours)) return chosen;
   const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
   if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) return topic;
   return topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
@@ -257,6 +312,17 @@ export const DESTINATION_TEXT = {
     team ? `${team} › ${conversation}` : conversation,
   newWorkday: 'a new workday',
   loading: 'Loading this conversation…',
+  chooseWhere: 'Choose where to post',
+  pickerLabel: (current: string) => `${current}. Choose where this post goes`,
+  groupWorkdays: 'Workdays',
+  groupConversations: 'Conversations',
+  groupDirect: 'Direct messages',
+  openWorkdayHint: 'Open',
+  postsUntil: (date: string) => `posts until ${date}`,
+  openIt: (name: string) => `Open ${name}`,
+  closedBadge: 'Closed',
+  closedBadgeLabel: (name: string) => `${name} is closed and no longer takes new posts.`,
+  lockedPlaceholder: 'This workday is closed. Choose where to post.',
   unresolved:
     "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
   closedWorkday: (open: string, dest: string) =>
