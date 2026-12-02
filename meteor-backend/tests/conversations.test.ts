@@ -183,6 +183,31 @@ describe('workdays run from one huddle start to the next', () => {
       expect((await storedPost(plan.result.id)).conversationId).toBe(open[0]._id.toHexString());
     });
 
+    it("a plan posted before a teammate's clock-in rolled the day over still moves into today's workday", async () => {
+      const previous = await startWorkday(shiftDay(today(), -1));
+      const plan = await createPost({ content: { text: 'Late plan', mentions: [] } });
+      expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
+      // A teammate's clock-in starts today's workday first.
+      const todays = await startWorkday(today());
+      expect(todays.result.id).not.toBe(previous.result.id);
+
+      expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
+      expect((await storedPost(plan.result.id)).conversationId).toBe(todays.result.id);
+      expect(await openWorkdays()).toHaveLength(1);
+    });
+
+    it('leaves a plan more than a day old in the workday it was posted in', async () => {
+      const previous = await startWorkday(shiftDay(today(), -1));
+      const plan = await createPost();
+      const db = await getDb();
+      await db
+        .collection('huddlePosts')
+        .updateOne({ _id: new ObjectId(plan.result.id) }, { $set: { createdAt: new Date(Date.now() - 3 * 864e5) } });
+      await startWorkday(today());
+      expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
+      expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
+    });
+
     it('opens the first workday when none is open', async () => {
       expect((await clockIn()).ok).toBe(true);
       const open = await openWorkdays();

@@ -19,6 +19,7 @@ import {
   legacyDateKeyFor,
   teamForAudience,
   utcDateKey,
+  visibleAtOf,
 } from '../server/conversations-core';
 
 const team = { _id: 'team1', members: ['cindy', 'bob'], admins: ['admin'] };
@@ -226,5 +227,15 @@ describe('checkStartDateKey (R9)', () => {
 describe('utcDateKey', () => {
   it('is the UTC calendar date', () => {
     expect(utcDateKey(new Date('2026-11-12T23:30:00Z'))).toBe('2026-11-12');
+  });
+});
+
+describe('visibleAtOf', () => {
+  it('is the delivery time of a scheduled post, and the written time of any other', () => {
+    const wrote = new Date('2026-11-01T10:00:00Z');
+    const delivered = new Date('2026-12-01T10:00:00Z');
+    expect(visibleAtOf({ createdAt: wrote, deliveredAt: delivered })).toBe(delivered);
+    expect(visibleAtOf({ createdAt: wrote, deliveredAt: null })).toBe(wrote);
+    expect(visibleAtOf({ createdAt: wrote })).toBe(wrote);
   });
 });

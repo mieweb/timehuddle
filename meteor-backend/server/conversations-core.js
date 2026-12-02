@@ -175,3 +175,13 @@ export function legacyDateKeyFor(post) {
   if (typeof post.postDate === 'string' && DATE_KEY_RE.test(post.postDate)) return post.postDate;
   return utcDateKey(post.deliveredAt ?? post.createdAt);
 }
+
+/**
+ * When an existing post became visible: its delivery for a scheduled post
+ * (written long before it was delivered), else when it was written. A legacy
+ * workday closes at the latest of these, so a month-old scheduled post can't
+ * make yesterday's day look closed a month ago.
+ */
+export function visibleAtOf(post) {
+  return post.deliveredAt ?? post.createdAt;
+}

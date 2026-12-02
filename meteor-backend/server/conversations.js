@@ -25,6 +25,7 @@ import {
   isTeamMember,
   legacyDateKeyFor,
   utcDateKey,
+  visibleAtOf,
 } from './conversations-core';
 
 const DUPLICATE_KEY = 11000;
@@ -179,13 +180,45 @@ export async function startWorkday(userId, team, dateKey) {
   return workday;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A plan posted just before a clock-in joined whichever workday was open then.
+ * Once the clock-in has settled which workday is today's, move that plan into
+ * it: only the author's own, public plan, posted within a day, and only out of
+ * another workday (never a private conversation, never an old post).
+ */
+async function movePlanToWorkday(userId, teamId, planPostId, workday) {
+  if (typeof planPostId !== 'string' || !/^[a-f0-9]{24}$/i.test(planPostId)) return;
+  const posts = rawDb().collection('huddlePosts');
+  const plan = await posts.findOne(
+    { _id: new ObjectId(planPostId), userId },
+    { projection: { teamId: 1, conversationId: 1, audienceIds: 1, createdAt: 1 } },
+  );
+  const target = workday._id.toHexString();
+  if (!plan || String(plan.teamId) !== teamId || Array.isArray(plan.audienceIds)) return;
+  if (!plan.conversationId || plan.conversationId === target) return;
+  if (Date.now() - new Date(plan.createdAt).getTime() > DAY_MS) return;
+  if (!/^[a-f0-9]{24}$/i.test(plan.conversationId)) return;
+  const from = await conversationsCollection().findOne(
+    { _id: new ObjectId(plan.conversationId) },
+    { projection: { kind: 1 } },
+  );
+  if (from?.kind !== 'workday') return;
+  await posts.updateOne(
+    { _id: plan._id, conversationId: plan.conversationId },
+    { $set: { conversationId: target } },
+  );
+}
+
 /**
  * Clocking in starts the team's day (#866): when no workday is open, or the
- * open one is dated before the clocker's `dateKey`, today's opens. A plan
- * posted just before the clock-in joined the workday that was open then, so
- * it moves to the new one. Does nothing when today's workday is already open
- * (the first clock-in of the day wins), and never fails a clock-in: a bad
- * date is refused by the same checks as Start huddle.
+ * open one is dated before the clocker's `dateKey`, today's opens. Either way
+ * the plan posted just before the clock-in ends up in the workday that is open
+ * now: a teammate who clocks in second, after the first one rolled the day
+ * over, has a plan still in yesterday's. Does nothing to the workdays when
+ * today's is already open (the first clock-in of the day wins), and never fails
+ * a clock-in: a bad date is refused by the same checks as Start huddle.
  *
  * @returns {Promise<object | null>} the workday it started, or null
  */
@@ -195,16 +228,12 @@ export async function startWorkdayOnClockIn(userId, team, { dateKey, planPostId 
   // Mongo.ObjectID: `String()` of it is not the hex id the conversations use.
   const hexTeam = { ...team, _id: team._id.toHexString?.() ?? String(team._id) };
   const current = await findOpenWorkday(hexTeam._id);
-  if (current && current.dateKey >= dateKey) return null;
-  const workday = await startWorkday(userId, hexTeam, dateKey);
-  if (current && typeof planPostId === 'string' && /^[a-f0-9]{24}$/i.test(planPostId)) {
-    await rawDb()
-      .collection('huddlePosts')
-      .updateOne(
-        { _id: new ObjectId(planPostId), userId, conversationId: current._id.toHexString() },
-        { $set: { conversationId: workday._id.toHexString() } },
-      );
+  if (current && current.dateKey >= dateKey) {
+    await movePlanToWorkday(userId, hexTeam._id, planPostId, current);
+    return null;
   }
+  const workday = await startWorkday(userId, hexTeam, dateKey);
+  await movePlanToWorkday(userId, hexTeam._id, planPostId, workday);
   return workday;
 }
 
@@ -524,9 +553,10 @@ export async function backfillPostConversations() {
     const teamId = String(post.teamId);
     const dateKey = legacyDateKeyFor(post);
     const key = `${teamId}|${dateKey}`;
-    const group = groups.get(key) ?? { teamId, dateKey, ids: [], lastAt: post.createdAt };
+    const visibleAt = visibleAtOf(post);
+    const group = groups.get(key) ?? { teamId, dateKey, ids: [], lastAt: visibleAt };
     group.ids.push(post._id);
-    if (post.createdAt > group.lastAt) group.lastAt = post.createdAt;
+    if (visibleAt > group.lastAt) group.lastAt = visibleAt;
     groups.set(key, group);
   }
   let updated = 0;

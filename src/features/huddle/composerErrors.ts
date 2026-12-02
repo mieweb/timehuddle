@@ -30,7 +30,7 @@ const MESSAGES = {
   tooLarge: 'This post is too large to send. Shorten it, or remove an image and attach it instead.',
   offline: 'Could not reach the server. Check your connection and try again.',
   conversationClosed:
-    'That workday closed and no longer takes new posts. Your draft is still here: send it again to post it in the open workday.',
+    'That workday closed and no longer takes new posts. Your draft is still here: choose where to post it, then send it.',
 } as const;
 
 export function composerErrorMessage(error: unknown, fallback: string): string {
