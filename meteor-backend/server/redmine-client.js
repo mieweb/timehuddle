@@ -691,12 +691,18 @@ export async function getIssueDetail(account, issueId) {
  * default order. Redmine keeps time entries apart from an issue's journals, so
  * the issue page asks for them separately. Depending on the Redmine version the
  * `issue_id` filter can include subtasks; the caller keeps only the issue's own.
+ * `mine` keeps only the key owner's entries.
  */
-export async function listIssueTimeEntries(account, issueId, { limit = 50, offset = 0 } = {}) {
+export async function listIssueTimeEntries(
+  account,
+  issueId,
+  { limit = 50, offset = 0, mine = false } = {},
+) {
   const params = new URLSearchParams({
     issue_id: String(issueId),
     limit: String(limit),
     offset: String(offset),
+    ...(mine ? { user_id: 'me' } : {}),
   });
   const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
   return data?.time_entries ?? [];

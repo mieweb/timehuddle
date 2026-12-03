@@ -33,6 +33,7 @@ import {
   getTimeEntry,
   isRedmineBudgetExhausted,
   isRedmineTimeout,
+  listIssueTimeEntries,
   listIssuesByIds,
   customRedmineUrlAllowed,
   linkedRedmineBaseUrl,
@@ -67,10 +68,16 @@ import {
   roundUpMinutes,
   wholeMinutes,
 } from './redmine-time-entries';
-import { flagEntry, pushLedgerFor, recordDiscard, recordEntry } from './redmine-time-sync';
+import {
+  flagEntry,
+  pushedEntryIdsFor,
+  pushLedgerFor,
+  recordDiscard,
+  recordEntry,
+} from './redmine-time-sync';
 import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
-import { REDMINE, normalizeSource } from './ticket-refs';
+import { REDMINE, isRedmineIssueId, normalizeSource } from './ticket-refs';
 import { redmineTicketDaysFor } from './timer-core';
 
 /**
@@ -406,6 +413,43 @@ export async function linkedRoundingSeconds(userId, ticketIds) {
     extra.set(total.ticketId, (extra.get(total.ticketId) ?? 0) + added);
   }
   return extra;
+}
+
+// The most of the caller's own entries on one issue a ticket page's total reads.
+const OWN_ENTRY_PAGES = 2;
+const OWN_ENTRY_PAGE_SIZE = 100;
+
+/**
+ * Seconds of the caller's own time on a Redmine issue that this TimeHuddle did
+ * not send: logged in Redmine itself, or by another TimeHuddle. Read live, as
+ * the issue's Activity is, for the ticket page's total; 0 without an account,
+ * for an issue on another server, or when Redmine cannot be read.
+ *
+ * @param {string|null} host the issue's server; null for the account's own
+ */
+export async function ownRedmineOnlySeconds(userId, issueId, host = null) {
+  try {
+    const account = await findRedmineAccount(userId);
+    if (!account || !isRedmineIssueId(issueId)) return 0;
+    if (host && host !== hostOf(account.baseUrl)) return 0;
+    const pushed = await pushedEntryIdsFor(userId, issueId);
+    let hours = 0;
+    for (let page = 0; page < OWN_ENTRY_PAGES; page += 1) {
+      const rows = await listIssueTimeEntries(account, issueId, {
+        mine: true,
+        limit: OWN_ENTRY_PAGE_SIZE,
+        offset: page * OWN_ENTRY_PAGE_SIZE,
+      });
+      for (const entry of rows) {
+        if (Number(entry?.issue?.id) !== Number(issueId) || pushed.has(entry.id)) continue;
+        hours += Number(entry.hours) || 0;
+      }
+      if (rows.length < OWN_ENTRY_PAGE_SIZE) break;
+    }
+    return Math.round(hours * 3600);
+  } catch {
+    return 0;
+  }
 }
 
 /** The Redmine issue a timer session's time belongs to, as a string id, or null. */

@@ -24,7 +24,12 @@ import {
 } from './ticket-refs';
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
-import { linkedRoundingSeconds, roundedIssueSeconds, unsentRedmineFor } from './redmine';
+import {
+  linkedRoundingSeconds,
+  ownRedmineOnlySeconds,
+  roundedIssueSeconds,
+  unsentRedmineFor,
+} from './redmine';
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
@@ -428,6 +433,42 @@ async function callerSessionSelector(userId, ticketId, source) {
     : { userId, ...onWorkItems };
 }
 
+/**
+ * The caller's own closed seconds on one ticket in TimeHuddle; a Redmine
+ * issue's, and the part of a ticket's that went to a linked issue, with each
+ * day rounded as a send rounds it.
+ */
+async function trackedTicketSeconds(userId, ticketId, source) {
+  if (normalizeSource(source) === REDMINE) {
+    const rounded = await roundedIssueSeconds(userId, [String(ticketId)]);
+    if (rounded.has(String(ticketId))) return rounded.get(String(ticketId));
+  }
+  const selector = await callerSessionSelector(userId, ticketId, source);
+  const agg = await rawDb().collection('timers').aggregate([
+    { $match: { ...selector, endTime: { $ne: null } } },
+    { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
+  ]).toArray();
+  const total = agg[0]?.total ?? 0;
+  if (!total || normalizeSource(source) !== HUDDLE) return total;
+  const extra = await linkedRoundingSeconds(userId, [String(ticketId)]);
+  return total + (extra.get(String(ticketId)) ?? 0);
+}
+
+/**
+ * The caller's own time in Redmine on the ticket's issue (a Redmine issue, or
+ * the one a TimeHuddle ticket is linked to) that this TimeHuddle did not send.
+ */
+async function redmineOnlySecondsOn(userId, ticketId, source) {
+  if (normalizeSource(source) === REDMINE) return ownRedmineOnlySeconds(userId, String(ticketId));
+  if (!isValidId(ticketId)) return 0;
+  const ticket = await Tickets.findOneAsync(new Mongo.ObjectID(ticketId), {
+    fields: { linkedIssue: 1 },
+  });
+  const link = ticket?.linkedIssue;
+  if (link?.source !== REDMINE) return 0;
+  return ownRedmineOnlySeconds(userId, String(link.id), link.host ?? null);
+}
+
 Meteor.methods({
   /** Get entries + sessions for a calendar day (YYYY-MM-DD). */
   async 'timers.getDay'({ date, tz = 'UTC' } = {}) {
@@ -555,28 +596,18 @@ Meteor.methods({
   },
 
   /**
-   * Get the caller's own total seconds for a ticket across all closed sessions;
-   * a Redmine issue's with each day rounded as a send rounds it.
+   * Get the caller's own total seconds for a ticket: their closed sessions
+   * (Redmine-bound days rounded as a send rounds them), plus their own time on
+   * its Redmine issue that this TimeHuddle did not send, read live.
    * Scoped to the caller: unscoped, any user could read everyone's time on any ticket.
    */
   async 'timers.getTicketTotal'({ ticketId, source } = {}) {
     const { userId } = await requireIdentity(this);
-    // A Redmine issue's time is what goes to Redmine: each day rounded as a send rounds it.
-    if (normalizeSource(source) === REDMINE) {
-      const rounded = await roundedIssueSeconds(userId, [String(ticketId)]);
-      if (rounded.has(String(ticketId))) return { totalSeconds: rounded.get(String(ticketId)) };
-    }
-    const selector = await callerSessionSelector(userId, ticketId, source);
-    const db = rawDb();
-    const agg = await db.collection('timers').aggregate([
-      { $match: { ...selector, endTime: { $ne: null } } },
-      { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
-    ]).toArray();
-    const total = agg[0]?.total ?? 0;
-    if (!total || normalizeSource(source) !== HUDDLE) return { totalSeconds: total };
-    // What went to a linked Redmine issue counts rounded, as a send rounds it.
-    const extra = await linkedRoundingSeconds(userId, [String(ticketId)]);
-    return { totalSeconds: total + (extra.get(String(ticketId)) ?? 0) };
+    const [tracked, inRedmineOnly] = await Promise.all([
+      trackedTicketSeconds(userId, ticketId, source),
+      redmineOnlySecondsOn(userId, ticketId, source),
+    ]);
+    return { totalSeconds: tracked + inRedmineOnly };
   },
 
   /**
