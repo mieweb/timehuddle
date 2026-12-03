@@ -43,21 +43,24 @@ export const TicketPreferences: React.FC = () => {
   };
 
   return (
-    <div className="ticket-preferences space-y-3">
+    // Padded like the Settings page's other rows: its Section card adds none.
+    <div className="ticket-preferences">
       {error && (
-        <Alert variant="danger" role="alert">
-          {error}
-        </Alert>
+        <div className="ticket-pref-error px-5 pt-3.5">
+          <Alert variant="danger" role="alert">
+            {error}
+          </Alert>
+        </div>
       )}
-      <div className="ticket-pref-auto-start flex items-center justify-between gap-4">
-        <div className="ticket-pref-auto-start-text">
+      <div className="ticket-pref-auto-start flex items-center justify-between gap-4 px-5 py-3.5">
+        <div className="ticket-pref-auto-start-text min-w-0">
           <Text size="sm" weight="medium">
             {text.autoStartTitle}
           </Text>
-          <Text variant="muted" size="xs">
+          <Text variant="muted" size="xs" className="mt-0.5">
             {text.autoStartDescription}
           </Text>
-          <div className="ticket-pref-source flex items-center gap-2">
+          <div className="ticket-pref-source mt-0.5 flex items-center gap-2">
             <Text id={statusId} variant="muted" size="xs">
               {status}
             </Text>
@@ -68,13 +71,15 @@ export const TicketPreferences: React.FC = () => {
             )}
           </div>
         </div>
-        <Switch
-          checked={autoStartFirstTicketFor(selectedTeam, prefs)}
-          disabled={saving || locked || prefs === null}
-          aria-label={text.autoStartSwitchLabel}
-          aria-describedby={statusId}
-          onCheckedChange={(checked) => void save(checked)}
-        />
+        <div className="ticket-pref-auto-start-switch shrink-0">
+          <Switch
+            checked={autoStartFirstTicketFor(selectedTeam, prefs)}
+            disabled={saving || locked || prefs === null}
+            aria-label={text.autoStartSwitchLabel}
+            aria-describedby={statusId}
+            onCheckedChange={(checked) => void save(checked)}
+          />
+        </div>
       </div>
     </div>
   );
