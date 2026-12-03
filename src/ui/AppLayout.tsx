@@ -28,6 +28,7 @@ import { Spinner, ToastProvider } from '@mieweb/ui';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 
+import { AppPrompt } from '../features/app-prompt/AppPrompt';
 import { WhatsNewBanner } from '../features/release-notes/WhatsNewBanner';
 import { TicketStartProvider } from '../features/timers/TicketStartProvider';
 import { TeamProvider, useTeam } from '../lib/TeamContext';
@@ -76,6 +77,7 @@ const NotificationsPage = lazyNamed(
   () => import('../features/notifications/NotificationsPage'),
   'NotificationsPage',
 );
+const AboutPage = lazyNamed(() => import('../features/about/AboutPage'), 'AboutPage');
 const ProfilePage = lazyNamed(() => import('../features/profile/ProfilePage'), 'ProfilePage');
 const ReleaseNotesPage = lazyNamed(
   () => import('../features/release-notes/ReleaseNotesPage'),
@@ -120,6 +122,7 @@ interface RouteConfig {
 }
 
 const ROUTES: Record<string, RouteConfig> = {
+  '/app/about': { title: 'About', component: AboutPage },
   '/app/admin/organization': { title: 'Organization Admin', component: OrganizationOverviewPage },
 
   '/app/clock': { title: 'Clock In/Out', component: ClockPage },
@@ -481,10 +484,17 @@ const AppLayoutContent: React.FC = () => {
                   <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                     <AppHeader />
                     <TopNav />
+                    {/* The phone-app strip, on a usable dashboard only (#859):
+                        not while ?team=/?org= access is pending or denied, so a
+                        no-access page doesn't use up its once-per-tab showing. */}
+                    {pathname === '/app/dashboard' && teamAccess === 'ok' && orgAccess === 'ok' && (
+                      <AppPrompt focusAfterDismiss={mainRef} />
+                    )}
                     <WhatsNewBanner />
                     <main
                       ref={mainRef}
-                      className="flex flex-1 flex-col overflow-auto app-main-scroll md:pb-0"
+                      tabIndex={-1}
+                      className="flex flex-1 flex-col overflow-auto app-main-scroll md:pb-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                     >
                       <PullToRefresh>
                         {/* TicketsPage stays mounted to preserve its state, and

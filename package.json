@@ -1,6 +1,6 @@
 {
   "name": "timehuddle",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "workspaces": [
     "packages/*"
@@ -12,6 +12,7 @@
     "start": "vite",
     "serve:dist": "node scripts/serve-frontend.mjs",
     "dev": "vite",
+    "branch": "node scripts/branch-dev.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "prune:legacy": "bash ./scripts/prune-legacy.sh --yes",
@@ -28,10 +29,12 @@
     "test:headed": "playwright test -c tests/playwright.config.ts --headed",
     "test:ui": "playwright test -c tests/playwright.config.ts --ui",
     "test:unit": "vitest run",
+    "test:packages": "npm test --workspaces --if-present",
     "test:release-scripts": "scripts/tag-release.test.sh",
     "test:e2e": "playwright test -c tests/playwright.config.ts",
     "test:e2e:headed": "playwright test -c tests/playwright.config.ts --headed",
     "test:e2e:ui": "playwright test -c tests/playwright.config.ts --ui",
+    "e2e:pulse-links": "node tests/pulse-links/pulse-links.e2e.mjs",
     "test:performance": "playwright test -c tests/performance/playwright.config.ts",
     "test:all": "npm run test:unit && npm run test",
     "test:watch": "vitest",
@@ -80,7 +83,7 @@
     "@kerebron/extension-yjs": "0.8.12",
     "@kerebron/wasm": "0.8.12",
     "@mieweb/datavis": "^1.5.0",
-    "@mieweb/pulsevault": "0.8.0",
+    "@mieweb/pulsevault": "0.9.0",
     "@mieweb/ui": "file:vendor/mieweb-ui.tgz",
     "@mieweb/ychart": "^1.1.0",
     "@swc/helpers": "^0.5.17",

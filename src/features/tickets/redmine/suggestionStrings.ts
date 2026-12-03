@@ -12,9 +12,10 @@ export const suggestionText = {
   searchLabel: 'Search tickets and Redmine issues',
   placeholder: 'Search, #number, @person, or paste a link',
   menuLabel: 'Redmine suggestions',
+  /** Closes the app's full-screen search. */
+  cancel: 'Cancel',
 
   ticketsHeading: 'Tickets',
-  inTeam: (team: string) => `In ${team}`,
   suggestedHeading: 'Suggested for you',
   moreHeading: 'More from Redmine',
   showAll: (count: number) => `Show all ${count} suggestions`,
@@ -45,7 +46,17 @@ export const suggestionText = {
   partial: 'Some Redmine results are still unavailable.',
   unreachable: "Redmine didn't respond.",
   retry: 'Try again',
-  connect: 'Connect Redmine to see your issues',
+
+  /** GitHub results (#873): a GitHub issue acts through the ticket carrying its address. */
+  github: 'GitHub',
+  fromSource: (name: string) => `From ${name}`,
+  pullRequest: 'Pull request',
+  sourcesFailed: (names: string[]) => `${names.join(', ')} didn't respond.`,
+  sourcesRateLimited: (names: string[]) =>
+    `Rate limit reached on ${names.join(', ')}. Try again in a few minutes.`,
+  noTeam: 'Select a team first.',
+  carryFailed: "Couldn't make a ticket for that issue.",
+  connect: 'Connect sources to see your tickets',
   noSuggestions: 'No suggestions right now. Type to search Redmine.',
 
   emptyById: (ref: string) => `No issue ${ref}, or you can't see it.`,

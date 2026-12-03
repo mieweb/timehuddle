@@ -12,7 +12,13 @@ import { expect, test, type Page } from '@playwright/test';
 import { MongoClient, ObjectId } from 'mongodb';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { selectSharedTestTeam, selectTeamById } from '../fixtures/team';
-import { getUserIdByEmail, inboxMessage, seedPost } from '../huddle/helpers';
+import {
+  deleteWorkdayPost,
+  getUserIdByEmail,
+  inboxMessage,
+  seedPost,
+  seedWorkdayPost,
+} from '../huddle/helpers';
 
 const MONGO_URL =
   process.env.MONGO_URL ?? 'mongodb://127.0.0.1:27017/timehuddle_test?replicaSet=rs0';
@@ -63,80 +69,108 @@ test.describe('Notification deep links', () => {
     test.setTimeout(90000);
     await loginAs(page, TEST_USERS.owner1);
     const teamId = await selectSharedTestTeam(page);
+    const userId = await getUserIdByEmail(TEST_USERS.owner1.email);
 
-    // Yesterday's post is its own conversation, and not the newest one the
+    // Yesterday's workday is its own conversation, and not the open one the
     // inbox opens by default — so seeing it proves the link opened it.
     const text = `deep-link target ${Date.now()}`;
-    const postId = await seedPost(page, { teamId, text, postDate: localDate(1) });
-    await seedPost(page, { teamId, text: `deep-link newer ${Date.now()}` });
-    await openHuddleFeed(page);
+    const target = await seedWorkdayPost({ teamId, userId, text, dateKey: localDate(1) });
+    try {
+      await seedPost(page, { teamId, text: `deep-link newer ${Date.now()}` });
+      await openHuddleFeed(page);
 
-    await tapNotification(page, `/app/huddle?postId=${postId}&teamId=${teamId}`);
+      await tapNotification(page, `/app/huddle?postId=${target.postId}&teamId=${teamId}`);
 
-    await expect(openedPost(page, text)).toBeVisible({ timeout: 15000 });
-    // The post resolves to the conversation holding it: that's the durable
-    // link. Left in place, a stale ?postId= would make the next identical tap
-    // a no-op.
-    const params = () => new URL(page.url()).searchParams;
-    await expect.poll(() => params().get('conversation'), { timeout: 10000 }).toMatch(/^session:/);
-    expect(params().get('team')).toBe(teamId);
-    expect(params().has('postId')).toBe(false);
-    expect(params().has('teamId')).toBe(false);
+      await expect(openedPost(page, text)).toBeVisible({ timeout: 15000 });
+      // The post resolves to the conversation holding it: that's the durable
+      // link. Left in place, a stale ?postId= would make the next identical tap
+      // a no-op.
+      const params = () => new URL(page.url()).searchParams;
+      await expect
+        .poll(() => params().get('conversation'), { timeout: 10000 })
+        .toBe(`conversation:${target.workdayId}`);
+      expect(params().get('team')).toBe(teamId);
+      expect(params().has('postId')).toBe(false);
+      expect(params().has('teamId')).toBe(false);
 
-    // …and survives a reload.
-    await page.reload();
-    await expect(openedPost(page, text)).toBeVisible({ timeout: 20000 });
+      // …and survives a reload.
+      await page.reload();
+      await expect(openedPost(page, text)).toBeVisible({ timeout: 20000 });
+    } finally {
+      await deleteWorkdayPost(target);
+    }
   });
 
   test('a second post link is honoured while already on the feed', async ({ page }) => {
     test.setTimeout(120000);
     await loginAs(page, TEST_USERS.owner1);
     const teamId = await selectSharedTestTeam(page);
+    const userId = await getUserIdByEmail(TEST_USERS.owner1.email);
 
-    // Different days, so different conversations.
+    // Different workdays, so different conversations.
     const stamp = Date.now();
     const firstText = `first deep-link post ${stamp}`;
     const secondText = `second deep-link post ${stamp}`;
-    const firstId = await seedPost(page, { teamId, text: firstText, postDate: localDate(2) });
-    const secondId = await seedPost(page, { teamId, text: secondText, postDate: localDate(1) });
-    await openHuddleFeed(page);
+    const first = await seedWorkdayPost({
+      teamId,
+      userId,
+      text: firstText,
+      dateKey: localDate(2),
+    });
+    const second = await seedWorkdayPost({
+      teamId,
+      userId,
+      text: secondText,
+      dateKey: localDate(1),
+    });
+    try {
+      await openHuddleFeed(page);
 
-    await tapNotification(page, `/app/huddle?postId=${firstId}&teamId=${teamId}`);
-    await expect(openedPost(page, firstText)).toBeVisible({ timeout: 15000 });
+      await tapNotification(page, `/app/huddle?postId=${first.postId}&teamId=${teamId}`);
+      await expect(openedPost(page, firstText)).toBeVisible({ timeout: 15000 });
 
-    // Only the query string changes here. Nothing remounts, so this is the tap
-    // that used to be swallowed.
-    await tapNotification(page, `/app/huddle?postId=${secondId}&teamId=${teamId}`);
-    await expect(openedPost(page, secondText)).toBeVisible({ timeout: 15000 });
-    await expect(openedPost(page, firstText)).toBeHidden();
+      // Only the query string changes here. Nothing remounts, so this is the tap
+      // that used to be swallowed.
+      await tapNotification(page, `/app/huddle?postId=${second.postId}&teamId=${teamId}`);
+      await expect(openedPost(page, secondText)).toBeVisible({ timeout: 15000 });
+      await expect(openedPost(page, firstText)).toBeHidden();
+    } finally {
+      await deleteWorkdayPost(first);
+      await deleteWorkdayPost(second);
+    }
   });
 
   test('re-tapping the same post link reopens it after moving away', async ({ page }) => {
     test.setTimeout(90000);
     await loginAs(page, TEST_USERS.owner1);
     const teamId = await selectSharedTestTeam(page);
+    const userId = await getUserIdByEmail(TEST_USERS.owner1.email);
 
     const text = `repeat-tap target ${Date.now()}`;
-    const postId = await seedPost(page, { teamId, text, postDate: localDate(1) });
-    await seedPost(page, { teamId, text: `repeat-tap other ${Date.now()}` });
-    await openHuddleFeed(page);
-    const link = `/app/huddle?postId=${postId}&teamId=${teamId}`;
+    const target = await seedWorkdayPost({ teamId, userId, text, dateKey: localDate(1) });
+    try {
+      await seedPost(page, { teamId, text: `repeat-tap other ${Date.now()}` });
+      await openHuddleFeed(page);
+      const link = `/app/huddle?postId=${target.postId}&teamId=${teamId}`;
 
-    await tapNotification(page, link);
-    await expect(openedPost(page, text)).toBeVisible({ timeout: 15000 });
+      await tapNotification(page, link);
+      await expect(openedPost(page, text)).toBeVisible({ timeout: 15000 });
 
-    // Move to another conversation by hand, then tap the same link again. It
-    // must still be acted on, not treated as already handled.
-    await page
-      .locator(
-        '[data-slot="superchat-conversation-list"] [role="listitem"] button:not([aria-current])',
-      )
-      .first()
-      .click();
-    await expect(openedPost(page, text)).toBeHidden();
+      // Move to another conversation by hand, then tap the same link again. It
+      // must still be acted on, not treated as already handled.
+      await page
+        .locator(
+          '[data-slot="superchat-conversation-list"] [role="listitem"] button:not([aria-current])',
+        )
+        .first()
+        .click();
+      await expect(openedPost(page, text)).toBeHidden();
 
-    await tapNotification(page, link);
-    await expect(openedPost(page, text)).toBeVisible({ timeout: 15000 });
+      await tapNotification(page, link);
+      await expect(openedPost(page, text)).toBeVisible({ timeout: 15000 });
+    } finally {
+      await deleteWorkdayPost(target);
+    }
   });
 
   test('a post link switches to the post team when another team is selected', async ({ page }) => {

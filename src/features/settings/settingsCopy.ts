@@ -31,13 +31,32 @@ export const SETTINGS_STRINGS = {
   lockForOrgsAndTeams: 'Lock for all organizations and teams',
   failedToSave: 'Failed to update setting',
   teamSettings: {
-    clockGroup: 'Clock',
+    clockGroup: 'Clock and tickets',
+    huddleGroup: 'Huddle',
     membershipGroup: 'Membership',
+    closedWorkdayHours: {
+      title: 'Posting in a closed workday',
+      description:
+        'How long after a workday closes (when the next one starts) people can still post in it. After that, new posts go to the open workday.',
+      selectLabel: 'How long a closed workday still takes new posts',
+      options: {
+        48: '48 hours',
+        168: '1 week',
+        336: '2 weeks',
+        720: '1 month',
+      },
+    },
     requirePlanForClock: {
       title: 'Require a plan for every clock-in/out',
       description:
         'Members post a plan to start each session, and add a wrap-up to it before clocking out — one Huddle post per session.',
       switchLabel: 'Toggle requiring a plan for every clock-in and out',
+    },
+    autoStartFirstTicket: {
+      title: 'Auto start first ticket when session starts',
+      description:
+        'Clocking in with a plan starts the timer on its first ticket. Each member can change this for themselves in their ticket preferences.',
+      switchLabel: 'Toggle starting the first ticket in the plan when a session starts',
     },
     autoAcceptJoins: {
       title: 'Auto-accept join requests',
@@ -57,9 +76,40 @@ export const SETTINGS_STRINGS = {
   manageTeam: 'Rename or delete this team',
 } as const;
 
+/** Settings → Sources → GitHub (#873): a member's own GitHub connection. */
+export const GITHUB_SOURCE_STRINGS = {
+  title: 'GitHub',
+  description: 'Connect your GitHub account to work on your GitHub issues and pull requests here.',
+  loading: 'Loading…',
+  loadFailed: "Couldn't load your GitHub connection.",
+  connected: 'Connected',
+  notConnected: 'Not connected',
+  rejected: "Couldn't reach",
+  rejectedHelp: 'GitHub stopped accepting your connection. Connect again to fix it.',
+  connect: 'Connect GitHub',
+  connectFailed: "Couldn't start connecting GitHub. Try again.",
+  disconnect: 'Disconnect',
+  disconnectLabel: 'Disconnect GitHub',
+  disconnectFailed: "Couldn't disconnect GitHub. Try again.",
+  connectedAs: (login: string) => `Connected as @${login}`,
+  access:
+    "GitHub will ask for repo access. It's GitHub's only option for private repos and also covers code; TimeHuddle reads and updates only issues and pull requests.",
+  orgs: "An org's private repos show once its owner approves TimeHuddle. You can request that on GitHub, under your authorized apps.",
+  ownersLabel: 'Bring issues from',
+  ownersPlaceholder: 'All your accounts and organizations',
+  ownersHelp:
+    'Assigned issues and search come from these. Leave it empty for all of them. Only issues updated in the last 8 days are suggested.',
+  ownersFailed: "Couldn't load your GitHub organizations. Try again.",
+  ownersSaveFailed: "Couldn't save that. Try again.",
+  ownLabel: (login: string) => `${login} (you)`,
+  justConnected: 'GitHub connected.',
+  failed: "Couldn't connect GitHub. Try again.",
+  notSetUp: "GitHub isn't set up on this TimeHuddle yet. Whoever runs it can add it.",
+} as const;
+
 /** One line saying where a setting's value comes from, as seen from `level`. */
 export function describeSetting(
-  setting: ResolvedSetting,
+  setting: ResolvedSetting<unknown>,
   level: SettingsLevel,
   names: SourceNames,
 ): string {

@@ -15,9 +15,15 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { videoApi, type PulseDestination, type PulseUploadStatus } from '../../lib/api';
+import {
+  videoApi,
+  type PulseDestination,
+  type PulseReservation,
+  type PulseUploadStatus,
+} from '../../lib/api';
 import { isMobileBrowser, isNativeApp, openExternalUrl } from '../../lib/device';
-import { buildPulseLink } from './pulseLinks';
+import { absoluteAppUrl } from '../../lib/useCopyLink';
+import { buildPulseLink, pulseReturnPath } from './pulseLinks';
 import { uploadVideoFile, videoFileProblem } from './videoFile';
 
 /** How often to ask whether the upload landed, while the page is visible. */
@@ -36,14 +42,22 @@ const PREPARED_FRESH_MS = 20 * 60 * 1000;
 export interface PulseLink {
   videoid: string;
   uploadToken: string;
-  /** Pulse's https pairing link: the QR's target, and what a phone opens. */
+  /**
+   * Pulse's https pairing link: the QR's target, and what a phone opens. On a
+   * phone (its browser, or the TimeHuddle app) it also names this page as the
+   * way back; a QR is scanned from another screen, so it doesn't.
+   */
   url: string;
 }
 
 export interface PulseUpload {
   destination: PulseDestination;
-  /** Hand out the link: a new one, or the live one this hook already has. */
-  start: () => Promise<void>;
+  /**
+   * Hand out the link: a new one, or the live one this hook already has.
+   * `afterTap`: called once the tap is over (a question answered first), so a
+   * phone opens the window's "Open Pulse" instead of leaving for Pulse itself.
+   */
+  start: (options?: { afterTap?: boolean }) => Promise<void>;
   /** Send a video file from this device through a new link instead of the Pulse app. */
   upload: (file: File) => Promise<void>;
   reserving: boolean;
@@ -73,10 +87,20 @@ interface Options {
    * dropped and a new one prepared. A link already handed out is untouched.
    */
   prepareKey?: string;
+  /**
+   * In a phone's browser, have a link ready before the tap (the default), so
+   * one tap opens Pulse. A list with a button per row passes whether its row
+   * is on screen, so only those reserve a link (and again every 20 minutes);
+   * a link stays ready while the row is off screen, and is used again when it
+   * comes back. A tap with no link ready reserves first, then offers "Open
+   * Pulse" in the window: a second tap, since a browser opens another app
+   * only within one.
+   */
+  prepare?: boolean;
 }
 
 type LiveLink = PulseLink & { destinationKey: string; fromFile: boolean };
-type Reservation = { videoid: string; uploadToken: string };
+type Reservation = PulseReservation;
 type Prepared = { key: string; reservation: Reservation; at: number };
 
 const isSettled = (status: PulseUploadStatus | null) =>
@@ -84,7 +108,7 @@ const isSettled = (status: PulseUploadStatus | null) =>
 
 export function usePulseUpload(
   destination: PulseDestination,
-  { onSettled, prepareKey = '' }: Options = {},
+  { onSettled, prepareKey = '', prepare = true }: Options = {},
 ): PulseUpload {
   const onSettledRef = useRef(onSettled);
   onSettledRef.current = onSettled;
@@ -130,8 +154,19 @@ export function usePulseUpload(
   // back ('' → shift → ''): a link made before that shift would be refused,
   // whether or not the one in between ever arrived.
   useEffect(() => setPrepared(null), [preparedKey]);
+  const preparedNow = useRef(prepared);
+  preparedNow.current = prepared;
   useEffect(() => {
-    if (!onPhoneBrowser) return;
+    if (!onPhoneBrowser || !prepare) return;
+    // One still fresh is kept (a row back on screen reserves nothing), and
+    // replaced when it is due; so is one that couldn't be reserved, by then.
+    const kept = preparedNow.current;
+    const fresh = kept?.key === preparedKey ? kept.at + PREPARED_FRESH_MS - Date.now() : 0;
+    const refresh = setTimeout(
+      () => setPrepareRound((n) => n + 1),
+      fresh > 0 ? fresh : PREPARED_FRESH_MS,
+    );
+    if (fresh > 0) return () => clearTimeout(refresh);
     let cancelled = false;
     videoApi
       .reserve(JSON.parse(destinationKey) as PulseDestination)
@@ -141,12 +176,11 @@ export function usePulseUpload(
       .catch(() => {
         // The tap reserves again, and says what went wrong.
       });
-    const refresh = setTimeout(() => setPrepareRound((n) => n + 1), PREPARED_FRESH_MS);
     return () => {
       cancelled = true;
       clearTimeout(refresh);
     };
-  }, [onPhoneBrowser, destinationKey, preparedKey, prepareRound]);
+  }, [onPhoneBrowser, prepare, destinationKey, preparedKey, prepareRound]);
 
   // A link belongs to the destination it was reserved for. When the host
   // moves on (another ticket), this hook starts afresh; the earlier link
@@ -244,9 +278,15 @@ export function usePulseUpload(
   /** Make `reservation` the destination's link, waiting for its video. */
   const adopt = useCallback(
     (reservation: Reservation, fromFile: boolean): LiveLink => {
+      let returnTo: string | { nativePath: string } | undefined;
+      if (isNativeApp()) {
+        returnTo = { nativePath: pulseReturnPath(window.location) };
+      } else if (onPhoneBrowser) {
+        returnTo = absoluteAppUrl(pulseReturnPath(window.location));
+      }
       const next: LiveLink = {
         ...reservation,
-        url: buildPulseLink(reservation.videoid, reservation.uploadToken),
+        url: buildPulseLink(reservation, returnTo),
         destinationKey,
         fromFile,
       };
@@ -254,7 +294,7 @@ export function usePulseUpload(
       setStatus({ state: 'waiting' });
       return next;
     },
-    [destinationKey],
+    [destinationKey, onPhoneBrowser],
   );
 
   /** A new link for the destination on screen, or null when it failed or the host moved on. */
@@ -286,31 +326,34 @@ export function usePulseUpload(
     [destinationKey, adopt],
   );
 
-  const start = useCallback(async () => {
-    // One link, one upload: while the last link is still waiting, open it
-    // again (a re-scan resumes it) rather than mint a second that could also land.
-    if (current && status?.state === 'waiting') {
-      setError(null);
-      await openLink(current, true);
-      return;
-    }
-    // A phone with a link ready: opened before anything is awaited, so still
-    // within the tap. The next video gets a fresh one.
-    const ready =
-      prepared?.key === preparedKey && Date.now() - prepared.at < PREPARED_FRESH_MS
-        ? prepared
-        : null;
-    if (ready) {
-      // Started after all: whatever went wrong before (a file too large) is over.
-      setError(null);
-      setPrepared(null);
-      setPrepareRound((n) => n + 1);
-      await openLink(adopt(ready.reservation, false), true);
-      return;
-    }
-    const next = await reserve(false);
-    if (next) await openLink(next, false);
-  }, [current, status?.state, prepared, preparedKey, adopt, reserve, openLink]);
+  const start = useCallback(
+    async ({ afterTap = false }: { afterTap?: boolean } = {}) => {
+      // One link, one upload: while the last link is still waiting, open it
+      // again (a re-scan resumes it) rather than mint a second that could also land.
+      if (current && status?.state === 'waiting') {
+        setError(null);
+        await openLink(current, !afterTap);
+        return;
+      }
+      // A phone with a link ready: opened before anything is awaited, so still
+      // within the tap. The next video gets a fresh one.
+      const ready =
+        prepared?.key === preparedKey && Date.now() - prepared.at < PREPARED_FRESH_MS
+          ? prepared
+          : null;
+      if (ready) {
+        // Started after all: whatever went wrong before (a file too large) is over.
+        setError(null);
+        setPrepared(null);
+        setPrepareRound((n) => n + 1);
+        await openLink(adopt(ready.reservation, false), !afterTap);
+        return;
+      }
+      const next = await reserve(false);
+      if (next) await openLink(next, false);
+    },
+    [current, status?.state, prepared, preparedKey, adopt, reserve, openLink],
+  );
 
   const upload = useCallback(
     async (file: File) => {

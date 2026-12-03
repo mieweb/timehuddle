@@ -76,6 +76,7 @@ _log('main.tsx evaluated');
 
 import { App as CapApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
+import { isNativeAppUrl } from './lib/nativeAppScheme';
 import React, { lazy, Suspense } from 'react';
 import { Spinner } from '@mieweb/ui';
 import { createRoot } from 'react-dom/client';
@@ -158,6 +159,7 @@ if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => {
     try {
       const parsed = new URL(url);
+      if (!isNativeAppUrl(parsed)) return;
 
       // OAuth callback: timehuddle://auth?meteor_token=...&meteor_resume=...
       if (parsed.host === 'auth') {

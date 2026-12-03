@@ -10,9 +10,10 @@
  * .attic/huddle-superchat-inbox/README.md).
  */
 import { resolveMediaUrl } from '@lib/api';
-import type { HuddlePost } from '@lib/api';
+import type { HuddleConversation, HuddlePost } from '@lib/api';
 import { avatarColorToCss, getUserColor } from './avatar';
-import { formatDuration } from '@lib/timeUtils';
+import { ticketIdsInText, ticketLinkMarkdown } from './planItems';
+import { formatDuration, formatTime } from '@lib/timeUtils';
 import { artifactPath, posterPath, pulseArtifactId } from '../pulse-upload/artifact';
 import { knownVideoName } from '../pulse-upload/videoNames';
 import type {
@@ -168,7 +169,264 @@ function postFiles(post: HuddlePost): SuperChatFileAttachment[] {
 
 // ─── SuperChatInbox grouping (postsToConversations) ────────────────────────
 
-export type ThreadBy = 'session' | 'day' | 'person' | 'ticket';
+export type ThreadBy = 'all' | 'conversation' | 'session' | 'day' | 'person' | 'ticket';
+
+// ─── Conversation topics (#866) ────────────────────────────────────────────
+
+/** What the Conversation grouping needs to know about each conversation topic. */
+export interface ConversationTopics {
+  /** Every topic the reader can see, by id. */
+  byId: Map<string, HuddleConversation>;
+  /** The team's open workday, where a post with no conversation yet (a scheduled one) shows. */
+  openWorkdayId: string | null;
+  /** Hours a closed workday still takes new posts (the team's setting). */
+  postWindowHours: number;
+}
+
+/** What a team gets when it hasn't chosen: two weeks, as on the server. */
+export const DEFAULT_POST_WINDOW_HOURS = 336;
+
+/** The topics from a fetched list. */
+export function toConversationTopics(
+  list: HuddleConversation[],
+  postWindowHours: number = DEFAULT_POST_WINDOW_HOURS,
+): ConversationTopics {
+  const open = list.find((c) => c.kind === 'workday' && !c.closedAt);
+  return {
+    byId: new Map(list.map((c) => [c.id, c])),
+    openWorkdayId: open?.id ?? null,
+    postWindowHours,
+  };
+}
+
+/** The name a reader sees for a topic: theirs or its shared one, else a workday's date. */
+export function topicTitle(topic: HuddleConversation): string {
+  if (topic.displayLabel) return topic.displayLabel;
+  return topic.dateKey ? formatDayLabel(topic.dateKey) : THREAD_TEXT.conversation;
+}
+
+/** Whether new posts can go into `topic`. Only a workday ever closes. */
+export function topicIsOpen(topic: HuddleConversation): boolean {
+  return topic.kind !== 'workday' || !topic.closedAt;
+}
+
+/**
+ * Whether a new post can go into `topic` now: an open one, or a workday that
+ * closed within `windowHours`. The server holds the same rule.
+ */
+export function topicAcceptsPosts(
+  topic: HuddleConversation,
+  windowHours: number,
+  now: number = Date.now(),
+): boolean {
+  if (topicIsOpen(topic)) return true;
+  const closedAt = topic.closedAt ? Date.parse(topic.closedAt) : Number.NaN;
+  return Number.isFinite(closedAt) && now - closedAt <= windowHours * 3_600_000;
+}
+
+/** Id of the Conversation thread for a conversation topic. */
+export function conversationThreadId(conversationId: string): string {
+  return `conversation:${conversationId}`;
+}
+
+/** The conversation topic id inside a Conversation thread id, or null for any other thread. */
+export function topicIdOfThread(threadId: string | null | undefined): string | null {
+  const match = /^conversation:([a-f0-9]{24})$/i.exec(threadId ?? '');
+  return match ? match[1] : null;
+}
+
+/** When a closed workday stops taking posts (epoch ms), or null for one that is open or has no close time. */
+export function postingEndsAt(topic: HuddleConversation, windowHours: number): number | null {
+  if (topicIsOpen(topic) || !topic.closedAt) return null;
+  const closedAt = Date.parse(topic.closedAt);
+  return Number.isFinite(closedAt) ? closedAt + windowHours * 3_600_000 : null;
+}
+
+/** "Thu, Dec 3"-style short date for when a closed workday stops taking posts. */
+export const shortDate = (epochMs: number) =>
+  new Date(epochMs).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/**
+ * Whether the open thread is a workday that no longer takes posts (#866): it
+ * closed longer ago than the team's window. Writing in it isn't possible until
+ * the writer picks where the post goes.
+ */
+export function isThreadLocked(
+  openThreadId: string | null | undefined,
+  topics: ConversationTopics,
+  now: number = Date.now(),
+): boolean {
+  const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
+  return (
+    !!topic && topic.kind === 'workday' && !topicAcceptsPosts(topic, topics.postWindowHours, now)
+  );
+}
+
+/**
+ * Every conversation a post can go to now, in the order the picker lists them:
+ * the open workday, workdays still inside the window (newest first), then team
+ * conversations and direct messages by name.
+ */
+export function postableTopics(
+  topics: ConversationTopics,
+  now: number = Date.now(),
+): HuddleConversation[] {
+  const accepting = [...topics.byId.values()].filter((t) =>
+    topicAcceptsPosts(t, topics.postWindowHours, now),
+  );
+  const byTitle = (a: HuddleConversation, b: HuddleConversation) =>
+    topicTitle(a).localeCompare(topicTitle(b));
+  const closedAtOf = (t: HuddleConversation) => (t.closedAt ? Date.parse(t.closedAt) : Infinity);
+  const workdays = accepting
+    .filter((t) => t.kind === 'workday')
+    .sort((a, b) => closedAtOf(b) - closedAtOf(a));
+  return [
+    ...workdays,
+    ...accepting.filter((t) => t.kind === 'group').sort(byTitle),
+    ...accepting.filter((t) => t.kind === 'direct').sort(byTitle),
+  ];
+}
+
+/**
+ * Where a post sent now goes: the conversation the writer picked, else the
+ * open thread's conversation if it can take posts (a closed workday still can
+ * within the team's window), otherwise the team's open workday. A running shift
+ * stays in the workday it started in even after a teammate's clock-in opened
+ * the next, so its workday replaces the open one: reading the open workday, or
+ * a thread that takes no posts, still posts to the shift. Null when no workday
+ * is open yet (the server opens one for the post).
+ */
+export function postDestination(
+  openThreadId: string | null | undefined,
+  topics: ConversationTopics,
+  chosenId?: string | null,
+  shiftWorkdayId?: string | null,
+): HuddleConversation | null {
+  const chosen = chosenId ? topics.byId.get(chosenId) : undefined;
+  if (chosen && topicAcceptsPosts(chosen, topics.postWindowHours)) return chosen;
+  const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
+  const shiftWorkday = shiftWorkdayId ? topics.byId.get(shiftWorkdayId) : undefined;
+  const shift = shiftWorkday?.kind === 'workday' ? shiftWorkday : null;
+  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) {
+    return shift && topic.id === topics.openWorkdayId ? shift : topic;
+  }
+  if (shift) return shift;
+  return topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
+}
+
+/** User-facing reasons a just-sent post won't show where the reader is looking. */
+export const DESTINATION_TEXT = {
+  to: (name: string) => `To: ${name}`,
+  inTeam: (team: string, conversation: string) =>
+    team ? `${team} › ${conversation}` : conversation,
+  newWorkday: 'a new workday',
+  loading: 'Loading this conversation…',
+  chooseWhere: 'Choose where to post',
+  pickerLabel: (current: string) => `${current}. Choose where this post goes`,
+  groupWorkdays: 'Workdays',
+  groupConversations: 'Conversations',
+  groupDirect: 'Direct messages',
+  openWorkdayHint: 'Open',
+  postsUntil: (date: string) => `posts until ${date}`,
+  openIt: (name: string) => `Open ${name}`,
+  closedBadge: 'Closed',
+  closedBadgeLabel: (name: string) => `${name} is closed and no longer takes new posts.`,
+  lockedPlaceholder: 'This workday is closed. Choose where to post.',
+  unresolved:
+    "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
+  closedWorkday: (open: string, dest: string) =>
+    `${open} closed and no longer takes new posts, so this one goes to ${dest}.`,
+  otherConversation: (open: string, dest: string) =>
+    `You're reading ${open}, but this post goes to ${dest}.`,
+  otherPerson: (name: string) =>
+    `You're reading ${name}'s posts. A post here goes to the whole team, not to ${name}, so it won't show there.`,
+  otherTicket:
+    'A post shows under the first ticket it links, and this one isn’t linked to this ticket first.',
+  search: (query: string) => `Your search “${query}” would hide it.`,
+} as const;
+
+/** What the reader is looking at when they send. */
+export interface SendView {
+  threadBy: ThreadBy;
+  /** The open thread's id and title. */
+  openThreadId: string | null;
+  openThreadTitle: string;
+  searchQuery: string;
+  /** The text being sent. */
+  text: string;
+  viewer: { userId: string; name: string };
+}
+
+/**
+ * Why a post sent now would not appear in the thread being read (#866):
+ * another conversation, a closed workday, another person's or ticket's
+ * thread, or a search it won't match. Empty when it will show right there.
+ *
+ * Day and Session need no warning: after a send they already open the thread
+ * the post landed in (#854), so the reader is taken to it.
+ */
+export function reasonsPostWontShow(
+  destination: HuddleConversation | null,
+  topics: ConversationTopics,
+  view: SendView,
+): string[] {
+  const reasons: string[] = [];
+  const dest = destination ? topicTitle(destination) : DESTINATION_TEXT.newWorkday;
+  const [kind, key] = splitThreadId(view.openThreadId);
+  switch (view.threadBy) {
+    case 'conversation': {
+      const open = topics.byId.get(key);
+      if (open && open.id !== destination?.id) {
+        reasons.push(
+          topicAcceptsPosts(open, topics.postWindowHours)
+            ? DESTINATION_TEXT.otherConversation(topicTitle(open), dest)
+            : DESTINATION_TEXT.closedWorkday(topicTitle(open), dest),
+        );
+      }
+      break;
+    }
+    case 'person':
+      if (kind === 'person' && key !== view.viewer.userId) {
+        reasons.push(DESTINATION_TEXT.otherPerson(view.openThreadTitle));
+      }
+      break;
+    case 'ticket':
+      // The post threads under the first ticket linked in its text.
+      if (kind === 'ticket' && ticketIdsInText(view.text)[0] !== key) {
+        reasons.push(DESTINATION_TEXT.otherTicket);
+      }
+      break;
+    case 'day':
+    case 'session':
+    case 'all':
+      break;
+  }
+  const query = view.searchQuery.trim();
+  // A search keeps a whole thread once any of its posts matches, so a post that
+  // lands in the thread being read stays visible whatever its own text says.
+  // Only All filters single posts; Session's landing thread isn't known here.
+  const staysInOpenThread =
+    reasons.length === 0 &&
+    (view.threadBy === 'conversation' || kind === 'person' || kind === 'ticket');
+  if (query && !staysInOpenThread) {
+    // Link targets aren't searched, as in the feed's own search.
+    const haystack = normalizeForSearch(`${withoutLinkTargets(view.text)}\n${view.viewer.name}`);
+    if (!searchWords(query).every((word) => haystack.includes(word))) {
+      reasons.push(DESTINATION_TEXT.search(query));
+    }
+  }
+  return reasons;
+}
+
+/** `[grouping, key]` of a thread id (`day:2026-11-12` → `['day', '2026-11-12']`). */
+function splitThreadId(threadId: string | null): [string, string] {
+  const at = threadId?.indexOf(':') ?? -1;
+  return threadId && at > 0 ? [threadId.slice(0, at), threadId.slice(at + 1)] : ['', ''];
+}
+
+const ALL_KEY = 'feed';
+/** The one conversation of the All grouping: every post, in time order. */
+export const ALL_CONVERSATION_ID = `all:${ALL_KEY}`;
 
 export interface InboxViewer {
   userId: string;
@@ -186,7 +444,11 @@ const THREAD_TEXT = {
   clockedOut: (who: string, when: string) => `${who} clocked out · ${when}`,
   stillClockedIn: (who: string, isViewer: boolean, since: string) =>
     `${who} ${isViewer ? 'are' : 'is'} still clocked in · since ${since}`,
-  postedWithoutClockingIn: 'Posted without clocking in',
+  allUpdates: 'All updates',
+  conversation: 'Conversation',
+  earlier: 'Earlier updates',
+  emptyWorkday: 'No updates yet in this workday. Share what you’re working on below.',
+  emptyConversation: 'No posts yet. Say hello below.',
   scheduledHidden: '🔒 Only you can see this until it is sent',
 } as const;
 
@@ -224,10 +486,9 @@ function getPostDateKey(post: HuddlePost): string {
   return post.postDate ?? localDateKey(new Date(post.createdAt).getTime());
 }
 
-/** "08:58" — local wall-clock time, matching the rest of the app's clock UI. */
+/** "8:58 AM" — local wall-clock time, matching the post timestamps in the feed. */
 function formatClockTime(epochMs: number): string {
-  const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return formatTime(new Date(epochMs));
 }
 
 /** "Tue, Sep 29" for a "YYYY-MM-DD" key, parsed as a local calendar date. */
@@ -252,25 +513,33 @@ function ticketNames(post: HuddlePost): string[] {
   return existingTickets(post).map((t) => t.name);
 }
 
-/** In-app path of a ticket's page (see src/ui/ROUTING.md). */
-export function ticketPath(ticketId: string): string {
-  return `/app/tickets/${encodeURIComponent(ticketId)}`;
+/** A post's Conversation thread key: its topic; a not-yet-delivered scheduled post shows in the open workday. */
+const NO_TOPIC = 'none';
+function topicKeyFor(post: HuddlePost, topics: ConversationTopics | undefined): string {
+  if (post.conversationId) return post.conversationId;
+  // A scheduled post gets its conversation when it is delivered; until then
+  // its author sees it in the open workday.
+  if (isAwaitingDelivery(post)) return topics?.openWorkdayId ?? NO_TOPIC;
+  // Anything else without one (written while a deploy was rolling out, before
+  // the backfill reached it) waits in "Earlier updates" — a key that doesn't
+  // move when the topic list loads, so a link to it stays put.
+  return NO_TOPIC;
 }
 
-/** Escape text so markdown punctuation in it (`[`, `*`, …) shows as typed. */
-function escapeMarkdown(text: string): string {
-  return text.replace(/[\\`*_[\]<>]/g, '\\$&');
+/** Id of the Conversation thread `post` is shown in — the same key the grouping uses. */
+export function conversationThreadIdForPost(post: HuddlePost, topics: ConversationTopics): string {
+  return `conversation:${topicKeyFor(post, topics)}`;
 }
 
-/** "[TH-7: Onboarding checklist](/app/tickets/…)" — the inbox opens it in the app. */
-function ticketLinkMarkdown(ticket: { id: string; name: string }): string {
-  return `[${escapeMarkdown(ticket.name)}](${ticketPath(ticket.id)})`;
-}
-
-function groupKeyFor(post: HuddlePost, threadBy: ThreadBy): string {
+function groupKeyFor(post: HuddlePost, threadBy: ThreadBy, topics?: ConversationTopics): string {
   switch (threadBy) {
+    case 'all':
+      return ALL_KEY;
+    case 'conversation':
+      return topicKeyFor(post, topics);
     case 'session':
-      return post.clockEventId ?? `nosession:${post.userId}:${getPostDateKey(post)}`;
+      // Only posts with a session reach here (see postsToConversations).
+      return post.clockEventId as string;
     case 'day':
       return getPostDateKey(post);
     case 'person':
@@ -296,6 +565,10 @@ function collectSessions(posts: HuddlePost[]): SessionInfo[] {
   const byId = new Map<string, SessionInfo>();
   for (const post of posts) {
     if (!post.clockEventId || !post.session) continue;
+    // A shift's clock lines belong to the workday it started in; a post that
+    // names it from another conversation doesn't carry them along.
+    const shiftDay = post.session.conversationId;
+    if (shiftDay && post.conversationId && post.conversationId !== shiftDay) continue;
     const createdAt = new Date(post.createdAt).getTime();
     const existing = byId.get(post.clockEventId);
     if (existing) {
@@ -327,7 +600,7 @@ function clockLineWhen(epochMs: number, includeDay: boolean): string {
   return includeDay ? `${formatDayLabel(localDateKey(epochMs))} · ${time}` : time;
 }
 
-function clockLine(id: string, text: string, epochMs: number): SuperChatMessage {
+function systemLine(id: string, text: string, epochMs: number): SuperChatMessage {
   return {
     id,
     type: 'system',
@@ -345,7 +618,7 @@ function systemMessagesForSession(
   const who = isViewer ? THREAD_TEXT.you : session.userName;
   const { clockEventId, startTime, endTime } = session;
   const messages = [
-    clockLine(
+    systemLine(
       `${clockEventId}:clock-in`,
       THREAD_TEXT.clockedIn(who, clockLineWhen(startTime, includeDay)),
       // Above the plan posted just before the clock started (SuperChat orders by time).
@@ -354,7 +627,7 @@ function systemMessagesForSession(
   ];
   if (endTime == null) {
     messages.push(
-      clockLine(
+      systemLine(
         `${clockEventId}:still-in`,
         THREAD_TEXT.stillClockedIn(who, isViewer, clockLineWhen(startTime, includeDay)),
         liveAt,
@@ -365,34 +638,58 @@ function systemMessagesForSession(
   let outText = THREAD_TEXT.clockedOut(who, clockLineWhen(endTime, includeDay));
   // Shift length stays admin-only, matching the session title.
   if (viewer.isAdmin) outText += ` · ${formatDuration((endTime - startTime) / 1000)}`;
-  messages.push(clockLine(`${clockEventId}:clock-out`, outText, endTime));
+  messages.push(systemLine(`${clockEventId}:clock-out`, outText, endTime));
   return messages;
 }
 
 const isClockIn = (m: SuperChatMessage) => m.id.endsWith(':clock-in');
 
 /**
- * Each session's plan/wrap-up post: the one with the wrap-up, else the earliest
- * (same pick as the backend's SESSION_POST_SORT). Any other post in a session
- * is a reply sent from the inbox.
+ * A time-sorted thread with a system line naming the date ahead of each day's
+ * first message. SuperChat has no date separators of its own (see
+ * docs/superchat-inbox-gaps.md); its stable sort keeps the line above the
+ * message it shares a time with.
+ */
+function withDayDividers(thread: SuperChatMessage[]): SuperChatMessage[] {
+  const out: SuperChatMessage[] = [];
+  let currentDay: string | null = null;
+  for (const message of thread) {
+    const day = localDateKey(new Date(message.time).getTime());
+    if (day !== currentDay) {
+      currentDay = day;
+      out.push(
+        systemLine(`day-divider:${day}`, formatDayLabel(day), new Date(message.time).getTime()),
+      );
+    }
+    out.push(message);
+  }
+  return out;
+}
+
+/**
+ * Each session's plan and wrap-up posts: its earliest post that isn't an
+ * update (the plan), and any post carrying the wrap-up. A wrap-up is its own
+ * post; one written before that (#887) is on the plan post itself, which then
+ * reads as the wrap-up. Any other post in a session is an update.
  */
 function sessionPostIds(posts: HuddlePost[]): Set<string> {
-  const bySession = new Map<string, HuddlePost>();
+  const plans = new Map<string, HuddlePost>();
+  const ids = new Set<string>();
   for (const post of posts) {
-    if (!post.clockEventId) continue;
-    const current = bySession.get(post.clockEventId);
-    const better =
-      !current ||
-      (!!post.wrapUpAt !== !!current.wrapUpAt
-        ? !!post.wrapUpAt
-        : new Date(post.createdAt).getTime() < new Date(current.createdAt).getTime());
-    if (better) bySession.set(post.clockEventId, post);
+    // An update posted while clocked in is in the session but never its plan.
+    if (!post.clockEventId || post.sessionUpdate) continue;
+    if (post.wrapUpAt) ids.add(post.id);
+    const current = plans.get(post.clockEventId);
+    if (!current || new Date(post.createdAt).getTime() < new Date(current.createdAt).getTime()) {
+      plans.set(post.clockEventId, post);
+    }
   }
-  return new Set([...bySession.values()].map((p) => p.id));
+  for (const plan of plans.values()) ids.add(plan.id);
+  return ids;
 }
 
 /** Plan/wrap-up + ticket label for a post, e.g. "Plan · [TH-7: Onboarding checklist](/app/tickets/…)". */
-function postLabelParts(post: HuddlePost, isSessionPost: boolean, teamName?: string): string[] {
+function postLabelParts(post: HuddlePost, isSessionPost: boolean): string[] {
   const parts: string[] = [];
   // SuperChat draws the scheduled time (`scheduledFor`); this says who can see it.
   if (isAwaitingDelivery(post)) {
@@ -401,24 +698,19 @@ function postLabelParts(post: HuddlePost, isSessionPost: boolean, teamName?: str
   if (isSessionPost) {
     parts.push(post.wrapUpAt ? 'Wrap-up' : 'Plan');
   }
+  // A ticket written into the post as a plan item is already linked there.
+  const inText = new Set(ticketIdsInText(post.content.text));
   for (const ticket of existingTickets(post)) {
-    parts.push(ticketLinkMarkdown(ticket));
-  }
-  if (teamName) {
-    parts.push(teamName);
+    if (!inText.has(ticket.id)) parts.push(ticketLinkMarkdown(ticket));
   }
   return parts;
 }
 
 /** A post's label (its message's `label`, under it): who can see it yet,
- *  plan or wrap-up, its tickets and its team, e.g. "Plan · [TH-7: …](…) ·
- *  Dev Team". Not part of its text, so an edit or a copy leaves it out. */
-function postLabel(
-  post: HuddlePost,
-  isSessionPost: boolean,
-  teamName?: string,
-): string | undefined {
-  const parts = postLabelParts(post, isSessionPost, teamName);
+ *  plan or wrap-up and its tickets, e.g. "Plan · [TH-7: …](…)". Not part of
+ *  its text, so an edit or a copy leaves it out. */
+function postLabel(post: HuddlePost, isSessionPost: boolean): string | undefined {
+  const parts = postLabelParts(post, isSessionPost);
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
@@ -437,9 +729,16 @@ function buildTitle(
   viewer: InboxViewer,
   now: number,
   wrappedUpSessions: Set<string>,
+  topics?: ConversationTopics,
 ): string {
   const first = posts[0];
   switch (threadBy) {
+    case 'all':
+      return THREAD_TEXT.allUpdates;
+    case 'conversation': {
+      const topic = topics?.byId.get(topicKeyFor(first, topics));
+      return topic ? topicTitle(topic) : THREAD_TEXT.earlier;
+    }
     case 'day':
       return formatDayLabel(getPostDateKey(first));
     case 'person':
@@ -451,7 +750,6 @@ function buildTitle(
     case 'session': {
       const dateLabel = formatDayLabel(getPostDateKey(first));
       const name = displayName(first, viewer);
-      if (!first.clockEventId) return `${name} · ${dateLabel} · ${OFF_THE_CLOCK}`;
       const session = sessions[0];
       if (!session) return `${name} · ${dateLabel}`;
 
@@ -476,10 +774,6 @@ function buildTitle(
  * conversations. Pure: no React, no API calls, no `Date.now()` — pass `now`
  * explicitly so callers (and tests) get a stable "live" duration/label.
  *
- * `getTeamName` is only needed for the Personal ("me") scope, where posts
- * from several teams can land in one conversation and each message's label
- * needs to say which team it came from.
- *
  * `sessionContext` is the unfiltered post list when `posts` is a search
  * result: which post is a session's plan, and whether it has a wrap-up, are
  * facts about the whole session, not about what the search happened to match.
@@ -489,8 +783,8 @@ export function postsToConversations(
   threadBy: ThreadBy,
   viewer: InboxViewer,
   now: number = Date.now(),
-  getTeamName?: (teamId: string) => string | undefined,
   sessionContext: HuddlePost[] = posts,
+  topics?: ConversationTopics,
 ): SuperChatConversation[] {
   const groups = new Map<string, HuddlePost[]>();
   const planPostIds = sessionPostIds(sessionContext);
@@ -498,7 +792,9 @@ export function postsToConversations(
     sessionContext.flatMap((p) => (p.clockEventId && p.wrapUpAt ? [p.clockEventId] : [])),
   );
   for (const post of posts) {
-    const key = groupKeyFor(post, threadBy);
+    // Session view shows shifts only: a post made off the clock is in All, Day and Person.
+    if (threadBy === 'session' && !post.clockEventId) continue;
+    const key = groupKeyFor(post, threadBy, topics);
     const bucket = groups.get(key);
     if (bucket) bucket.push(post);
     else groups.set(key, [post]);
@@ -526,32 +822,11 @@ export function postsToConversations(
       liveAt: Math.max(now, ...groupPosts.map((p) => postTime(p) + 1)),
     };
     const systemMessages = sessions.flatMap((s) => systemMessagesForSession(s, lineContext));
-    // Session view: a thread of posts made without clocking in says so up
-    // front, rather than looking like a shift with its clock lines missing.
-    const offTheClockThread = threadBy === 'session' && !groupPosts[0].clockEventId;
-    if (offTheClockThread) {
-      const earliest = Math.min(...groupPosts.map(postTime));
-      systemMessages.push({
-        id: `${key}:off-the-clock`,
-        type: 'system',
-        participantId: SYSTEM_PARTICIPANT_ID,
-        text: THREAD_TEXT.postedWithoutClockingIn,
-        time: new Date(earliest - 1),
-      });
-    }
-    if (systemMessages.length > 0) {
-      participants.set(SYSTEM_PARTICIPANT_ID, {
-        id: SYSTEM_PARTICIPANT_ID,
-        kind: 'system',
-        name: 'Clock',
-      });
-    }
-
     const postMessages: SuperChatMessage[] = groupPosts.map((post) => ({
       id: post.id,
       participantId: post.userId,
       text: shownBody(post),
-      label: postLabel(post, planPostIds.has(post.id), getTeamName?.(post.teamId)),
+      label: postLabel(post, planPostIds.has(post.id)),
       media: postMedia(post),
       files: postFiles(post),
       time: postAt(post),
@@ -561,11 +836,22 @@ export function postsToConversations(
 
     // On a tie the clock-in goes first, above the plan it shares a moment with;
     // SuperChat's own sort by time is stable, so it keeps this order.
-    const thread = [...systemMessages, ...postMessages].sort(
+    const sorted = [...systemMessages, ...postMessages].sort(
       (a, b) =>
         new Date(a.time).getTime() - new Date(b.time).getTime() ||
         Number(isClockIn(b)) - Number(isClockIn(a)),
     );
+    // All runs across many days in one thread, so each day opens with its date;
+    // so can a conversation, and a workday past midnight (#866).
+    const thread =
+      threadBy === 'all' || threadBy === 'conversation' ? withDayDividers(sorted) : sorted;
+    if (thread.some((m) => m.participantId === SYSTEM_PARTICIPANT_ID)) {
+      participants.set(SYSTEM_PARTICIPANT_ID, {
+        id: SYSTEM_PARTICIPANT_ID,
+        kind: 'system',
+        name: 'Clock',
+      });
+    }
 
     const isLive = sessions.some((s) => s.endTime == null);
     const lastActivity = isLive
@@ -574,7 +860,7 @@ export function postsToConversations(
 
     conversations.push({
       id: `${threadBy}:${key}`,
-      title: buildTitle(threadBy, groupPosts, sessions, viewer, now, wrappedUpSessions),
+      title: buildTitle(threadBy, groupPosts, sessions, viewer, now, wrappedUpSessions, topics),
       participants: [...participants.values()],
       thread,
       lastActivity,
@@ -606,17 +892,12 @@ function withoutLinkTargets(text: string): string {
   }
 }
 
-/** Everything a post can be found by: body, author, ticket, attachments, team
- *  and its date in several spellings ("2026-09-24", "Thu, Sep 24", "September"). */
-function postSearchText(post: HuddlePost, teamName?: string): string {
-  const dateKey = getPostDateKey(post);
-  const [year, month, day] = dateKey.split('-').map(Number);
-  const longDate = new Date(year, month - 1, day).toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
+/** Everything a post can be found by: body, author, ticket, attachments and
+ *  its date in several spellings ("2026-09-24", "Thu, Sep 24", "September"). */
+function postSearchText(post: HuddlePost): string {
+  // The post's own date, and the day All's divider shows it under (when it
+  // appeared, in the reader's timezone) when that differs.
+  const dateKeys = new Set([getPostDateKey(post), localDateKey(postTime(post))]);
   return [
     withoutLinkTargets(post.content.text),
     post.userName,
@@ -629,13 +910,22 @@ function postSearchText(post: HuddlePost, teamName?: string): string {
       shownVideoName(att) ?? undefined,
       att.type,
     ]),
-    teamName,
-    dateKey,
-    formatDayLabel(dateKey),
-    longDate,
+    ...[...dateKeys].flatMap(dateSearchTerms),
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/** A date in the spellings search accepts: "2026-09-24", "Thu, Sep 24", "Thursday, September 24, 2026". */
+function dateSearchTerms(dateKey: string): string[] {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const longDate = new Date(year, month - 1, day).toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  return [dateKey, formatDayLabel(dateKey), longDate];
 }
 
 /** Id of the {@link starterConversation}; it never matches a real post. */
@@ -683,17 +973,34 @@ export function starterConversation(
   viewer: { userId: string; name: string },
   scope: 'team' | 'me',
   now: number = Date.now(),
+  threadBy?: ThreadBy,
 ): SuperChatConversation {
+  // Session can be empty with posts elsewhere: it lists shifts only.
   const hint =
-    scope === 'me'
-      ? "You haven't posted in any team in the last 30 days. Share an update below, or clock in to post your plan."
-      : 'No updates yet. Share what you’re working on below, or clock in to post your plan.';
-  return emptyConversation(STARTER_CONVERSATION_ID, 'Today', viewer, hint, now);
+    threadBy === 'session'
+      ? 'No shifts yet. Clock in to post your plan, or share an update below.'
+      : scope === 'me'
+        ? "You haven't posted in Personal in the last 30 days. Share an update below, or clock in to post your plan."
+        : 'No updates yet. Share what you’re working on below, or clock in to post your plan.';
+  // In All it is the one thread itself, so a saved `all:feed` link still opens.
+  return threadBy === 'all'
+    ? emptyConversation(ALL_CONVERSATION_ID, THREAD_TEXT.allUpdates, viewer, hint, now)
+    : emptyConversation(STARTER_CONVERSATION_ID, 'Today', viewer, hint, now);
 }
 
 /** Id of the Day thread for a post dated `dateKey` (YYYY-MM-DD, a post's `postDate`). */
 export function dayConversationId(dateKey: string): string {
   return `day:${dateKey}`;
+}
+
+/** Id of the Day thread holding `post`. */
+export function dayConversationIdForPost(post: HuddlePost): string {
+  return dayConversationId(getPostDateKey(post));
+}
+
+/** Id of the Session thread for a clock session. */
+export function sessionConversationId(clockEventId: string): string {
+  return `session:${clockEventId}`;
 }
 
 /** Id of the Day thread for the calendar day containing `now`. */
@@ -725,20 +1032,88 @@ export function withTodayConversation(
 }
 
 /**
+ * Conversation grouping lists every open topic, posts or not: a direct or team
+ * conversation someone just made, or a workday just started, gets an empty
+ * thread (same id its first post will land in) so it can be opened and posted
+ * to. Closed workdays with nothing loaded stay out. Other groupings are
+ * returned as they are.
+ */
+export function withTopicConversations(
+  conversations: SuperChatConversation[],
+  threadBy: ThreadBy,
+  topics: ConversationTopics,
+  viewer: { userId: string; name: string },
+  now: number = Date.now(),
+): SuperChatConversation[] {
+  if (threadBy !== 'conversation') return conversations;
+  const present = new Set(conversations.map((c) => c.id));
+  const empty: SuperChatConversation[] = [];
+  for (const topic of topics.byId.values()) {
+    const id = conversationThreadId(topic.id);
+    if (present.has(id) || !topicIsOpen(topic)) continue;
+    const hint =
+      topic.kind === 'workday' ? THREAD_TEXT.emptyWorkday : THREAD_TEXT.emptyConversation;
+    empty.push(emptyConversation(id, topicTitle(topic), viewer, hint, now));
+  }
+  return [...empty, ...conversations];
+}
+
+/**
  * The conversation to open when the URL doesn't name one: Today in Day
- * grouping, the first (most recent) conversation otherwise.
+ * grouping, the open workday in Conversation grouping, the first (most
+ * recent) conversation otherwise.
  */
 export function defaultConversation(
   conversations: SuperChatConversation[],
   threadBy: ThreadBy,
   now: number = Date.now(),
+  openWorkdayId: string | null = null,
 ): SuperChatConversation | undefined {
+  if (threadBy === 'conversation' && openWorkdayId) {
+    const workday = conversations.find((c) => c.id === conversationThreadId(openWorkdayId));
+    if (workday) return workday;
+  }
   if (threadBy === 'day') {
     const id = todayConversationId(now);
     const today = conversations.find((c) => c.id === id);
     if (today) return today;
   }
   return conversations[0];
+}
+
+/** A query's words, normalized; every one must match. */
+function searchWords(query: string): string[] {
+  return normalizeForSearch(query).split(/\s+/).filter(Boolean);
+}
+
+/**
+ * The posts matching a free-text query, by the same fields and rules as
+ * {@link searchConversations}. All grouping has a single conversation, so it
+ * narrows the posts in it rather than keeping or dropping the whole thread.
+ */
+export function searchPosts(posts: HuddlePost[], query: string, viewer: InboxViewer): HuddlePost[] {
+  const words = searchWords(query);
+  if (words.length === 0) return posts;
+  return posts.filter((post) => {
+    const haystack = normalizeForSearch(
+      [postSearchText(post), clockLinesText(post, viewer)].join('\n'),
+    );
+    return words.every((word) => haystack.includes(word));
+  });
+}
+
+/**
+ * The clock-in/out lines shown for a post's session ("You clocked out ·
+ * 17:30"), so a search finds the post by them in All as it does in the
+ * groupings that search whole conversations.
+ */
+function clockLinesText(post: HuddlePost, viewer: InboxViewer): string {
+  return collectSessions([post])
+    .flatMap((session) =>
+      systemMessagesForSession(session, { viewer, includeDay: false, liveAt: 0 }),
+    )
+    .map((m) => m.text ?? '')
+    .join('\n');
 }
 
 /**
@@ -752,9 +1127,8 @@ export function searchConversations(
   conversations: SuperChatConversation[],
   posts: HuddlePost[],
   query: string,
-  getTeamName?: (teamId: string) => string | undefined,
 ): SuperChatConversation[] {
-  const words = normalizeForSearch(query).split(/\s+/).filter(Boolean);
+  const words = searchWords(query);
   if (words.length === 0) return conversations;
 
   const postsById = new Map(posts.map((post) => [post.id, post]));
@@ -766,7 +1140,7 @@ export function searchConversations(
         ...conversation.thread.map((message) => {
           const shown = withoutLinkTargets(message.text ?? '');
           const post = postsById.get(message.id);
-          return post ? `${shown}\n${postSearchText(post, getTeamName?.(post.teamId))}` : shown;
+          return post ? `${shown}\n${postSearchText(post)}` : shown;
         }),
       ].join('\n'),
     );

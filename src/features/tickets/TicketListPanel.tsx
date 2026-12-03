@@ -27,10 +27,16 @@ type SharedListProps = Pick<
   | 'boardKnown'
   | 'boardLoadingKey'
   | 'onToggleBoard'
+  | 'hideBoardButton'
+  | 'pinnedKeys'
+  | 'onTogglePin'
+  | 'onPinsReorder'
+  | 'pinnedAction'
   | 'selecting'
   | 'onEditRequest'
   | 'onDeleteRequest'
   | 'onChangeStatusRequest'
+  | 'headerFolded'
 >;
 
 export interface TicketListPanelProps extends SharedListProps {
@@ -42,6 +48,8 @@ export interface TicketListPanelProps extends SharedListProps {
   onBulkDelete: () => void;
   primaryLabel: string;
   onPrimaryAction: () => void;
+  statusLoading: boolean;
+  onSetClosed: (close: boolean) => void;
   /** Empty-state titles, and the hint shown when nothing is filtered. */
   emptyText: { open: string; closed: string; hint: string };
   /** Replaces the empty-state description when set. */
@@ -58,6 +66,8 @@ export const TicketListPanel: React.FC<TicketListPanelProps> = ({
   onBulkDelete,
   primaryLabel,
   onPrimaryAction,
+  statusLoading,
+  onSetClosed,
   emptyText,
   emptyNotice,
   emptyAction,
@@ -80,6 +90,9 @@ export const TicketListPanel: React.FC<TicketListPanelProps> = ({
           onDelete={onBulkDelete}
           primaryLabel={primaryLabel}
           onPrimaryAction={onPrimaryAction}
+          showClosed={view.showClosed}
+          statusLoading={statusLoading}
+          onSetClosed={onSetClosed}
         />
       )}
 

@@ -21,12 +21,15 @@ import './migration-login-handler';
 import { rawDb } from './collections';
 import './auth-bridge';
 import { signProxyJwt, findOrCreateUser, resolveToken } from './auth-bridge';
+import { requestGithubToken } from './github-client';
+import { stageGithubConnect } from './github-connect';
 import { findUserIdByGithubId, stageGithubLink } from './github-link';
 import './tickets';
 import './ticket-links';
 import './ticket-carry';
 import './ticket-search';
 import './ticket-outside';
+import './source-search';
 import './redmine-suggestions';
 import './redmine';
 import './redmine-issue-methods';
@@ -34,13 +37,17 @@ import './redmine-issue-methods';
 import './redmine-time-sync';
 import './my-board';
 import './clock';
+import './session-plan';
 import './timers';
 import './timesheet-approvals';
 import './notifications';
 import './notification-prefs';
+import './ticket-prefs';
 import './presence';
 import './activity';
 import './usage';
+// The laptop install QR code's link: GET /get-app sends a phone to its store.
+import './get-app';
 // M2 — Collaboration
 import './teams';
 import './team-join-requests';
@@ -56,6 +63,7 @@ import { PULSE_DESTINATION_KINDS } from './pulse-destinations.js';
 // Pulse Cam QR scan interstitial (deep link + app-store fallback)
 import './pulse-link';
 import './huddle';
+import './conversations';
 // M8 — Live collaborative editing relay (Yjs) on /yjs
 import './yjs';
 // M3 — Org & profiles
@@ -72,6 +80,7 @@ import './ota';
 import './email';
 import './push';
 import { initAgenda } from './agenda';
+import { readBuildInfo } from '@timehuddle/build-info';
 import { bearerContextMiddleware } from './bearer-context';
 import { apiBodyLimitMiddleware } from './api-body-limit';
 
@@ -310,6 +319,17 @@ WebApp.connectHandlers.use('/health', (req, res) => {
   res.end(JSON.stringify({ status: 'ok', timestamp: new Date().toISOString() }));
 });
 
+// What this server was started from: version, commit, and — off main — its
+// branch and the commits main doesn't have. Read once — `meteor run` restarts on a change, prod on deploy.
+// Public like /health: the repository is too. Under /api so the Vite dev proxy
+// forwards it. The About page shows it beside the app's own build.
+// Local launchers run the bundle from a cache that can live outside its source worktree.
+const serverBuildInfo = readBuildInfo({ cwd: process.env.TIMEHUDDLE_BUILD_ROOT });
+WebApp.connectHandlers.use('/api/build-info', (req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(serverBuildInfo));
+});
+
 // Proxy JWT endpoints - both /api/whoami and /auth/whoami for compatibility
 const proxyWhoamiHandler = async (req, res) => {
   if (!process.env.PROXY_JWT_SECRET) {
@@ -404,9 +424,10 @@ function sendNativeAuthRedirect(res, token, resumeToken, extraParams = {}) {
 // OAuth `state` round-trips through the third-party IdP unmodified, so it's
 // the only place to smuggle context (native flag + pending team/org join
 // links) through the redirect-away-and-back flow. Encoded as base64url JSON.
-function encodeOAuthState({ isNative, join, invite, orgInvite, link } = {}) {
+function encodeOAuthState({ isNative, join, invite, orgInvite, link, connect } = {}) {
   const payload = { n: !!isNative, r: Random.secret() };
   if (link) payload.l = link;
+  if (connect) payload.c = connect;
   if (join) payload.j = join;
   if (invite) payload.i = invite;
   if (orgInvite) payload.o = orgInvite;
@@ -422,6 +443,7 @@ function decodeOAuthState(state) {
       invite: payload.i || null,
       orgInvite: payload.o || null,
       link: payload.l || null,
+      connect: payload.c || null,
     };
   } catch {
     // Legacy format (plain 'native_' prefix) — no join/invite context available.
@@ -431,6 +453,7 @@ function decodeOAuthState(state) {
       invite: null,
       orgInvite: null,
       link: null,
+      connect: null,
     };
   }
 }
@@ -456,8 +479,11 @@ WebApp.connectHandlers.use('/auth/github', (req, res, next) => {
     orgInvite: reqParams.get('org_invite'),
     // Settings → Connect GitHub: a single-use token naming the signed-in user (#725).
     link: reqParams.get('link'),
+    // Settings → Sources → Connect GitHub: a separate ask for repo access (#873).
+    connect: reqParams.get('connect'),
   });
-  const callbackUrl = `${process.env.ROOT_URL}/auth/github/callback`;
+  // ROOT_URL may end in a slash, which GitHub would refuse as another callback.
+  const callbackUrl = `${process.env.ROOT_URL.replace(/\/+$/, '')}/auth/github/callback`;
 
   console.log('[github-oauth] Initiating OAuth flow, native=' + isNative);
   console.log('[github-oauth] Client ID:', process.env.GITHUB_CLIENT_ID);
@@ -467,7 +493,7 @@ WebApp.connectHandlers.use('/auth/github', (req, res, next) => {
     'https://github.com/login/oauth/authorize' +
     `?client_id=${process.env.GITHUB_CLIENT_ID}` +
     `&redirect_uri=${encodeURIComponent(callbackUrl)}` +
-    `&scope=user:email` +
+    `&scope=${reqParams.get('connect') ? 'repo' : 'user:email'}` +
     `&state=${credentialToken}`;
 
   res.writeHead(302, { Location: githubAuthUrl });
@@ -484,6 +510,21 @@ WebApp.connectHandlers.use('/auth/github/callback', async (req, res) => {
   }
 
   try {
+    // Connect GitHub keeps a token, so it never joins sign-in's path below.
+    const { connect } = decodeOAuthState(state);
+    if (connect) {
+      const tokens = await requestGithubToken({ code });
+      const { code: confirm, error } = await stageGithubConnect(connect, tokens);
+      const frontend = process.env.CORS_ORIGINS?.split(',')[0] || 'http://localhost:3000';
+      const params = {
+        section: 'integrations',
+        ...(confirm ? { github_connect: confirm } : { github_failed: error }),
+      };
+      res.writeHead(302, { Location: `${frontend}/app/settings?${new URLSearchParams(params)}` });
+      res.end();
+      return;
+    }
+
     // Exchange code for token
     const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
@@ -1080,6 +1121,74 @@ Meteor.startup(async () => {
     },
   });
 
+  Wormhole.expose('tickets.carryLink', {
+    description:
+      "The team's ticket displayed as a GitHub issue or pull request, created with its address if there is none. Returns { ticket, created }",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        url: { type: 'string', description: 'The GitHub issue or pull request address' },
+      },
+      required: ['teamId', 'url'],
+    },
+  });
+
+  Wormhole.expose('sources.search', {
+    description:
+      "What a Tickets search-bar query finds on the caller's connected GitHub, or what's assigned to them with an empty query. Returns { servers }",
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+    },
+  });
+
+  Wormhole.expose('sources.github', {
+    description: "The caller's GitHub connection (never returns a token)",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('sources.githubConnectToken', {
+    description: "A single-use token that starts connecting the caller's GitHub repos",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('sources.confirmGithub', {
+    description: 'Finish the GitHub connection the OAuth callback staged, as the caller',
+    inputSchema: {
+      type: 'object',
+      properties: { code: { type: 'string' } },
+      required: ['code'],
+    },
+  });
+
+  Wormhole.expose('sources.disconnectGithub', {
+    description: "Remove the caller's GitHub connection and revoke its token at GitHub",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('sources.githubOwners', {
+    description:
+      'The GitHub accounts and organizations the caller can bring issues from: their own, then each owner of a repo they can reach',
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('sources.setGithubOwners', {
+    description:
+      'Bring GitHub issues only from these accounts and organizations, or from all of them with null or an empty list',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owners: {
+          type: ['array', 'null'],
+          items: { type: 'string' },
+          description: 'GitHub logins of accounts or organizations',
+        },
+      },
+    },
+  });
+
   Wormhole.expose('tickets.search', {
     description:
       "The tickets a Tickets search-bar query names in any of the caller's teams: an ID or ID prefix (TH-12, TH-, RMX-1, pulse-223, 223; exact match first), @name (assigned to that teammate), a pasted issue link, or words in the title. Newest first, at most 25. Returns { kind, tickets }",
@@ -1094,7 +1203,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('tickets.outsideRecord', {
     description:
-      "The outside issue a ticket carries (a Redmine issue), read with the caller's own key and returned as a ticket record. Returns { kind, record, choices, me }",
+      "The outside issue a ticket carries (a Redmine issue, or a GitHub issue by its address), read with the caller's own key and returned as a ticket record. Returns { kind, record, choices, me }",
     inputSchema: {
       type: 'object',
       properties: { ticketId: { type: 'string' } },
@@ -1495,6 +1604,27 @@ Meteor.startup(async () => {
     inputSchema: myBoardRefsSchema,
   });
 
+  const myBoardRefSchema = {
+    type: 'object',
+    properties: { ref: myBoardRefsSchema.properties.refs.items },
+    required: ['ref'],
+  };
+
+  Wormhole.expose('myBoard.pin', {
+    description: "Pin one of the caller's My Board entries, after the existing pins",
+    inputSchema: myBoardRefSchema,
+  });
+
+  Wormhole.expose('myBoard.unpin', {
+    description: "Unpin one of the caller's My Board entries (it stays on the board)",
+    inputSchema: myBoardRefSchema,
+  });
+
+  Wormhole.expose('myBoard.setPins', {
+    description: "Make these the caller's pins, in this order; every other board entry is unpinned",
+    inputSchema: myBoardRefsSchema,
+  });
+
   Wormhole.expose('clock.active', {
     description: "The caller's active clock event in a team, or null",
     inputSchema: {
@@ -1512,6 +1642,7 @@ Meteor.startup(async () => {
         teamId: { type: 'string' },
         planPostId: { type: 'string', description: 'Link this plan post to the new session' },
         at: { type: 'number', description: 'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old' },
+        dateKey: { type: 'string', description: "The clocker's local date (YYYY-MM-DD); the first clock-in of a new date starts the team's Huddle workday" },
       },
       required: ['teamId'],
     },
@@ -1559,6 +1690,52 @@ Meteor.startup(async () => {
   Wormhole.expose('clock.activeForUser', {
     description: "The caller's active clock event across any team, or null",
     inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('clock.plan', {
+    description:
+      "Today's plan on the caller's open session in a team: its items and whether each is checked off, or null when clocked out",
+    inputSchema: {
+      type: 'object',
+      properties: { teamId: { type: 'string' } },
+      required: ['teamId'],
+    },
+  });
+
+  Wormhole.expose('clock.setPlan', {
+    description:
+      "Set today's plan on the caller's open session from its items in order; each new item, and each check the edit changes, is announced in Huddle",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              ticketId: { type: 'string' },
+              text: { type: 'string' },
+              checked: { type: 'boolean' },
+            },
+          },
+        },
+      },
+      required: ['teamId', 'items'],
+    },
+  });
+
+  Wormhole.expose('clock.checkPlanItem', {
+    description: "Check an item of today's plan off by hand, or uncheck it; announced in Huddle",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        itemId: { type: 'string' },
+        checked: { type: 'boolean' },
+      },
+      required: ['teamId', 'itemId', 'checked'],
+    },
   });
 
   Wormhole.expose('clock.events', {
@@ -1717,6 +1894,8 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         notificationId: { type: 'string' },
+        // The session, for when the reminder row is already gone
+        clockEventId: { type: 'string' },
         action: { type: 'string', enum: ['agree', 'disagree'] },
       },
       required: ['notificationId', 'action'],
@@ -1801,7 +1980,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('huddle.getMyPosts', {
     description:
-      "The caller's own published posts across every team they belong to, from `since` (default: last 30 days). `hasMore` is true when older posts exist.",
+      "The caller's published posts in their personal team (the Huddle Personal view), from `since` (default: last 30 days). `hasMore` is true when older posts exist.",
     inputSchema: {
       type: 'object',
       properties: { since: { type: 'string', description: 'ISO date string' } },
@@ -1823,6 +2002,25 @@ Meteor.startup(async () => {
         filename: { type: 'string' },
       },
       required: ['mediaId', 'type', 'url'],
+    },
+  };
+
+  // A Huddle conversation topic (#866), as conversations.js toConversationShape returns it.
+  const huddleConversationSchema = {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      teamId: { type: 'string' },
+      kind: { type: 'string', enum: ['workday', 'group', 'direct'] },
+      displayLabel: { type: ['string', 'null'], description: 'The name the caller sees; null for a workday' },
+      myLabel: { type: ['string', 'null'], description: "The caller's own name for it, if set" },
+      label: { type: ['string', 'null'], description: 'Shared name (group only)' },
+      memberIds: { type: 'array', items: { type: 'string' } },
+      createdBy: { type: ['string', 'null'] },
+      dateKey: { type: 'string', description: 'Workday only: the date its huddle started' },
+      startedAt: { type: ['string', 'null'] },
+      startedBy: { type: ['string', 'null'] },
+      closedAt: { type: ['string', 'null'] },
     },
   };
 
@@ -1862,6 +2060,11 @@ Meteor.startup(async () => {
           description:
             'ISO date to schedule the post for; only the author sees it, and nobody is notified, until then',
         },
+        conversationId: {
+          type: 'string',
+          description:
+            "Conversation to post into (#866). Omitted: the team's open workday. A closed workday is refused with conversation-closed",
+        },
       },
       required: ['teamId', 'content'],
     },
@@ -1869,6 +2072,70 @@ Meteor.startup(async () => {
       type: 'object',
       properties: { id: { type: 'string' } },
     },
+  });
+
+  Wormhole.expose('huddle.startWorkday', {
+    description:
+      "Start the team's huddle (#866): close the open workday and open one for dateKey. Starting again on the same day returns the open workday",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        dateKey: { type: 'string', description: "The starter's local date, YYYY-MM-DD" },
+      },
+      required: ['teamId', 'dateKey'],
+    },
+    outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.conversations.list', {
+    description:
+      'Conversations the caller can see on a team (#866): its workdays, and the team and direct conversations they are in, each with the name they see',
+    inputSchema: {
+      type: 'object',
+      properties: { teamId: { type: 'string' } },
+      required: ['teamId'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { conversations: { type: 'array', items: huddleConversationSchema } },
+    },
+  });
+
+  Wormhole.expose('huddle.conversations.create', {
+    description:
+      'Create a team conversation (kind "group", named, with members) or a direct one (kind "direct", one other person; an existing one is returned)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        kind: { type: 'string', enum: ['group', 'direct'] },
+        label: { type: 'string', description: 'Shared name; required for a group' },
+        memberIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['teamId', 'kind', 'memberIds'],
+    },
+    outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.conversations.rename', {
+    description: "Rename a team conversation for everyone (its creator or a team admin)",
+    inputSchema: {
+      type: 'object',
+      properties: { conversationId: { type: 'string' }, label: { type: 'string' } },
+      required: ['conversationId', 'label'],
+    },
+    outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.conversations.setMyLabel', {
+    description: 'Set the name only the caller sees for a conversation; an empty name clears it',
+    inputSchema: {
+      type: 'object',
+      properties: { conversationId: { type: 'string' }, label: { type: ['string', 'null'] } },
+      required: ['conversationId'],
+    },
+    outputSchema: huddleConversationSchema,
   });
 
   Wormhole.expose('huddle.sendScheduledNow', {
@@ -2215,6 +2482,27 @@ Meteor.startup(async () => {
     },
   });
 
+  // ── Ticket preferences (#915) ───────────────────────────────────────────────
+
+  Wormhole.expose('ticketPrefs.get', {
+    description: "Get the current user's own ticket preferences; null follows their team's setting",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('ticketPrefs.update', {
+    description: "Change the current user's own ticket preferences; returns them",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        autoStartFirstTicket: {
+          type: ['boolean', 'null'],
+          description:
+            "Start the plan's first ticket on clock-in; null goes back to the team's setting",
+        },
+      },
+    },
+  });
+
   // ── Teams ───────────────────────────────────────────────────────────────────
 
   Wormhole.expose('teams.list', {
@@ -2276,7 +2564,12 @@ Meteor.startup(async () => {
       properties: {
         teamId: { type: 'string' },
         requirePlanForClock: { type: ['boolean', 'null'] },
+        autoStartFirstTicket: { type: ['boolean', 'null'] },
         autoAcceptJoins: { type: ['boolean', 'null'] },
+        huddleClosedWorkdayHours: {
+          type: ['number', 'null'],
+          description: 'Hours a closed Huddle workday still takes new posts: 48, 168, 336 or 720 (30 days)',
+        },
       },
       required: ['teamId'],
     },
@@ -2496,6 +2789,15 @@ Meteor.startup(async () => {
       type: 'object',
       properties: { version: { type: 'string' } },
       required: ['version'],
+    },
+  });
+
+  Wormhole.expose('users.markNativeAppSeen', {
+    description: 'Record that this user just opened the native app',
+    inputSchema: {
+      type: 'object',
+      properties: { platform: { type: 'string', enum: ['ios', 'android'] } },
+      required: ['platform'],
     },
   });
 
@@ -2993,6 +3295,12 @@ Meteor.startup(async () => {
       properties: {
         videoid: { type: 'string' },
         uploadToken: { type: 'string' },
+        ref: {
+          type: 'string',
+          description: "The place's key, also signed into uploadToken (kinds that are a place)",
+        },
+        label: { type: 'string', description: 'What Pulse calls the place (kinds that are a place)' },
+        name: { type: 'string', description: 'What Pulse calls a new recording made from the link (some kinds)' },
       },
     },
   });

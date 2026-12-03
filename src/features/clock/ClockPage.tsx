@@ -7,10 +7,13 @@
  *      ticket timer is running) or a "plan required" badge when the team
  *      gate is on and no ticket is running. Break/Resume lives here, beside
  *      the timer, so it stays on screen whichever composer is open below.
- *   2. Composer — plan-before-clock-in / wrap-up-before-clock-out, with the
+ *   2. Today's plan — while clocked in, the plan's live state (TodayPlan):
+ *      items checked off, the ticket running, a button to start each ticket.
+ *      The posted plan in Huddle stays as posted.
+ *   3. Composer — plan-before-clock-in / wrap-up-before-clock-out, with the
  *      same Photo/Video/Doc/Ticket/@Mention bar as the Huddle composer
  *      (⌘/Ctrl+↵ submits).
- *   3. Recent sessions — the user's last completed sessions on this team.
+ *   4. Recent sessions — the user's last completed sessions on this team.
  *
  * Gate state comes from useClockToggle.planGate (realtime via DDP), so this
  * page never needs a reload. With the team setting off, it's a plain
@@ -31,9 +34,9 @@ import {
   type AttachmentUpload,
 } from '@mieweb/ui';
 import type { RichEditorHandle } from '@mieweb/ui/kerebron';
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 
-import { huddleApi, type HuddlePost, type PulseUploadStatus } from '../../lib/api';
+import { huddleApi, ticketApi, type HuddlePost, type PulseUploadStatus } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
 import {
   formatDuration,
@@ -47,25 +50,43 @@ import { useRunningTicket } from '../../lib/useRunningTicket';
 import { ticketDetailPath } from '../tickets/sources/types';
 import { useComposerUploads } from '../huddle/useComposerUploads';
 import { UPLOAD_TEXT } from '../huddle/uploadText';
-import { useTicketSelection } from '../huddle/useTicketSelection';
+import {
+  appendPlanTickets,
+  firstPlanTicket,
+  planTicketsAsChecklist,
+  withChecks,
+  planTicketName,
+  ticketIdsInText,
+} from '../huddle/planItems';
+import { useTeamMentions } from '../huddle/useTeamMentions';
+import { usePersonTrigger, useTicketTrigger } from '../huddle/referenceTriggers';
 import { toPostAttachment } from '../huddle/api';
 import {
-  ComposerAttachButtons,
-  ComposerChips,
-  type MentionRef,
-} from '../huddle/ComposerAttachments';
+  fetchTeamRefs,
+  postRefsIn,
+  refsCover,
+  refsNeeded,
+  type TeamRefs,
+} from '../huddle/postRefs';
+import { ComposerAttachButtons, ComposerChips } from '../huddle/ComposerAttachments';
 import { ComposerProgress } from '../huddle/ComposerProgress';
 import { ComposerError } from '../huddle/ComposerError';
 import type { MediaItem } from '../huddle/types';
 import { useTicketStart } from '../timers/TicketStartProvider';
 import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerStrings';
+import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
 import { RecentSessionsPanel } from './RecentSessionsPanel';
 import { RedminePushPanel } from './RedminePushPanel';
+import { TodayPlan } from './TodayPlan';
 import { useRecentSessions } from './useRecentSessions';
+import { useSessionPlan } from './useSessionPlan';
+import { createOwnLineKit } from './ownLineKit';
+import { usePlanTaskEditor } from './usePlanTaskEditor';
+import { useRunningPlanTicketCheck } from './useRunningPlanTicketCheck';
 import { AppPage } from '../../ui/AppPage';
 import { useRouter } from '../../ui/router';
 
@@ -116,6 +137,7 @@ const MarkdownEditor = lazy(() =>
 export const ClockPage: React.FC = () => {
   const {
     selectedTeamId,
+    allTeams,
     isSelectedTeamMember,
     activeClockEvent,
     currentTime,
@@ -152,7 +174,27 @@ export const ClockPage: React.FC = () => {
   // Active ticket under the session timer — shared hook (getRunning + getDay).
   const runningTicket = useRunningTicket(isClockedIn);
   // A timer started while clocked out, waiting for this clock-in (#586).
-  const { pending: pendingStart, cancelPending: cancelPendingStart } = useTicketStart();
+  const {
+    pending: pendingStart,
+    cancelPending: cancelPendingStart,
+    startOnClockIn,
+  } = useTicketStart();
+  // Today's plan as it stands — items checked off, the ticket running (M4).
+  const sessionPlan = useSessionPlan();
+  // Once clocked in, the editor the plan was written in shows it as a
+  // checklist: each ticket a line with its ▶/⏸ and running time (M4).
+  const planEditor = usePlanTaskEditor(sessionPlan, runningTicket);
+  // Clocking out with a plan ticket still running asks whether it's done (M5).
+  const runningCheck = useRunningPlanTicketCheck(sessionPlan, runningTicket);
+  // The running ticket's time this session counts its earlier stints too, as its
+  // checklist line does.
+  const runningTicketPriorMs = useMemo(() => {
+    if (!runningTicket) return 0;
+    const item = sessionPlan.plan?.items.find(
+      (i) => 'ticketId' in i && i.runningSince === runningTicket.startTime,
+    );
+    return item && 'seconds' in item ? item.seconds * 1000 : 0;
+  }, [runningTicket, sessionPlan.plan]);
 
   // ── Composer state (plan before clock-in, wrap-up before clock-out) ──
   const [text, setText] = useState('');
@@ -175,15 +217,27 @@ export const ClockPage: React.FC = () => {
     setComposerExpanded(true);
   };
 
-  // ── Attach/ticket/mention controls — same action bar as the Huddle composer ──
-  const {
-    tickets: selectedTickets,
-    ticketIds: selectedTicketIds,
-    setTickets: setSelectedTickets,
-    addTicket,
-    removeTicket,
-  } = useTicketSelection();
-  const [mentions, setMentions] = useState<MentionRef[]>([]);
+  // ── Attach/ticket/mention controls — same action bar as the Huddle composer.
+  // Tickets and mentions are written into the plan's text, which is the one
+  // source of both: the ids posted are read back out of it (planItems). ──
+  const teamMentions = useTeamMentions(gateTeamId);
+  const gateTeam = allTeams.find((t) => t.id === gateTeamId);
+  // `@` offers teammates and `#` the team's tickets, inserted as chips and
+  // saved as links. A teammate's link is to their profile, so the mention
+  // names exactly the person picked even when two share a first name
+  // (postRefsIn).
+  const personTrigger = usePersonTrigger(teamMentions);
+  const ticketTrigger = useTicketTrigger(gateTeamId, gateTeam);
+  const triggers = useMemo(() => [personTrigger, ticketTrigger], [personTrigger, ticketTrigger]);
+  // A `#` ticket goes on its own line, as the Ticket button puts it.
+  const [ownLineKit] = useState(() => createOwnLineKit(['ticket']));
+  const planKits = useMemo(() => [ownLineKit], [ownLineKit]);
+  // The wrap-up opens on today's plan: its checklist lines carry each ticket's
+  // timer, and ticks save at once.
+  const wrapUpKits = useMemo(
+    () => [...planEditor.editorKits, ownLineKit],
+    [planEditor.editorKits, ownLineKit],
+  );
   // One failure notice for the composer, whichever step produced it — see
   // {@link ComposerError}. Reported here rather than via `alert()`.
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -206,12 +260,6 @@ export const ClockPage: React.FC = () => {
   // the text typed meanwhile, the mentions and tickets as they are then —
   // read here, and only while the page is still open.
   // (`textRef`, the text as of now, is declared below with the Pulse drafts.)
-  const mentionsRef = useRef(mentions);
-  mentionsRef.current = mentions;
-  const ticketIdsRef = useRef(selectedTicketIds);
-  ticketIdsRef.current = selectedTicketIds;
-  const ticketsRef = useRef(selectedTickets);
-  ticketsRef.current = selectedTickets;
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
@@ -219,35 +267,71 @@ export const ClockPage: React.FC = () => {
       aliveRef.current = false;
     };
   }, []);
+  const editorHandleRef = useRef<RichEditorHandle | null>(null);
+  /** The editor's current markdown; the `text` mirror when it isn't mounted or can't say. */
+  const readEditor = async (): Promise<string> => {
+    const handle = editorHandleRef.current;
+    return handle ? handle.getContent().catch(() => textRef.current) : textRef.current;
+  };
   /**
    * Waits for the attachments (a submit pressed early), then takes them out of
    * the composer for the post — so a page left or a mode switched meanwhile
    * can't take them back — with the text, mentions and tickets as they are
    * now. Throws naming a file that didn't upload (it stays, for
    * Retry or removal); null when the page went away meanwhile, or everything
-   * was cleared while it waited (the button says why: it's disabled).
+   * was cleared while it waited (the button says why: it's disabled). The
+   * team's people and tickets are read fresh first (see below).
    */
   const takeForPost = async () => {
-    if (hasBusyUpload(uploads.current())) setAwaitingUploads(true);
-    try {
-      const { failed } = await uploads.settle();
+    // Uploads settle, then the team's people and tickets are read fresh — only
+    // what the text names, so a plain plan waits on nothing. A file attached
+    // or a reference added while that lookup runs goes round again, so nothing
+    // is taken unsettled or checked against a lookup that didn't cover it. A
+    // failed lookup leaves the draft and its files in place for a retry.
+    const noLookups = { members: false, tickets: false };
+    let refs: TeamRefs = { members: [], ticketIds: new Set<string>() };
+    let looked = noLookups;
+    // The editor's own content, not the `text` mirror: onChange lags a
+    // reference picked just before the press.
+    let draft: string;
+    for (;;) {
+      if (hasBusyUpload(uploads.current())) setAwaitingUploads(true);
+      try {
+        const { failed } = await uploads.settle();
+        if (!aliveRef.current) return null;
+        if (failed.length > 0) throw new Error(UPLOAD_TEXT.blocked(failed[0].file.name));
+      } finally {
+        if (aliveRef.current) setAwaitingUploads(false);
+      }
+      const settled = uploads.current();
+      draft = await readEditor();
       if (!aliveRef.current) return null;
-      if (failed.length > 0) throw new Error(UPLOAD_TEXT.blocked(failed[0].file.name));
-    } finally {
-      if (aliveRef.current) setAwaitingUploads(false);
+      const needs = gateTeamId ? refsNeeded(draft) : noLookups;
+      if (!refsCover(looked, needs)) {
+        refs = await fetchTeamRefs(gateTeamId as string, needs);
+        looked = needs;
+        if (!aliveRef.current) return null;
+        continue;
+      }
+      const now = uploads.current();
+      if (now.length === settled.length && now.every((item, i) => item.id === settled[i].id)) {
+        break;
+      }
     }
-    if (!textRef.current.trim() && uploads.current().length === 0) return null;
+    if (!draft.trim() && uploads.current().length === 0) return null;
     const taken = uploads.take();
     const media = taken.map((item) => item.result as MediaItem);
+    const postText = draft.trim();
     return {
       media,
-      text: textRef.current.trim(),
-      mentionUserIds: mentionsRef.current.length
-        ? mentionsRef.current.map((m) => m.userId)
-        : undefined,
-      ticketIds: ticketIdsRef.current,
-      /** The tickets as they are now, with their titles, for the plan's cache. */
-      tickets: ticketsRef.current,
+      text: postText,
+      /** The draft as the editor held it, untrimmed. */
+      draft,
+      mentionUserIds: postRefsIn(postText, refs).mentions,
+      ticketIds: postRefsIn(postText, refs).ticketIds,
+      /** For a wrap-up whose saved text differs from the draft (the plan put back). */
+      refs,
+      looked,
       /** Puts them back, as uploaded, when the post fails. */
       giveBack: () =>
         uploads.restore(
@@ -256,12 +340,21 @@ export const ClockPage: React.FC = () => {
     };
   };
 
-  const handleMentionSelect = (userId: string, name: string) =>
-    setMentions((prev) =>
-      prev.some((m) => m.userId === userId) ? prev : [...prev, { userId, name }],
-    );
-  const handleMentionRemove = (userId: string) =>
-    setMentions((prev) => prev.filter((m) => m.userId !== userId));
+  // Rewrites the plan from the editor's own text (the editor reloads `value`,
+  // so it shows at once): the `text` mirror can lag the last keystroke (onChange is asynchronous),
+  // and reloading the editor from it would drop that edit. Read again if the
+  // mirror moves while reading, so an edit made meanwhile isn't lost either.
+  const editPlan = async (update: (current: string) => string) => {
+    let current = textRef.current;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = textRef.current;
+      current = await readEditor();
+      if (!aliveRef.current) return;
+      if (textRef.current === before) break;
+    }
+    setText(update(current));
+    setComposerExpanded(true);
+  };
 
   // ── Recent sessions — the user's last completed sessions on this team ──
   const recentSessionsTeamId = gateTeamId ?? selectedTeamId;
@@ -277,10 +370,13 @@ export const ClockPage: React.FC = () => {
   // wrap-up already satisfies it — and the plain Clock out button flashes in,
   // spinning, for the moment clock-out takes.
   const [submittingMode, setSubmittingMode] = useState<ComposerMode | null>(null);
+  // Start session (#884) clocks in with the pins as the plan, so it opens the
+  // plan composer even where the team doesn't require one.
+  const sessionFromPins = !!pendingStart?.alsoPlanned;
   const composerMode: ComposerMode | null =
     submittingMode ??
     (!isClockedIn
-      ? planMissing && isSelectedTeamMember
+      ? (planMissing || sessionFromPins) && isSelectedTeamMember
         ? 'plan'
         : null
       : wrapUpMissing
@@ -335,6 +431,18 @@ export const ClockPage: React.FC = () => {
     seededTokenRef.current = null;
     setPostedPlan(null);
   }, [isClockedIn, submittingMode, postedPlan]);
+  // Clocked in on the plan this page just posted, the plan becomes today's
+  // checklist in this same editor: each ticket a line with its timer (M4).
+  // The wrap-up opens on it. Only once the page reads clocked in: until then
+  // the draft must stay as posted, so the effect above can clear it.
+  useEffect(() => {
+    const handedOver = handedOverRef.current;
+    if (!isClockedIn || !postedPlan || !handedOver) return;
+    const checklist = planTicketsAsChecklist(handedOver.draft);
+    if (checklist === handedOver.draft) return;
+    handedOverRef.current = { draft: checklist, plan: handedOver.plan };
+    setText((current) => (current === handedOver.draft ? checklist : current));
+  }, [isClockedIn, postedPlan]);
   // A composer being submitted keeps its editor: once clock-out lands, the
   // lookup above resets for a session that has just ended.
   const editorMounted =
@@ -357,6 +465,7 @@ export const ClockPage: React.FC = () => {
   // the ref callback itself: RichEditor's `focus()` waits on a load it starts
   // in its own mount effect, which hasn't run yet when the ref is attached.
   const [editorHandle, setEditorHandle] = useState<RichEditorHandle | null>(null);
+  editorHandleRef.current = editorHandle;
   useEffect(() => {
     if (focusEditorOnMountRef.current) editorHandle?.focus();
   }, [editorHandle]);
@@ -385,13 +494,16 @@ export const ClockPage: React.FC = () => {
 
   // Content pre-loaded into the (uncontrolled) wrap-up editor: THIS session's
   // plan post, so clocking out continues the same content you wrote at
-  // clock-in instead of a blank box. The plan composer starts empty.
+  // clock-in instead of a blank box — with its tickets as checklist lines, as
+  // clocking in left it (M4). The plan composer starts empty.
   const seedText =
     composerMode === 'wrapup'
-      ? (sessionPost?.content.text ??
-        sessionPostFetch?.content.text ??
-        postedPlan?.content.text ??
-        '')
+      ? planTicketsAsChecklist(
+          sessionPost?.content.text ??
+            sessionPostFetch?.content.text ??
+            postedPlan?.content.text ??
+            '',
+        )
       : '';
 
   // Remember what the editor was actually mounted with, for the wrap-up guard.
@@ -417,9 +529,36 @@ export const ClockPage: React.FC = () => {
     const token = `${composerMode}:${seedText}`;
     if (seededTokenRef.current === token) return;
     seededTokenRef.current = token;
-    setText((current) => (current.trim() ? current : seedText));
+    // A draft already showing (the plan handed over at clock-in, or text typed
+    // first) stays as it is: remounting the editor for it would drop an edit
+    // made just as the seed lands.
+    if (textRef.current.trim()) return;
+    setText(seedText);
     setEditorKey((k) => k + 1);
   }, [composerMode, seedText, submittingMode]);
+
+  // A ticket that joins today's plan mid-session (pinned on My Board) gets a
+  // checklist line in the wrap-up, once per session: a line deleted here
+  // stays deleted. Waits for the seed, which already holds the posted plan.
+  const planLinesRef = useRef<{ session: string; ticketIds: Set<string> } | null>(null);
+  useEffect(() => {
+    const plan = sessionPlan.plan;
+    if (composerMode !== 'wrapup' || !seedSettled || submittingMode || !plan) return;
+    if (!textRef.current.trim()) return;
+    if (planLinesRef.current?.session !== plan.clockEventId) {
+      planLinesRef.current = { session: plan.clockEventId, ticketIds: new Set() };
+    }
+    const handled = planLinesRef.current.ticketIds;
+    const shown = new Set(ticketIdsInText(textRef.current));
+    const missing = plan.items.flatMap((item) =>
+      'ticketId' in item && !handled.has(item.ticketId)
+        ? [{ id: item.ticketId, name: item.title }]
+        : [],
+    );
+    for (const ticket of missing) handled.add(ticket.id);
+    const added = missing.filter((ticket) => !shown.has(ticket.id));
+    if (added.length) void editPlan((current) => appendPlanTickets(current, added));
+  }, [sessionPlan.plan, composerMode, seedSettled, submittingMode, editorKey]);
 
   // Or record it: a Pulse video *is* the plan (clocks you in) or the wrap-up
   // (clocks you out) — the server does both when the upload lands. Owned here,
@@ -505,8 +644,22 @@ export const ClockPage: React.FC = () => {
   }, [planBusy, gateTeamId, planTeamId]);
   // The one the Pulse section offers now: clock in with a plan, or out with a
   // wrap-up. Null without a team to clock in to.
+  // Clocking out with Pulse asks about a running plan ticket first, as the
+  // Clock out button does; a link already waiting is just opened again.
+  const wrapUpPulseAsked: PulseUpload = {
+    ...wrapUpPulse,
+    start: async () => {
+      if (wrapUpPulse.status?.state === 'waiting') return wrapUpPulse.start();
+      const answer = await runningCheck.confirmClockOut();
+      // Answered in the dialog, the tap that opened it is over.
+      if (answer.proceed) await wrapUpPulse.start({ afterTap: Boolean(answer.ticket) });
+    },
+    upload: async (file) => {
+      if ((await runningCheck.confirmClockOut()).proceed) await wrapUpPulse.upload(file);
+    },
+  };
   const clockPulse = isClockedIn
-    ? wrapUpPulse
+    ? wrapUpPulseAsked
     : gateTeamId && isSelectedTeamMember
       ? planPulse
       : null;
@@ -518,34 +671,67 @@ export const ClockPage: React.FC = () => {
     // A mode switch after a successful post finds nothing here: that post took
     // its files first (uploads.take). Anything left was never sent.
     clearUploads();
-    setSelectedTickets([]);
-    setMentions([]);
     setComposerExpanded(false);
     focusEditorOnMountRef.current = false;
-  }, [composerMode, setSelectedTickets, clearUploads]);
+  }, [composerMode, clearUploads]);
 
-  // The wrap-up starts with the tickets the plan linked at clock-in, so
-  // clocking out keeps them unless removed here. Declared after the reset
-  // above so a same-commit mode switch can't clear the seed.
-  const sessionPlan =
-    composerMode === 'wrapup' ? (sessionPost ?? sessionPostFetch ?? postedPlan) : null;
-  const ticketsSeededForRef = useRef<string | null>(null);
+  // A ticket started while clocked out (#586) is written into the plan it's
+  // waiting for, so clocking in doesn't ask for more than that ticket. Start
+  // session (#884) writes in My Board's pins.
+  // An auto-start (#915) is queued only once the plan is posted: it's
+  // already in the plan, and must not write it in again.
+  const pendingTicket =
+    pendingStart?.request?.kind === 'ticket' && !pendingStart.auto
+      ? [pendingStart.request.ticket]
+      : [];
+  const pendingTicketIds =
+    composerMode === 'plan' && pendingStart
+      ? [...pendingTicket, ...(pendingStart.alsoPlanned ?? [])]
+          .filter((ticket) => ticket.sourceId === 'huddle')
+          .map((ticket) => ticket.id)
+          .join(',')
+      : '';
+  // Written once per waiting start: deleting a line keeps it deleted, even
+  // when the effect re-runs (the team list reloading changes `gateTeam`).
+  const writtenPendingRef = useRef<string | null>(null);
   useEffect(() => {
-    // Leaving wrap-up clears the selection (above), so the same plan must
-    // reseed when the composer reopens — else its wrap-up would send `[]`.
-    if (composerMode !== 'wrapup') ticketsSeededForRef.current = null;
-    if (!sessionPlan || ticketsSeededForRef.current === sessionPlan.id) return;
-    ticketsSeededForRef.current = sessionPlan.id;
-    // Seed with the plan's titles too, so the chips can name its tickets.
-    const planTickets = sessionPlan.tickets ?? [];
-    setSelectedTickets((prev) => [
-      ...planTickets,
-      ...prev.filter((t) => !planTickets.some((p) => p.id === t.id)),
-    ]);
-  }, [composerMode, sessionPlan, setSelectedTickets]);
+    if (!pendingTicketIds) {
+      writtenPendingRef.current = null;
+      return;
+    }
+    if (writtenPendingRef.current === pendingTicketIds) return;
+    let cancelled = false;
+    // One retry, so a blip doesn't leave a pin out of the plan; one still
+    // unread is reported rather than dropped without a word.
+    const read = (id: string) =>
+      ticketApi
+        .getTicket(id)
+        .catch(() => ticketApi.getTicket(id))
+        .catch(() => null);
+    void Promise.all(pendingTicketIds.split(',').map(read)).then((tickets) => {
+      if (cancelled) return;
+      const unread = tickets.filter((ticket) => !ticket).length;
+      if (unread) {
+        setComposerError(clockText.ticketsNotAdded(unread));
+        // The notice shows in the open composer only.
+        setComposerExpanded(true);
+      }
+      // Only into a plan for the ticket's own team: the server refuses
+      // another team's ticket on this team's post.
+      const items = tickets
+        .filter((ticket) => ticket?.teamId === gateTeamId)
+        .map((ticket) => ({ id: ticket!.id, name: planTicketName(ticket!, gateTeam) }));
+      if (!items.length) return;
+      writtenPendingRef.current = pendingTicketIds;
+      focusEditorOnMountRef.current = true;
+      void editPlan((current) => appendPlanTickets(current, items));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingTicketIds, gateTeam, gateTeamId]);
 
-  const showEditor =
-    composerExpanded || !!text.trim() || selectedTickets.length > 0 || uploads.items.length > 0;
+  const showEditor = composerExpanded || !!text.trim() || uploads.items.length > 0;
   // Something to post: words, or a file on its own (a screenshot, say).
   const hasContent = !!text.trim() || uploads.items.length > 0;
   // Editing pins it open: a seeded wrap-up shows only because it has content,
@@ -565,17 +751,18 @@ export const ClockPage: React.FC = () => {
     setPostError(null);
     let planPosted = false;
     let giveBack: (() => void) | null = null;
+    let undoAutoStart: (() => void) | null = null;
     try {
       const ready = await takeForPost();
       if (!ready) return;
       giveBack = ready.giveBack;
       const { media, mentionUserIds } = ready;
       const trimmed = ready.text;
-      const draft = textRef.current;
+      const { draft } = ready;
       const attachments = media.map(toPostAttachment);
       const created = await huddleApi.createPost({
         teamId: gateTeamId,
-        content: { text: trimmed, mentions: mentionUserIds ?? [] },
+        content: { text: trimmed, mentions: mentionUserIds },
         ticketIds: ready.ticketIds,
         attachments,
         postDate: toDateString(new Date(at)),
@@ -589,18 +776,35 @@ export const ClockPage: React.FC = () => {
       handedOverRef.current = { draft, plan: trimmed };
       setPostedPlan({
         id: planPostId,
-        content: { text: trimmed, mentions: mentionUserIds ?? [] },
-        tickets: ready.tickets,
+        content: { text: trimmed, mentions: mentionUserIds },
         attachments,
       });
       draftGenRef.current += 1;
+      // Auto-start (#915): the plan's first ticket starts once clocked in.
+      // Preferences read now, so a choice saved elsewhere (or still loading) counts.
+      const firstTicket = firstPlanTicket(trimmed, (id) => ready.ticketIds.includes(id));
+      const first =
+        firstTicket && autoStartFirstTicketFor(gateTeam, await readTicketPrefs())
+          ? firstTicket
+          : null;
+      if (first) {
+        undoAutoStart = startOnClockIn({
+          kind: 'ticket',
+          ticket: { sourceId: 'huddle', id: first.id },
+          label: timerLabel('huddle', first.id, first.title),
+          onBoard: false,
+        });
+      }
       // Link this plan to the new session so the per-session gate finds it.
-      await clockIn({ planJustPosted: true, planPostId, at });
+      // Once the page reads clocked in, the plan becomes today's checklist
+      // (the effect after `handedOverRef`).
+      if (!(await clockIn({ planJustPosted: true, planPostId, at }))) undoAutoStart?.();
       // The editor keeps showing the plan while it posts, and the wrap-up
       // that replaces it opens on that same draft. Marked as seeded so it
       // doesn't remount to load the posted copy of the same text.
-      seededTokenRef.current = `wrapup:${trimmed}`;
+      seededTokenRef.current = `wrapup:${planTicketsAsChecklist(trimmed)}`;
     } catch (e) {
+      undoAutoStart?.();
       // The post didn't go: its files come back, as they were.
       giveBack?.();
       // Once the plan is posted, clear it even if clocking in failed, so a
@@ -617,6 +821,8 @@ export const ClockPage: React.FC = () => {
     if (!activeClockEvent || !hasContent || posting) return;
     // Clocked out at the press, however long its files take to finish.
     const at = Date.now();
+    const running = await runningCheck.confirmClockOut();
+    if (!running.proceed) return;
     setPosting(true);
     setSubmittingMode('wrapup');
     setPostError(null);
@@ -652,18 +858,57 @@ export const ClockPage: React.FC = () => {
         ).trim();
         // The draft handed over at clock-in is the plan, even where the
         // editor's copy differs from the posted one (image alt text).
+        // It may show the plan as today's checklist, its tickets as lines.
+        const shownPlan = planTicketsAsChecklist(planText);
         const editorNeverSawPlan =
           planText !== '' &&
           handedOverRef.current?.plan !== planText &&
-          !shownSeedRef.current.includes(planText);
-        const textToSave =
-          editorNeverSawPlan && !trimmed.includes(planText) ? `${planText}\n\n${trimmed}` : trimmed;
+          !shownSeedRef.current.includes(planText) &&
+          !shownSeedRef.current.includes(shownPlan);
+        // The checklist is saved with the plan's checks: a box in the editor
+        // shows the session's state, which its text doesn't hold. The running
+        // ticket's is as just answered, which the plan read here may not show yet.
+        const answered = running.ticket;
+        const textToSave = withChecks(
+          editorNeverSawPlan && !trimmed.includes(planText) && !trimmed.includes(shownPlan)
+            ? `${planText}\n\n${trimmed}`
+            : trimmed,
+          (identity) =>
+            answered && 'ticketId' in identity && identity.ticketId === answered.ticketId
+              ? answered.checked
+              : planEditor.checkedOf(identity),
+        );
+        // Mentions a plan only attached (posted before plans linked them, so
+        // no `@Name` in its text) were never shown, so stay — like tickets below.
+        const planMentions =
+          sessionPost?.content.mentions ?? sessionPostFetch?.content.mentions ?? [];
+        // The text saved may have the plan put back, naming more than the draft.
+        const textNeeds = refsNeeded(textToSave);
+        const saveNeeds = {
+          ...textNeeds,
+          members: textNeeds.members || planMentions.length > 0,
+        };
+        const saveRefs =
+          gateTeamId && !refsCover(ready.looked, saveNeeds)
+            ? await fetchTeamRefs(gateTeamId, saveNeeds)
+            : ready.refs;
+        const saved = postRefsIn(textToSave, saveRefs);
+        const mentionedInPlan = postRefsIn(planText, saveRefs).mentions;
+        const memberIds = new Set(saveRefs.members.map((member) => member.id));
+        const attachedOnlyMentions = planMentions.filter(
+          (id) => memberIds.has(id) && !mentionedInPlan.includes(id),
+        );
+        const linkedInPlan = ticketIdsInText(planText);
+        const attachedOnly = (sessionPost?.tickets ?? sessionPostFetch?.tickets ?? [])
+          .map((t) => t.id)
+          .filter((id) => !linkedInPlan.includes(id));
 
         await huddleApi.updatePost(
           effectivePostId,
           {
             text: textToSave,
-            mentions: mentionUserIds ?? sessionPost?.content.mentions ?? [],
+            // Read from the text saved: a mention deleted in the wrap-up goes.
+            mentions: [...new Set([...attachedOnlyMentions, ...saved.mentions])],
           },
           {
             wrapUp: true,
@@ -673,12 +918,11 @@ export const ClockPage: React.FC = () => {
             attachments: postAttachments.length
               ? [...planAttachments, ...postAttachments]
               : undefined,
-            // The list replaces the plan's, so send it only once it was seeded
-            // from the plan — otherwise just what was picked, if anything.
-            ticketIds:
-              ticketsSeededForRef.current === effectivePostId || selectedTicketIds.length
-                ? selectedTicketIds
-                : undefined,
+            // The list replaces the plan's. Tickets the plan's text links are
+            // the wrap-up's to keep or delete; ones a plan only attached
+            // (posted before plans linked them) were never shown, so stay.
+            // Read from the text saved, which may have the plan put back in.
+            ticketIds: [...new Set([...attachedOnly, ...saved.ticketIds])],
           },
         );
       } else {
@@ -689,7 +933,7 @@ export const ClockPage: React.FC = () => {
         if (!gateTeamId) throw new Error(clockText.noWrapUpTeam);
         await huddleApi.createPost({
           teamId: gateTeamId,
-          content: { text: `**Wrap-up:** ${trimmed}`, mentions: mentionUserIds ?? [] },
+          content: { text: `**Wrap-up:** ${trimmed}`, mentions: mentionUserIds },
           postDate: toDateString(new Date()),
           clockEventId: activeClockEvent.id,
           wrapUp: true,
@@ -711,6 +955,11 @@ export const ClockPage: React.FC = () => {
       setPosting(false);
       setSubmittingMode(null);
     }
+  }
+
+  /** Clock out without a wrap-up, once the running plan ticket is answered for. */
+  async function confirmAndClockOut() {
+    if ((await runningCheck.confirmClockOut()).proceed) await clockOut();
   }
 
   // ── Status line copy ──
@@ -836,8 +1085,14 @@ export const ClockPage: React.FC = () => {
                   className="inline-flex max-w-full cursor-pointer items-center gap-1.5 hover:opacity-90"
                 >
                   <FontAwesomeIcon icon={faTicket} className="shrink-0" aria-hidden />
-                  <span className="min-w-0 max-w-[min(100%,20rem)] truncate sm:max-w-md md:max-w-lg">
-                    {runningTicket.title}
+                  {/* Its time ticks every second, so nothing here is a live region. */}
+                  <span className="min-w-0 max-w-[min(100%,20rem)] truncate tabular-nums sm:max-w-md md:max-w-lg">
+                    {clockText.runningTicketTime(
+                      runningTicket.title,
+                      formatTimer(
+                        (currentTime - runningTicket.startTime + runningTicketPriorMs) / 1000,
+                      ),
+                    )}
                   </span>
                 </Badge>
               </Button>
@@ -853,7 +1108,7 @@ export const ClockPage: React.FC = () => {
         </div>
 
         {/* ── A ticket timer waiting for this clock-in (see TicketStartProvider) ── */}
-        {!isClockedIn && pendingStart && (
+        {!isClockedIn && pendingStart?.request && !pendingStart.auto && (
           <div
             className="clock-pending-start flex shrink-0 flex-wrap items-center gap-2"
             role="status"
@@ -869,6 +1124,12 @@ export const ClockPage: React.FC = () => {
               {timerText.cancelPendingStart}
             </Button>
           </div>
+        )}
+
+        {/* ── Today's plan: its live state, apart from the posted plan (M4) ── */}
+        {/* With a wrap-up composer, that editor shows the plan itself. */}
+        {isClockedIn && composerMode !== 'wrapup' && (
+          <TodayPlan sessionPlan={sessionPlan} triggers={triggers} runningTicket={runningTicket} />
         )}
 
         {/* ── Composer-first: a big prompt, then one card holding the plan/
@@ -888,6 +1149,7 @@ export const ClockPage: React.FC = () => {
                 editor in, so it gets the full screen width. The bordered
                 card is a desktop treatment, from md: up. */}
             <div
+              data-ticket-composer
               className="clock-plan-composer relative flex flex-col gap-3 md:rounded-2xl md:border md:border-neutral-200 md:p-4 md:dark:border-neutral-800"
               {...composerDropzone.getRootProps()}
             >
@@ -955,15 +1217,25 @@ export const ClockPage: React.FC = () => {
                       }
                       // Pasted or dropped files are tiles, as picked ones are.
                       onFiles={attach}
+                      triggers={triggers}
+                      editorKits={composerMode === 'wrapup' ? wrapUpKits : planKits}
                     />
                   </Suspense>
+                  {composerMode === 'wrapup' && (
+                    <>
+                      {planEditor.timers}
+                      <div role="alert" className="today-plan-error">
+                        {planEditor.failure && (
+                          <Text variant="destructive" size="sm">
+                            {planEditor.failure}
+                          </Text>
+                        )}
+                      </div>
+                    </>
+                  )}
 
-                  {/* ── Ticket / mention / attachment chips ── */}
+                  {/* ── Attachment tiles (tickets and mentions are in the text) ── */}
                   <ComposerChips
-                    selectedTickets={selectedTickets}
-                    onTicketRemove={removeTicket}
-                    mentions={mentions}
-                    onMentionRemove={handleMentionRemove}
                     attachments={uploads.items}
                     onAttachmentRemove={uploads.remove}
                     onAttachmentRetry={uploads.retry}
@@ -974,9 +1246,7 @@ export const ClockPage: React.FC = () => {
                     <ComposerAttachButtons
                       teamId={gateTeamId}
                       onFiles={attach}
-                      selectedTicketIds={selectedTicketIds}
-                      onTicketSelect={addTicket}
-                      onMentionSelect={handleMentionSelect}
+                      focusEditor={editorHandle ? () => editorHandle.focus() : undefined}
                     />
                   </div>
 
@@ -1047,7 +1317,7 @@ export const ClockPage: React.FC = () => {
             ) : (
               <Button
                 variant="danger"
-                onClick={() => void clockOut()}
+                onClick={() => void confirmAndClockOut()}
                 isLoading={clockOutLoading}
                 aria-label={clockText.clockOut}
                 leftIcon={<FontAwesomeIcon icon={faStop} />}
@@ -1105,6 +1375,7 @@ export const ClockPage: React.FC = () => {
           }
         />
       </div>
+      {runningCheck.prompt}
       <PulseUploadModal
         open={planPulse.modalOpen}
         onClose={planPulse.closeModal}

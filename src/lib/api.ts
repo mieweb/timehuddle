@@ -73,6 +73,13 @@ export interface TimecoreUser {
    * Drives the "New" flags on /app/release-notes and the menu badge.
    */
   releaseNotesSeenVersion: string | null;
+  /**
+   * True when this person used the iOS app in the last 30 days. Decides
+   * whether a browser asks them to install the app or offers to open it.
+   */
+  hasIosApp?: boolean;
+  /** Same as `hasIosApp`, for the Android app. */
+  hasAndroidApp?: boolean;
   organizationMembership?: {
     organizationId: string;
     organizationSlug: string;
@@ -1155,7 +1162,12 @@ export interface OutsideIssue {
 /** Which issue `issue` is, as `tickets.writeOutside` checks it: `kind:server:key`. */
 export function outsideIssueKey(issue: OutsideIssue): string {
   const ref = issue.record.ref;
-  return `${issue.kind}:${ref?.server ?? ''}:${ref?.key ?? ''}`;
+  return `${issue.kind}:${ref?.server ?? ''}:${outsideRefKey(ref)}`;
+}
+
+/** An issue's number within its source: with its repo where numbers are per repo. */
+export function outsideRefKey(ref: { container?: string; key: string } | null): string {
+  return ref ? `${ref.container ? `${ref.container}#` : ''}${ref.key}` : '';
 }
 
 /** Edits to an outside issue, by record field; ids as the source gives them. */
@@ -1241,6 +1253,16 @@ export const ticketApi = {
       issueId,
       expectedIssueId,
     }).then(toTicket),
+
+  /**
+   * The team's ticket carrying GitHub issue or pull request address `url`,
+   * created with that address when there is none (#873). Nothing is converted.
+   */
+  carryLink: (teamId: string, url: string) =>
+    wormholeCall<{ ticket: Record<string, unknown>; created: boolean }>('tickets.carryLink', {
+      teamId,
+      url,
+    }).then(({ ticket, created }) => ({ ticket: toTicket(ticket), created })),
 
   /**
    * The team's ticket carrying Redmine issue `issueId`, created from the issue
@@ -1336,6 +1358,30 @@ export interface HuddlePostAttachment {
   ownerId?: string | null;
 }
 
+/**
+ * A Huddle conversation topic (#866): a workday (huddle start to the next),
+ * a named team conversation, or a direct conversation between two people.
+ */
+export interface HuddleConversation {
+  id: string;
+  teamId: string;
+  kind: 'workday' | 'group' | 'direct';
+  /** The name I see: my own name for it, else its shared name or the other person's. Null for a workday. */
+  displayLabel: string | null;
+  /** My own name for it, if I set one. */
+  myLabel: string | null;
+  /** Team conversation only: its shared name. */
+  label?: string | null;
+  memberIds?: string[];
+  createdBy?: string | null;
+  /** Workday only: the date its huddle started (YYYY-MM-DD). */
+  dateKey?: string;
+  startedAt?: string | null;
+  startedBy?: string | null;
+  /** Workday only: when the next huddle closed it; null while open. */
+  closedAt?: string | null;
+}
+
 export interface HuddlePost {
   id: string;
   teamId: string;
@@ -1356,10 +1402,21 @@ export interface HuddlePost {
   commentCount: number;
   /** Client-local calendar date (YYYY-MM-DD) this post is the plan for. */
   postDate?: string;
+  /** The conversation topic this post belongs to (#866). Absent on a scheduled post until it is delivered. */
+  conversationId?: string;
   /** Clock session this post is the plan/wrap-up for (per-session gate). */
   clockEventId?: string;
+  /** Joined its session because it was posted while clocked in: never the session's plan. */
+  sessionUpdate?: boolean;
   /** Resolved from `clockEventId` at read time; absent if the session is gone. */
-  session?: { startTime: number; endTime: number | null };
+  session?: { startTime: number; endTime: number | null; conversationId?: string };
+  /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
+  timer?: {
+    startTime: number;
+    endTime: number | null;
+    durationSeconds?: number | null;
+    priorSeconds?: number;
+  } | null;
   /** Set when the author saved a wrap-up edit (plan-first clock flow). */
   wrapUpAt?: string | null;
   /** Scheduled post (#596): only its author sees it, and nobody is notified, until then. */
@@ -1426,8 +1483,8 @@ export const huddleApi = {
       (r) => r.hasMore,
     ),
 
-  /** The caller's own published posts across every team they belong to (the
-   *  Huddle inbox's Personal view), from `since` (the last 30 days when omitted). */
+  /** The caller's posts in their personal team (the Huddle inbox's Personal
+   *  view), from `since` (the last 30 days when omitted). */
   getMyPosts: (since?: string) =>
     wormholeCall<HuddleFeedPage>('huddle.getMyPosts', since ? { since } : {}),
 
@@ -1464,7 +1521,37 @@ export const huddleApi = {
     wrapUp?: boolean;
     /** ISO date to schedule the post for. */
     deliverAt?: string;
-  }) => wormholeCall<{ id: string }>('huddle.createPost', { ...params }),
+    /** The conversation to post into (#866); omitted, the team's open workday. */
+    conversationId?: string;
+  }) =>
+    wormholeCall<{ id: string; clockEventId?: string; conversationId?: string }>(
+      'huddle.createPost',
+      { ...params },
+    ),
+
+  /** The conversations I can see on a team (#866), each with the name I see. */
+  listConversations: (teamId: string) =>
+    wormholeCall<{ conversations: HuddleConversation[] }>('huddle.conversations.list', { teamId }),
+
+  /** Start the team's huddle: close the open workday and open one for `dateKey` (my local date). */
+  startWorkday: (teamId: string, dateKey: string) =>
+    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
+
+  /** Create a team conversation, or open (creating if needed) a direct one. */
+  createConversation: (params: {
+    teamId: string;
+    kind: 'group' | 'direct';
+    label?: string;
+    memberIds: string[];
+  }) => wormholeCall<HuddleConversation>('huddle.conversations.create', params),
+
+  /** Rename a team conversation for everyone. */
+  renameConversation: (conversationId: string, label: string) =>
+    wormholeCall<HuddleConversation>('huddle.conversations.rename', { conversationId, label }),
+
+  /** Set (or with an empty name, clear) the name only I see. */
+  setMyConversationLabel: (conversationId: string, label: string) =>
+    wormholeCall<HuddleConversation>('huddle.conversations.setMyLabel', { conversationId, label }),
 
   /** Deliver one of my scheduled posts now. */
   sendScheduledNow: (postId: string) =>
@@ -1512,15 +1599,19 @@ export const huddleApi = {
 export type SettingSource = 'team' | 'parentTeam' | 'org' | 'enterprise' | 'system' | 'personal';
 
 /** A setting as the server resolved it: the client never applies its own default. */
-export interface ResolvedSetting {
-  value: boolean;
+export interface ResolvedSetting<T = boolean> {
+  value: T;
   source: SettingSource;
   locked: boolean;
   /** The team, org or enterprise the value comes from; absent for 'system' and 'personal'. */
   sourceId?: string;
 }
 
-export type TeamSettingKey = 'requirePlanForClock' | 'autoAcceptJoins';
+export type TeamSettingKey = 'requirePlanForClock' | 'autoStartFirstTicket' | 'autoAcceptJoins';
+
+/** The hours a closed Huddle workday still takes new posts (#866); the choices a team has. */
+export const CLOSED_WORKDAY_HOURS = [48, 168, 336, 720] as const;
+export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 
 /** Settings an org or enterprise can hold; `allowAutoJoin` has no team-level value. */
 export type DefaultSettingKey =
@@ -1556,7 +1647,10 @@ export interface Team {
   sourcePrefixes: SourcePrefix[];
   /** Plain booleans, kept for app versions that predate `resolvedSettings`. */
   settings: Record<TeamSettingKey, boolean>;
-  resolvedSettings: Record<TeamSettingKey, ResolvedSetting>;
+  resolvedSettings: Record<TeamSettingKey, ResolvedSetting> & {
+    /** Absent from a server that predates it. */
+    huddleClosedWorkdayHours?: ResolvedSetting<ClosedWorkdayHours>;
+  };
   createdAt: string;
   updatedAt: string | null;
 }
@@ -1637,7 +1731,12 @@ export const teamApi = {
     wormholeCall<{ team: Team }>('teams.rename', { teamId: id, newName }).then((r) => r.team),
 
   /** `true`/`false` sets a setting on the team; `null` resets it to the inherited value. */
-  updateSettings: (id: string, settings: Partial<Record<TeamSettingKey, boolean | null>>) =>
+  updateSettings: (
+    id: string,
+    settings: Partial<Record<TeamSettingKey, boolean | null>> & {
+      huddleClosedWorkdayHours?: ClosedWorkdayHours | null;
+    },
+  ) =>
     wormholeCall<{ team: Team }>('teams.updateSettings', { teamId: id, ...settings }).then(
       (r) => r.team,
     ),
@@ -1731,6 +1830,36 @@ export interface ClockEvent {
   endTime: number | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
+  /**
+   * Today's plan's revision — null before one is set. Read the plan through
+   * `clockApi.getPlan`; this is here to say it changed.
+   */
+  planRev?: number | null;
+  /** The Huddle workday this shift started in; its updates and wrap-up go there. Absent on older shifts. */
+  conversationId?: string;
+}
+
+/** An item of today's plan as shown: a ticket with its name and time this session, or a line of text. */
+export type SessionPlanItem =
+  | {
+      id: string;
+      ticketId: string;
+      /** `TH-12: Fix login` */
+      title: string;
+      checked: boolean;
+      /** Seconds of this ticket's closed stints this session; add the running one's from `runningSince`. */
+      seconds: number;
+      /** When its running stint started (epoch ms), or null when it isn't running. */
+      runningSince: number | null;
+    }
+  | { id: string; text: string; checked: boolean };
+
+/** Today's plan on the caller's open session (`clock.plan`). */
+export interface SessionPlan {
+  clockEventId: string;
+  /** False until the session has had a plan set. */
+  initialized: boolean;
+  items: SessionPlanItem[];
 }
 
 // ─── Timesheet change approvals ───────────────────────────────────────────────
@@ -1820,9 +1949,11 @@ export const clockApi = {
   /**
    * Clock in to a team. Returns the new clock event. `at`: when Clock in was
    * pressed (ms since the epoch), recorded when it's at most 30 minutes old.
+   * `dateKey`: the local date (YYYY-MM-DD), so the first clock-in of a day
+   * starts the team's Huddle workday.
    */
-  start: (teamId: string, planPostId?: string, at?: number) =>
-    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at }),
+  start: (teamId: string, planPostId?: string, at?: number, dateKey?: string) =>
+    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at, dateKey }),
 
   /** Clock out of a team. `at`: when Clock out was pressed, as for `start`. */
   stop: (teamId: string, at?: number) => wormholeCall<ClockEvent>('clock.stop', { teamId, at }),
@@ -1843,6 +1974,22 @@ export const clockApi = {
 
   /** Get the current user's active clock event (any team), or null. */
   getActive: (_userId?: string) => wormholeCall<ClockEvent | null>('clock.activeForUser', {}),
+
+  /** Today's plan on the caller's open session in a team, or null when clocked out there. */
+  getPlan: (teamId: string) => wormholeCall<SessionPlan | null>('clock.plan', { teamId }),
+
+  /**
+   * Set today's plan from its items in order. New items, and checks the edit
+   * changes, are announced in Huddle.
+   */
+  setPlan: (
+    teamId: string,
+    items: Array<{ ticketId: string } | { text: string; checked?: boolean }>,
+  ) => wormholeCall<SessionPlan>('clock.setPlan', { teamId, items }),
+
+  /** Check an item of today's plan off by hand, or uncheck it; announced in Huddle. */
+  checkPlanItem: (teamId: string, itemId: string, checked: boolean) =>
+    wormholeCall<SessionPlan>('clock.checkPlanItem', { teamId, itemId, checked }),
 
   /** The caller's latest completed sessions on a team, newest first. */
   getRecentSessions: (teamId: string, limit: number) =>
@@ -2006,6 +2153,21 @@ export const notificationApi = {
   agreeClockout: (clockEventId: string) =>
     wormholeCall<{ ok: boolean }>('clock.agreeAutoClockout', { clockEventId }),
 
+  /**
+   * Answer the shift-end reminder. The server deletes the reminder; 'disagree' also cancels the 8h
+   * auto clock-out. `clockEventId` lets the answer land even if the reminder row is already gone.
+   */
+  respondShiftReminder: (
+    notificationId: string,
+    action: 'agree' | 'disagree',
+    clockEventId?: string,
+  ) =>
+    wormholeCall<{ ok: boolean }>('clock.respondShiftReminder', {
+      notificationId,
+      action,
+      ...(clockEventId ? { clockEventId } : {}),
+    }),
+
   /** Send a test push notification to the requesting user's devices. */
   testPush: () => wormholeCall<{ ok: boolean }>('notifications.testPush', {}),
 };
@@ -2057,6 +2219,17 @@ export const notificationPrefsApi = {
     wormholeCall<NotificationPrefs>('notificationPrefs.update', { ...patch }),
 };
 
+/** A person's own ticket preferences (#915); null follows their team's setting. */
+export interface TicketPrefs {
+  autoStartFirstTicket: boolean | null;
+}
+
+export const ticketPrefsApi = {
+  get: () => wormholeCall<TicketPrefs>('ticketPrefs.get', {}),
+  /** Resolves to the updated preferences. */
+  update: (patch: TicketPrefs) => wormholeCall<TicketPrefs>('ticketPrefs.update', { ...patch }),
+};
+
 /** Identity-only reference to a ticket, independent of source (Huddle, Redmine, …). */
 export interface MyBoardRef {
   sourceId: string;
@@ -2068,6 +2241,8 @@ export interface MyBoardEntry extends MyBoardRef {
   addedAt: string;
   /** A Huddle ticket the caller can no longer see (deleted, or a team they left). */
   unavailable?: boolean;
+  /** Set when the entry is pinned; pins list in ascending order (#884). */
+  pinOrder?: number;
 }
 
 export const myBoardApi = {
@@ -2079,6 +2254,15 @@ export const myBoardApi = {
 
   removeMany: (refs: MyBoardRef[]) =>
     wormholeCall<{ removedCount: number }>('myBoard.removeMany', { refs }),
+
+  /** Pin a board entry after the pins already there. Only a board entry can be pinned. */
+  pin: (ref: MyBoardRef) => wormholeCall<{ pinned: boolean }>('myBoard.pin', { ref }),
+
+  /** Unpin a board entry; it stays on the board. */
+  unpin: (ref: MyBoardRef) => wormholeCall<{ pinned: boolean }>('myBoard.unpin', { ref }),
+
+  /** Make these the pins, in this order; every other board entry is unpinned. */
+  setPins: (refs: MyBoardRef[]) => wormholeCall<{ pinned: number }>('myBoard.setPins', { refs }),
 };
 
 // ─── Attachments ──────────────────────────────────────────────────────────────
@@ -2496,8 +2680,23 @@ export const videoApi = {
    * finished video goes. The backend delivers it there once it lands.
    */
   reserve: (destination: PulseDestination) =>
-    wormholeCall<{ videoid: string; uploadToken: string }>('pulsevault.reserve', { destination }),
+    wormholeCall<PulseReservation>('pulsevault.reserve', { destination }),
 };
+
+/**
+ * One reserved Pulse upload (`videoid`, `uploadToken`). For a destination
+ * Pulse keeps a draft for (a ticket, a team's Huddle, a plan…), also what its
+ * link tells Pulse: `label`, the place's name there, and for some `name`, what
+ * a new recording made from the link is called. `ref`, the place's key, is
+ * signed into the token, where Pulse reads it; it is never put on the link.
+ */
+export interface PulseReservation {
+  videoid: string;
+  uploadToken: string;
+  ref?: string;
+  label?: string;
+  name?: string;
+}
 
 // ─── Media Library ────────────────────────────────────────────────────────────
 
@@ -3007,6 +3206,68 @@ export const githubApi = {
 
   disconnect: (): Promise<GitHubLinkStatus> =>
     wormholeCall<GitHubLinkStatus>('github.disconnect', {}),
+};
+
+/** The member's GitHub connection (#873), made in one click from Settings → Sources. */
+export interface GitHubSourceConnection {
+  /** This TimeHuddle has an OAuth app to connect through. */
+  configured: boolean;
+  connected: boolean;
+  /** GitHub stopped accepting the token: connect again. */
+  rejected: boolean;
+  login: string | null;
+  /** The accounts and organizations the member brings issues from; null for all of them. */
+  owners: string[] | null;
+}
+
+/** A GitHub account or organization the member can bring issues from. */
+export interface GitHubOwner {
+  login: string;
+  /** The member's own account. */
+  own: boolean;
+}
+
+/** An issue found on a connected source, with the member's tickets carrying its address. */
+export interface SourceSearchIssue extends RedmineIssue {
+  url: string;
+  /** Its own ID, where the source names one (`pulse-223`). */
+  ref?: string;
+  pull?: boolean;
+  tickets: { id: string; teamId: string }[];
+}
+
+export interface SourceSearchAnswer {
+  host: string;
+  prefix: string;
+  type: string;
+  /** The source was slow or refused: it found nothing, rather than nothing to find. */
+  failed: boolean;
+  /** Why it failed, when that was its rate limit. */
+  rateLimited?: boolean;
+  issues: SourceSearchIssue[];
+}
+
+export const sourcesApi = {
+  /** What `query` finds on the member's connected GitHub; what's assigned to them with none. */
+  search: (query: string): Promise<{ servers: SourceSearchAnswer[] }> =>
+    wormholeCall('sources.search', { query }),
+  github: (): Promise<GitHubSourceConnection> => wormholeCall('sources.github', {}),
+  /** Where to send the browser to connect GitHub; it comes back with `?github_connect=`. */
+  githubConnectUrl: async (): Promise<string> => {
+    const { token } = await wormholeCall<{ token: string }>('sources.githubConnectToken', {});
+    return `${METEOR_BASE_URL}/auth/github?${new URLSearchParams({ connect: token })}`;
+  },
+  /** Finish the GitHub connection, as the user who started it. */
+  confirmGithub: (code: string): Promise<GitHubSourceConnection> =>
+    wormholeCall('sources.confirmGithub', { code }),
+  /** Remove the GitHub connection; its token is revoked at GitHub. */
+  disconnectGithub: (): Promise<GitHubSourceConnection> =>
+    wormholeCall('sources.disconnectGithub', {}),
+  /** The GitHub accounts and organizations the member can bring issues from. */
+  githubOwners: (): Promise<{ owners: GitHubOwner[] }> => wormholeCall('sources.githubOwners', {}),
+  /** Bring GitHub issues only from `owners`; null or empty for all of them. */
+  setGithubOwners: (owners: string[] | null): Promise<{ owners: string[] | null }> =>
+    wormholeCall('sources.setGithubOwners', { owners }),
 };
 
 export const redmineApi = {

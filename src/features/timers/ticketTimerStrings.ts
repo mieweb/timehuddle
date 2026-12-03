@@ -25,6 +25,9 @@ export const ticketTimerText = {
   stop: 'Stop timer',
   startLabel: (label: string) => `Start a timer on ${label}`,
   stopLabel: (label: string) => `Stop the timer on ${label}`,
+  /** The time beside a "Working on …" update in Huddle. */
+  workingTimeLabel: (label: string, running: boolean) =>
+    running ? `Time on ${label}, running` : `Time on ${label}, stopped`,
   /**
    * The start button of a ticket that is not on My Board: starting puts it
    * there, so the button says so before it is pressed.
@@ -129,4 +132,16 @@ export const ticketTimerText = {
   /** The entry exists, but its read-back did not confirm it. */
   redmineSentUnverified: (issue: string, reason: string) =>
     `Time on ${issue} went to Redmine, but: ${reason}. Check the entry in Redmine.`,
+};
+
+/** Settings → Ticket preferences (#915). */
+export const ticketPrefsText = {
+  autoStartTitle: 'Auto start first ticket when session starts',
+  autoStartDescription: 'Clocking in with a plan starts the timer on its first ticket.',
+  autoStartSwitchLabel: 'Toggle starting the first ticket in my plan when I clock in',
+  ownChoice: 'Your choice',
+  followingTeam: (team: string) => `Following ${team}'s setting`,
+  followingDefault: 'Default',
+  useTeamSetting: "Use team's setting",
+  saveFailed: 'Could not save your ticket preferences. Try again.',
 };

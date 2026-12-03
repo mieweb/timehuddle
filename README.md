@@ -232,6 +232,65 @@ Each user then connects their own account in **Settings → Redmine**.
 
 ## Development
 
+### Run branches side by side
+
+From a Git worktree, `npm run branch` uses the checked-out branch for both the app and the server.
+Each folder runs at most one frontend and one backend. Run `npm run branch -- status` to see
+the live addresses, including servers started with the ordinary development commands.
+One [configuration resolver](scripts/branch-dev-config.mjs) supplies the ports, web and API origins,
+iOS bundle ID, display name and URL scheme. A short hash distinguishes names such as
+`feature/pulse` and `feature-pulse`. Linked worktrees share a port registry in Git's common
+directory, so restarting a branch reuses its addresses.
+
+Use Node 24, a running local Docker engine and Meteor. In a fresh app worktree run `npm ci`.
+In a server worktree also run `git submodule update --init vendor/meteor-wormhole` and
+`npm ci --prefix meteor-backend`.
+
+```bash
+npm run branch -- status           # show what is running in the selected folders
+npm run branch -- config           # show reserved branch ports and app build settings
+npm run branch -- server           # start Meteor and a dedicated Mongo replica set
+npm run branch -- web              # start the frontend, including its Pulse return pages
+npm run branch -- ios --simulator   # build the app for Simulator
+npm run branch -- ios              # build for iPhone using local signing assets
+```
+
+To test your current app branch against the server from the `main` worktree, select it once
+for this shell with `export TIMEHUDDLE_DEV_SERVER=main` and run the same commands. Use
+`unset TIMEHUDDLE_DEV_SERVER` to switch back. For one command you can also pass
+`--app feature/pulse --server main`. Both branches must be checked out. For native builds,
+the selected app branch must include the branch-build changes.
+
+Each app/server pair gets its own Home Screen app, deep-link scheme and browser origin.
+To switch the frontend in a folder to another backend, stop its current frontend first.
+Use `stop-web` with the original pairing for branch-managed frontends, or stop the original
+development command for a manually started frontend. Separate worktrees can run concurrently.
+Run Playwright's dedicated test frontend in a separate worktree when keeping a development
+frontend running during the tests.
+When the native app opens Pulse from a ticket, it sends `<scheme>://open/app/tickets/<id>`
+in the proposed `nativeReturn` field, preserving the team query when present. Opening that
+callback after an upload requires [Pulse support](https://github.com/mieweb/pulse/issues/347).
+A phone browser sends the ticket's web address in `return`. Desktop QR links omit both fields.
+
+Each server branch owns its Mongo data,
+uploads and recordings. Apps targeting the same server see the same records. Server-generated
+links such as password resets use that server branch's own frontend origin.
+
+The default host is a private IPv4 address on this machine. Set `TIMEHUDDLE_DEV_HOST` or
+pass `--host` to select the interface reachable from your phone. Use `127.0.0.1` for
+Mac/Simulator-only runs. A wildcard development provisioning profile can sign every branch
+app on the same team. The local iPhone build omits the push entitlement so the wildcard works.
+Use a development role or password for native branch sign-in. Branch builds have OTA updates
+disabled and stage Xcode inputs and outputs in their own directory. The `ios` command
+prints the built app's path.
+
+```bash
+npm run branch -- stop-web         # stop this pair's frontend
+npm run branch -- stop-server      # stop this server for all its clients, retaining its data
+```
+
+Stop the branch's services before removing its worktree.
+
 ### Commands
 
 ```bash
@@ -251,6 +310,7 @@ npm run test:unit     # Vitest unit tests (run once)
 npm test              # Playwright end-to-end tests
 npm run test:all      # Unit + e2e — the full gate
 npm run test:watch    # Vitest watch mode
+npm run e2e:pulse-links  # Pulse links against a running backend — see tests/pulse-links/
 
 # Production
 npm run build         # Vite production build → dist/
@@ -272,6 +332,62 @@ npm run dev:android       # run the Android app against your local backend
 npm run testflight:ios    # build + sync for TestFlight
 npm run ota:testflight    # publish an over-the-air update to the testflight channel
 ```
+
+### Android releases
+
+The Android app is `com.mieweb.timehuddle` on Google Play. Most changes never need a store release:
+
+| Change                                                               | How it ships                                                                                                 |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Web code only (`src/`, styles, release notes)                        | **OTA.** Every push to `main` publishes the bundle ([`ota-publish.yml`](.github/workflows/ota-publish.yml)). |
+| Native (manifest, permissions, Capacitor plugins or upgrades, icons) | **Play Store release** with [`play-store.yml`](.github/workflows/play-store.yml), below.                     |
+
+Devices only take an OTA bundle whose version is newer than the installed app's `versionName`, so
+bump `package.json` before merging a bundle production devices should pick up.
+
+**Shipping a Play Store release**
+
+1. Merge the native change to `main`.
+2. Actions → **Play Store Build** → Run workflow on `main`, then pick:
+   - **track** — `internal` to try it first, `production` for everyone
+   - **release_status** — `completed` goes live on that track; `draft` waits for you in Play Console
+   - **version_code** — leave empty
+3. Check the release in [Play Console](https://play.google.com/console), and promote it from
+   `internal` to `production` when it's ready.
+
+**Versions**
+
+- `versionName` is read from `package.json` `version` by `android/app/build.gradle`. Never edit it there.
+- `versionCode` is the workflow's run number + 1, passed in as `ANDROID_VERSION_CODE`. Play rejects
+  a code it has seen before, so only fill in **version_code** to skip past one. Local builds use `1`.
+
+**Signing**
+
+The workflow signs with the upload key from the `production` environment's secrets
+(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`)
+and uploads with `GOOGLE_PLAY_JSON_KEY_BASE64`. Google re-signs for the store (Play App Signing). The
+upload keystore is backed up in the team password manager. If it is ever lost, reset the upload
+key from Play Console rather than creating a new app.
+
+To build a signed bundle by hand, prefer the workflow; a manual bundle needs a `versionCode` Play has
+not seen, and Gradle reads it from the environment of whatever starts it:
+
+1. In Play Console → **App bundle explorer**, find the highest version code, and use one higher.
+2. Quit Android Studio, then start it from a terminal with the code, so its Gradle builds inherit it:
+
+   ```bash
+   npm run build:android:prod
+   ANDROID_VERSION_CODE=<code> "/Applications/Android Studio.app/Contents/MacOS/studio" android
+   ```
+
+   Opening it from the Dock or with `npx cap open android` leaves the variable out, and the bundle
+   gets `versionCode` 1, which Play rejects.
+
+3. **Build → Generate Signed App Bundle**, and upload it in Play Console, which shows the bundle's
+   version code before you roll it out.
+
+The workflow's next run would then pick `run_number + 1`, which may be lower than the code you used,
+so fill in **version_code** on that run with a higher one.
 
 ### Seeds
 

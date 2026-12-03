@@ -282,6 +282,51 @@ describe('reset to inherited', () => {
   });
 });
 
+describe('how long a closed workday takes posts', () => {
+  const closedWorkdayHours = async () =>
+    (await wormhole<TeamsList>('teams.list', {}, jwts.teamAdmin)).result.teams.find(
+      (t) => t.id === teamId.toHexString(),
+    )!.resolvedSettings as unknown as { huddleClosedWorkdayHours: { value: number; source: string } };
+
+  it('is two weeks until a team admin picks one of the choices, and can be reset', async () => {
+    expect((await closedWorkdayHours()).huddleClosedWorkdayHours).toMatchObject({
+      value: 336,
+      source: 'system',
+    });
+    const set = await wormhole(
+      'teams.updateSettings',
+      { teamId: teamId.toHexString(), huddleClosedWorkdayHours: 48 },
+      jwts.teamAdmin,
+    );
+    expect(set.ok).toBe(true);
+    expect((await closedWorkdayHours()).huddleClosedWorkdayHours).toMatchObject({
+      value: 48,
+      source: 'team',
+    });
+    await wormhole(
+      'teams.updateSettings',
+      { teamId: teamId.toHexString(), huddleClosedWorkdayHours: null },
+      jwts.teamAdmin,
+    );
+    expect((await closedWorkdayHours()).huddleClosedWorkdayHours.value).toBe(336);
+  });
+
+  it('refuses a value that is not a choice, and a member changing it', async () => {
+    const odd = await wormhole(
+      'teams.updateSettings',
+      { teamId: teamId.toHexString(), huddleClosedWorkdayHours: 100 },
+      jwts.teamAdmin,
+    );
+    expect(odd.ok).toBe(false);
+    const byMember = await wormhole(
+      'teams.updateSettings',
+      { teamId: teamId.toHexString(), huddleClosedWorkdayHours: 48 },
+      jwts.member,
+    );
+    expect(byMember.ok).toBe(false);
+  });
+});
+
 describe('permissions', () => {
   it('a plain member cannot change org settings', async () => {
     const res = await wormhole(
@@ -420,6 +465,7 @@ describe('teams.byUser publication', () => {
     });
     expect(published(teamId)?.settings).toEqual({
       requirePlanForClock: false,
+      autoStartFirstTicket: false,
       autoAcceptJoins: false,
     });
     expect(published(ownValueTeamId)?.resolvedSettings).toMatchObject({

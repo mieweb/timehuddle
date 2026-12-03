@@ -14,11 +14,14 @@ import {
   UsersIcon,
   type LucideIcon,
 } from '@mieweb/ui';
+// @mieweb/ui has no ticket icon; Lucide's own, the same set it uses.
+import { Ticket as TicketIcon } from 'lucide-react';
 
 export type SettingsSectionId =
   | 'profile'
   | 'appearance'
   | 'notifications'
+  | 'tickets'
   | 'api'
   | 'integrations'
   | 'activity'
@@ -57,15 +60,22 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
     icon: BellIcon,
   },
   {
+    id: 'tickets',
+    label: 'Ticket preferences',
+    description: 'How ticket timers start for you.',
+    icon: TicketIcon,
+  },
+  {
     id: 'api',
     label: 'API tokens',
     description: 'Tokens for TimeHarbor and your own scripts.',
     icon: KeyIcon,
   },
   {
+    // Still `integrations` in the URL, so existing links keep working (#873).
     id: 'integrations',
-    label: 'Integrations',
-    description: 'Your Redmine connection.',
+    label: 'Sources',
+    description: 'Your Redmine and GitHub connections.',
     icon: LinkIcon,
   },
   {
@@ -77,7 +87,7 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'account',
     label: 'Account and privacy',
-    description: 'Sign-in, password and deleting your account.',
+    description: 'Sign-in, password, terms of use and deleting your account.',
     icon: ShieldIcon,
   },
 ];

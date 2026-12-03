@@ -3,7 +3,7 @@
  *
  * The feed is a SuperChatInbox, and the Huddle page only shows its own rich
  * composer for a team's very first post. The full composer (MarkdownEditor +
- * the Photo/Video/Doc/Pulse/Ticket/@Mention bar) lives on the Clock tab as the
+ * the Media/Ticket bar, `@` typed for mentions) lives on the Clock tab as the
  * plan-before-clock-in composer, so the composer specs drive that one: turn the
  * shared team's plan gate on, write the plan, post it (which clocks in), then
  * find the post in the inbox by its unique body text.
@@ -165,7 +165,7 @@ export async function openPostInInbox(
 /** Pick how the inbox groups posts into conversations. */
 export async function groupInboxBy(
   page: Page,
-  option: 'Session' | 'Day' | 'Person' | 'Ticket',
+  option: 'All' | 'Conversation' | 'Session' | 'Author' | 'Ticket',
 ): Promise<void> {
   await page.getByRole('button', { name: /^Group by:/ }).click();
   await page.getByRole('menuitem', { name: option }).click();
@@ -287,6 +287,56 @@ export async function insertPost(params: {
   return insertedId.toHexString();
 }
 
+/**
+ * A closed workday dated `dateKey` (#866) holding one post by `userId`,
+ * straight into the test DB — one conversation thread per call. Pair with
+ * {@link deleteWorkdayPost}.
+ */
+export async function seedWorkdayPost(params: {
+  teamId: string;
+  userId: string;
+  text: string;
+  dateKey: string;
+}): Promise<{ postId: string; workdayId: string }> {
+  const { ObjectId } = await import('mongodb');
+  const workdayId = new ObjectId();
+  const postId = new ObjectId();
+  const createdAt = new Date();
+  await withDb(async (db) => {
+    await db.collection('huddleConversations').insertOne({
+      _id: workdayId,
+      teamId: params.teamId,
+      kind: 'workday',
+      dateKey: params.dateKey,
+      startedAt: null,
+      closedAt: createdAt,
+      createdAt,
+    });
+    await db.collection('huddlePosts').insertOne({
+      _id: postId,
+      teamId: params.teamId,
+      userId: params.userId,
+      content: { text: params.text, mentions: [] },
+      attachments: [],
+      likes: [],
+      commentCount: 0,
+      postDate: params.dateKey,
+      conversationId: workdayId.toHexString(),
+      createdAt,
+      updatedAt: createdAt,
+    });
+  });
+  return { postId: postId.toHexString(), workdayId: workdayId.toHexString() };
+}
+
+export async function deleteWorkdayPost(ids: { postId: string; workdayId: string }): Promise<void> {
+  const { ObjectId } = await import('mongodb');
+  await withDb(async (db) => {
+    await db.collection('huddlePosts').deleteOne({ _id: new ObjectId(ids.postId) });
+    await db.collection('huddleConversations').deleteOne({ _id: new ObjectId(ids.workdayId) });
+  });
+}
+
 export async function deletePost(postId: string): Promise<void> {
   const { ObjectId } = await import('mongodb');
   await withDb((db) => db.collection('huddlePosts').deleteOne({ _id: new ObjectId(postId) }));
@@ -297,23 +347,24 @@ export async function deleteClockSession(clockEventId: string): Promise<void> {
   await withDb((db) => db.collection('clockevents').deleteOne({ _id: new ObjectId(clockEventId) }));
 }
 
+/** The composer's one Media file input (photos, videos and documents). */
+export function mediaInput(page: Page) {
+  return page.locator(
+    'input[type="file"][aria-label="Choose photos, videos or documents to attach"]',
+  );
+}
+
 /**
- * Attach a file through one of the composer's hidden file inputs and wait for
- * its chip to appear.
+ * Attach a file through the composer's hidden Media input and wait for its
+ * chip to appear.
  *
  * `setInputFiles` on the hidden input rather than clicking the visible button
  * first: the click only forwards to the same input, and a real OS file dialog
  * isn't drivable anyway.
  */
 export async function attachFile(page: Page, kind: 'image' | 'doc' | 'video'): Promise<void> {
-  const accept = {
-    image: 'input[type="file"][accept="image/*"]',
-    doc: 'input[type="file"][accept=".pdf,.doc,.docx,.txt"]',
-    video: 'input[type="file"][aria-label="Choose a video to attach"]',
-  }[kind];
-
   const chipsBefore = await attachmentChipCount(page);
-  await page.locator(accept).setInputFiles(FIXTURE[kind]);
+  await mediaInput(page).setInputFiles(FIXTURE[kind]);
 
   // Video goes through a TUS upload of a ~770KB fixture, which is slower than
   // the single multipart POST images and docs take.
@@ -441,34 +492,33 @@ export async function pasteText(page: Page, text: string): Promise<void> {
   }, text);
 }
 
-/** Pick a team member in the @Mention menu. */
+/** Type `@` in the plan editor and pick a teammate from the suggestions. */
 export async function mentionMember(page: Page, memberName: string): Promise<void> {
-  await page.getByRole('button', { name: '@Mention', exact: true }).click();
-  await page.getByTestId('mention-menu').waitFor({ state: 'visible', timeout: 10000 });
+  const editor = composerEditor(page);
+  await editor.click();
+  await editor.press('End');
+  await page.keyboard.type(' @');
   await page
-    .getByTestId('mention-menu')
-    .getByRole('menuitem')
+    .getByRole('listbox', { name: 'People' })
+    .getByRole('option')
     .filter({ hasText: memberName })
     .first()
-    .click();
-  await expect(page.locator(`button[aria-label="Remove mention of ${memberName}"]`)).toBeVisible();
+    .dispatchEvent('mousedown');
+  await expect(editor).toContainText(`@${memberName.split(' ')[0]}`);
 }
 
-/** Pick a ticket in the Ticket menu, searching by title. */
+/**
+ * Pick a ticket with the Ticket button: it types `#` at the caret, and the
+ * `#` list searches what's typed after it — the title's last word, since the
+ * list matches up to the first space. The Clock page and the Huddle message
+ * box both write the pick into the text as a link.
+ */
 export async function attachTicket(page: Page, ticketTitle: string): Promise<void> {
   await page.getByRole('button', { name: 'Ticket', exact: true }).click();
-  await page.getByTestId('ticket-picker-menu').waitFor({ state: 'visible', timeout: 10000 });
-  await page.getByPlaceholder('Search tickets...').fill(ticketTitle);
-  await page
-    .getByTestId('ticket-picker-menu')
-    .getByRole('menuitem')
-    .filter({ hasText: ticketTitle })
-    .first()
-    .click();
-  // The chip names the ticket by title, not its database id (#733).
-  await expect(
-    page.getByRole('button', { name: `Remove ticket ${ticketTitle}`, exact: true }),
-  ).toBeVisible();
+  await page.keyboard.type(ticketTitle.split(' ').pop()!, { delay: 10 });
+  const list = page.getByRole('listbox', { name: 'Tickets' });
+  await list.getByRole('option').filter({ hasText: ticketTitle }).first().click();
+  await expect(list).toBeHidden();
 }
 
 /**

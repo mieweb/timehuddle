@@ -34,8 +34,9 @@ import {
   clockOut,
   composerEditor,
   findPostByText,
-  getUserIdByEmail,
   holdUploadResponses,
+  mediaInput,
+  getUserIdByEmail,
   mentionMember,
   openComposer,
   openPostInInbox,
@@ -95,9 +96,19 @@ test.describe('Huddle composer — individual actions', () => {
     await composerEditor(page).fill(planText);
     await page.route('**/api/clock_activeForUser*', (route) => route.abort());
     await postButton(page).click();
-    // The button is briefly disabled while posting too, so check the text first.
-    await expect(composerEditor(page)).not.toContainText(planText, { timeout: 30000 });
-    await expect(postButton(page)).toBeDisabled();
+    // The live clock feed may still tell the page it's clocked in, so it moves
+    // on to the wrap-up; otherwise the plan composer must be left empty. The
+    // button is briefly disabled while posting too, so check the text first.
+    await expect(async () => {
+      if (await postButton(page).count()) {
+        await expect(composerEditor(page)).not.toContainText(planText, { timeout: 1000 });
+        await expect(postButton(page)).toBeDisabled({ timeout: 1000 });
+      } else {
+        await expect(page.getByRole('heading', { name: 'What did you work on?' })).toBeVisible({
+          timeout: 1000,
+        });
+      }
+    }).toPass({ timeout: 30000 });
 
     await page.unroute('**/api/clock_activeForUser*');
     await page.reload();
@@ -147,15 +158,41 @@ test.describe('Huddle composer — individual actions', () => {
     expect(await fetchStatus(page, (await link.getAttribute('href'))!)).toBe(200);
   });
 
-  test('posts with an @mention of a teammate', async ({ page }) => {
+  test('typing @ writes a teammate into the plan', async ({ page }) => {
     const postText = `Mention post ${Date.now()}`;
     await composerEditor(page).fill(postText);
     await mentionMember(page, TEST_USERS.member1.name);
     await submitPost(page);
 
+    // A picked teammate is a profile link, so the mention names exactly them
+    // even though every seeded user's first name is "Test".
     await openPostInInbox(page, postText);
+    const memberId = await getUserIdByEmail(TEST_USERS.member1.email);
     const stored = await findPostByText(postText);
-    expect(stored?.content.mentions).toContain(await getUserIdByEmail(TEST_USERS.member1.email));
+    expect(stored?.content.text).toContain(`/app/profile/${memberId}`);
+    expect(stored?.content.mentions).toEqual([memberId]);
+  });
+
+  test('a ticket picked with # goes on its own line, and typing goes on below it', async ({
+    page,
+  }) => {
+    // One word: the `#` list matches up to the first space.
+    const title = `OwnLine${Date.now()}`;
+    await createTicket(page, title);
+    await openComposer(page);
+
+    await composerEditor(page).fill('Plan first');
+    await page.keyboard.type(` #${title}`, { delay: 10 });
+    await page.getByRole('option', { name: new RegExp(title) }).click();
+    await page.keyboard.type('after', { delay: 10 });
+
+    const lines = composerEditor(page).locator('p');
+    await expect(lines).toHaveCount(3);
+    await expect(lines.nth(0)).toHaveText('Plan first');
+    await expect(lines.nth(1).getByRole('link')).toContainText(title);
+    await expect(lines.nth(2)).toHaveText('after');
+
+    await deleteTicket(page, title);
   });
 
   test('a removed attachment is left out of the post', async ({ page }) => {
@@ -196,7 +233,7 @@ test.describe('Huddle composer — individual actions', () => {
     await deleteTicket(page, ticketTitle);
   });
 
-  test('posts with several tickets attached, each once', async ({ page }) => {
+  test('posts with several tickets as plan items, each once', async ({ page }) => {
     const titles = [`First Ticket ${Date.now()}`, `Second Ticket ${Date.now()}`];
     for (const title of titles) await createTicket(page, title);
     await openComposer(page);
@@ -204,32 +241,34 @@ test.describe('Huddle composer — individual actions', () => {
     const postText = `Multi-ticket post ${Date.now()}`;
     await composerEditor(page).fill(postText);
     for (const title of titles) await attachTicket(page, title);
-    for (const title of titles) {
-      await expect(
-        page.getByRole('button', { name: `Remove ticket ${title}`, exact: true }),
-      ).toBeVisible();
-    }
-
-    // A ticket already attached is marked in the picker and can't be added again.
-    await page.getByRole('button', { name: 'Ticket', exact: true }).click();
-    await page.getByPlaceholder('Search tickets...').fill(titles[0]);
-    await expect(
-      page.getByTestId('ticket-picker-menu').getByRole('menuitem').filter({ hasText: titles[0] }),
-    ).toBeDisabled();
-    await page.keyboard.press('Escape');
+    const ticketLink = (title: string) =>
+      composerEditor(page).getByRole('link').filter({ hasText: title });
+    for (const title of titles) await expect(ticketLink(title)).toBeVisible();
 
     await submitPost(page);
 
-    // The wrap-up starts with the plan's tickets, named by title; dropping one
-    // keeps the other. Seeded like this it opens expanded, chips showing.
-    for (const title of titles) {
-      await expect(
-        page.getByRole('button', { name: `Remove ticket ${title}`, exact: true }),
-      ).toBeVisible();
-    }
+    // The wrap-up opens on the plan, its ticket items included; deleting one's
+    // line drops that ticket and keeps the other.
+    for (const title of titles) await expect(ticketLink(title)).toBeVisible();
     const stored = (await findPostByText(postText)) as { ticketIds?: string[] } | null;
     expect(stored?.ticketIds).toHaveLength(2);
-    await page.getByRole('button', { name: `Remove ticket ${titles[0]}`, exact: true }).click();
+    // A ticket is a chip alone on its line, and a chip takes no caret: click
+    // the line's end and Backspace removes it whole. The wrap-up editor can
+    // miss a caret placed the instant it appears, so the gesture is retried
+    // until the chip is gone.
+    const chipLine = composerEditor(page)
+      .locator('p')
+      .filter({ has: page.getByRole('link').filter({ hasText: titles[0] }) });
+    await expect(async () => {
+      if ((await ticketLink(titles[0]).count()) > 0) {
+        const box = (await chipLine.boundingBox())!;
+        await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+        await page.waitForTimeout(300);
+        await page.keyboard.press('Backspace');
+      }
+      await expect(ticketLink(titles[0])).toHaveCount(0, { timeout: 1000 });
+    }).toPass({ timeout: 15000 });
+    await expect(ticketLink(titles[1])).toBeVisible();
     await page.getByRole('button', { name: 'Clock out with a wrap-up' }).click();
     await expect(page.getByRole('button', { name: 'Clock in with a plan' })).toBeVisible({
       timeout: 30000,
@@ -271,7 +310,7 @@ test.describe('Huddle composer — combined actions', () => {
     await clockOut(page);
   });
 
-  test('posts photo + doc + video + mention + ticket in one post', async ({ page }) => {
+  test('posts photo + doc + video + @ mention + ticket in one post', async ({ page }) => {
     await loginAs(page, TEST_USERS.owner1);
     await selectSharedTestTeam(page);
 
@@ -301,7 +340,7 @@ test.describe('Huddle composer — combined actions', () => {
     await playPulseVideoCard(post);
     await expect(post).toContainText(ticketTitle);
     const stored = await findPostByText(postText);
-    expect(stored?.content.mentions).toContain(await getUserIdByEmail(TEST_USERS.member1.email));
+    expect(stored?.content.mentions).toEqual([await getUserIdByEmail(TEST_USERS.member1.email)]);
 
     await clockOut(page);
     await deleteTicket(page, ticketTitle);
@@ -328,9 +367,7 @@ test.describe('Huddle composer — upload progress', () => {
     await holdUploadResponses(page);
 
     await composerEditor(page).fill(`Upload progress ${Date.now()}`);
-    await page
-      .locator('input[type="file"][aria-label="Choose a video to attach"]')
-      .setInputFiles(FIXTURE.video);
+    await mediaInput(page).setInputFiles(FIXTURE.video);
 
     // The tile says how far it has got; the × cancels it while it's going up.
     await expect(page.getByRole('progressbar', { name: /^Uploading test-video\.mp4/ })).toBeVisible(
@@ -353,9 +390,7 @@ test.describe('Huddle composer — upload progress', () => {
 
     const postText = `Posted mid-upload ${Date.now()}`;
     await composerEditor(page).fill(postText);
-    await page
-      .locator('input[type="file"][aria-label="Choose a document to attach"]')
-      .setInputFiles(FIXTURE.doc);
+    await mediaInput(page).setInputFiles(FIXTURE.doc);
     await expect(page.getByRole('progressbar', { name: /^Uploading test-doc\.txt/ })).toBeVisible({
       timeout: 15000,
     });

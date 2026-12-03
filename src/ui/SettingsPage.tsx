@@ -35,6 +35,7 @@ import {
   checkPushNotificationStatus,
   isPushSupported,
   isNativePushRegistered,
+  isBranchIosPushDisabled,
   subscribeToPush,
   unsubscribeFromPush,
 } from '../lib/nativePush';
@@ -61,7 +62,10 @@ import { HuddleTeamLevelSettings } from '../features/notifications/HuddleTeamLev
 import { NotificationEventSettings } from '../features/notifications/NotificationEventSettings';
 import { NOTIFICATION_STRINGS } from '../features/notifications/notificationCopy';
 import { QuietTimeSettings } from '../features/notifications/QuietTimeSettings';
+import { TicketPreferences } from '../features/timers/TicketPreferences';
 import { OrganizationSettings } from '../features/org/OrganizationSettings';
+import { GitHubSourceCard } from '../features/settings/GitHubSourceCard';
+import { GITHUB_SOURCE_STRINGS } from '../features/settings/settingsCopy';
 import { TeamSettings, useManageableTeams } from '../features/settings/TeamSettings';
 import {
   canManageSelectedOrganization,
@@ -73,6 +77,8 @@ import { ActivityLog } from '../features/activity/ActivityLog';
 import { RedmineHiddenSuggestions } from '../features/tickets/redmine/RedmineHiddenSuggestions';
 import { invalidateSuggestionsCache } from '../features/tickets/redmine/useRedmineSuggestions';
 import { GitHubConnectionRow } from './GitHubConnectionRow';
+import { LEGAL_TEXT, PRIVACY_URL, TERMS_URL } from './legal';
+import { LegalLink } from './LegalLink';
 import { PROFILE_BIO_MAX, PROFILE_DISPLAY_NAME_MAX, PROFILE_WEBSITE_MAX } from '../lib/constants';
 import { useTeam } from '../lib/TeamContext';
 import { useBrand, BRANDS } from '../lib/useBrand';
@@ -184,8 +190,7 @@ const BrandSelector: React.FC = () => {
 
 const PushNotificationsSettings: React.FC = () => {
   const isNative = Capacitor.isNativePlatform();
-  // On native, push is always supported (via Capacitor plugin); on web, check browser APIs.
-  const [supported, setSupported] = useState(isNative);
+  const [supported, setSupported] = useState(isPushSupported);
   const [enabled, setEnabled] = useState(false);
   const [enableLoading, setEnableLoading] = useState(false);
   const [disableLoading, setDisableLoading] = useState(false);
@@ -194,6 +199,10 @@ const PushNotificationsSettings: React.FC = () => {
   const [serverHasVapid, setServerHasVapid] = useState<boolean | null>(isNative ? true : null);
 
   const refreshStatus = useCallback(async () => {
+    if (!isPushSupported()) {
+      setEnabled(false);
+      return;
+    }
     if (isNative) {
       try {
         const { receive } = await PushNotifications.checkPermissions();
@@ -203,18 +212,14 @@ const PushNotificationsSettings: React.FC = () => {
       }
       return;
     }
-    if (!isPushSupported()) {
-      setEnabled(false);
-      return;
-    }
     const st = await checkPushNotificationStatus();
     setEnabled(st.permission === 'granted' && st.subscribed && st.serverEnabled);
   }, [isNative]);
 
   useEffect(() => {
+    setSupported(isPushSupported());
     if (!isNative) {
       // On web, check if browser supports push APIs
-      setSupported(isPushSupported());
       // VAPID key is configured if the env var is present
       const vapidKey =
         (typeof import.meta !== 'undefined' &&
@@ -222,7 +227,6 @@ const PushNotificationsSettings: React.FC = () => {
         '';
       setServerHasVapid(vapidKey.length > 0);
     }
-    // On native, supported is already true from useState(isNative)
     void refreshStatus();
   }, [isNative]);
 
@@ -310,9 +314,11 @@ const PushNotificationsSettings: React.FC = () => {
           isNative ? NOTIFICATION_STRINGS.thisDevicePhone : NOTIFICATION_STRINGS.thisDeviceDesktop
         }
         hint={
-          supported
-            ? NOTIFICATION_STRINGS.thisDeviceHint
-            : 'Push notifications are not supported on this platform.'
+          isBranchIosPushDisabled()
+            ? NOTIFICATION_STRINGS.branchIosPushDisabled
+            : supported
+              ? NOTIFICATION_STRINGS.thisDeviceHint
+              : 'Push notifications are not supported on this platform.'
         }
       >
         <Switch
@@ -1052,6 +1058,19 @@ const AccountSettings: React.FC = () => {
       </Section>
 
       <Section>
+        <Row label={LEGAL_TEXT.terms} hint={LEGAL_TEXT.termsHint}>
+          <LegalLink href={TERMS_URL} name={LEGAL_TEXT.terms}>
+            {LEGAL_TEXT.view}
+          </LegalLink>
+        </Row>
+        <Row label={LEGAL_TEXT.privacy} hint={LEGAL_TEXT.privacyHint}>
+          <LegalLink href={PRIVACY_URL} name={LEGAL_TEXT.privacy}>
+            {LEGAL_TEXT.view}
+          </LegalLink>
+        </Row>
+      </Section>
+
+      <Section>
         <Row label="Sign out" hint="You will be returned to the login screen">
           <Button
             variant="danger"
@@ -1303,15 +1322,31 @@ export const SettingsPage: React.FC = () => {
         </Section>
       </>
     ),
+    tickets: (
+      <Section>
+        <TicketPreferences />
+      </Section>
+    ),
     api: (
       <Section>
         <ApiTokensManager />
       </Section>
     ),
     integrations: (
-      <Section title="Redmine" description="Link your personal Redmine account with your API key.">
-        <RedmineConnection />
-      </Section>
+      <>
+        <Section
+          title="Redmine"
+          description="Link your personal Redmine account with your API key."
+        >
+          <RedmineConnection />
+        </Section>
+        <Section
+          title={GITHUB_SOURCE_STRINGS.title}
+          description={GITHUB_SOURCE_STRINGS.description}
+        >
+          <GitHubSourceCard />
+        </Section>
+      </>
     ),
     activity: (
       <Section>
@@ -1429,7 +1464,10 @@ export const SettingsPage: React.FC = () => {
           size="xs"
           className={cn('settings-version px-2.5', section && 'max-md:hidden')}
         >
-          {SETTINGS_PAGE_STRINGS.version(APP_VERSION)} ·{' '}
+          <Button variant="link" size="sm" onClick={() => navigate('/app/about')}>
+            {SETTINGS_PAGE_STRINGS.version(APP_VERSION)}
+          </Button>{' '}
+          ·{' '}
           <Button variant="link" size="sm" onClick={() => navigate('/app/release-notes')}>
             {SETTINGS_PAGE_STRINGS.whatsNew}
           </Button>

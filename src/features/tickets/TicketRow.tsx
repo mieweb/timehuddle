@@ -8,7 +8,8 @@
  *
  * An open ticket leads with its timer button; a closed one has its purple mark
  * there instead. The My Board button sits at the row's end, beside the ⋮ menu,
- * which offers the same in words. Every other action is in that menu and gated
+ * which offers the same in words; a Huddle ticket's Pulse chip comes before it
+ * (`TicketPulseButton`), for a video straight from the list. Every other action is in that menu and gated
  * on `ticket.capabilities`, so a source cannot render a control it is unable
  * to perform (Redmine issues, for instance, are never deleted).
  */
@@ -32,19 +33,22 @@ import {
   DropdownSeparator,
   Tooltip,
 } from '@mieweb/ui';
-import { CircleUser, ClipboardCopy, ClipboardX } from 'lucide-react';
+import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react';
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
 import { useCopyLink } from '../../lib/useCopyLink';
 import { useRouter } from '../../ui/router';
 import { RowListItem } from '../../ui/RowList';
+import { TimePill } from '../../ui/TimePill';
 import { TimerToggleButton } from '../../ui/TimerToggleButton';
 
 import { ticketTimerText } from '../timers/ticketTimerStrings';
 
 import { BoardToggleButton } from './BoardToggleButton';
 import { FilterDropdown } from './FilterDropdown';
+import { TicketPulseButton } from './TicketPulseButton';
+import { useTodayPlanRow } from './todayPlanRows';
 import { boardText } from './boardStrings';
 import { outsideRefOf } from './ticketIds';
 import { useShowHuddleIds } from './useShowHuddleIds';
@@ -71,6 +75,12 @@ export interface TicketRowProps {
   boardKnown: boolean;
   boardLoading: boolean;
   onToggleBoard: (ticket: UnifiedTicket) => void;
+  /** On My Board every row is on it, so the row's own board button is left out; the menu still has it. */
+  hideBoardButton?: boolean;
+  /** Whether the ticket is among My Board's pins. */
+  pinned?: boolean;
+  /** Offered on My Board only: puts the ticket in Pinned, or back in the rest (#884). */
+  onTogglePin?: (ticket: UnifiedTicket) => void;
   onEditRequest: (ticket: UnifiedTicket) => void;
   onDeleteRequest: (ticket: UnifiedTicket) => void;
   onChangeStatusRequest: (ticket: UnifiedTicket) => void;
@@ -123,12 +133,17 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   boardKnown,
   boardLoading,
   onToggleBoard,
+  hideBoardButton = false,
+  pinned = false,
+  onTogglePin,
   onEditRequest,
   onDeleteRequest,
   onChangeStatusRequest,
 }) => {
   const [showHuddleIds] = useShowHuddleIds();
   const { navigate } = useRouter();
+  // Today's plan and the running timer, the same state the Clock page shows.
+  const planRow = useTodayPlanRow(ticket.key);
   const copyLink = useCopyLink();
   const { capabilities, status, externalUrl, assignees } = ticket;
   // "Only the creator edits" is Huddle's own rule. An external source enforces
@@ -167,6 +182,7 @@ export const TicketRow: React.FC<TicketRowProps> = ({
         </span>
       ) : (
         <TimerToggleButton
+          // The running time is the badge beside the title.
           isRunning={isTimerRunning}
           isLoading={timerLoading}
           disabled={timerDisabled || boardLoading}
@@ -217,6 +233,21 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   // One height for every badge: an outlined one is otherwise taller than a
   // filled one by its border. A minimum, so a label long enough to wrap grows
   // its badge instead of spilling out of it.
+  // Its time on a line of its own: ticking while it runs, and frozen while a
+  // ticket of today's plan waits.
+  const timeLine =
+    (isTimerRunning && planRow.runningSince !== null) || planRow.seconds !== null ? (
+      <TimePill
+        runningSince={isTimerRunning ? planRow.runningSince : null}
+        seconds={planRow.seconds ?? 0}
+        label={
+          isTimerRunning && planRow.runningSince !== null
+            ? boardText.timerRunning
+            : boardText.timerPaused
+        }
+      />
+    ) : null;
+
   const properties = (
     <span className="ticket-row-facts contents [&_[data-slot=badge]]:min-h-5 [&_[data-slot=badge]]:py-0">
       {/* Names, not avatars: initials alone say less, and there is no hover on a phone. */}
@@ -273,18 +304,24 @@ export const TicketRow: React.FC<TicketRowProps> = ({
     <>
       {/* The row's own actions, side by side: one group, as adjacent buttons are. */}
       <ButtonGroup orientation="horizontal" className="ticket-row-actions gap-1">
-        <BoardToggleButton
-          onBoard={onBoard}
-          isLoading={boardLoading}
-          // Not while this row's timer is starting: the start decides whether to
-          // add the ticket from where the board stood when it was pressed.
-          disabled={timerLoading || !boardKnown}
-          onClick={() => onToggleBoard(ticket)}
-          ariaLabel={
-            onBoard ? boardText.removeLabel(ticket.title) : boardText.addLabel(ticket.title)
-          }
-          className="h-8 w-8 shrink-0"
-        />
+        {/* A video for this ticket, straight from the list (Huddle tickets only). */}
+        {ticket.sourceId === 'huddle' && (
+          <TicketPulseButton ticketId={ticket.id} title={ticket.title} />
+        )}
+        {!hideBoardButton && (
+          <BoardToggleButton
+            onBoard={onBoard}
+            isLoading={boardLoading}
+            // Not while this row's timer is starting: the start decides whether to
+            // add the ticket from where the board stood when it was pressed.
+            disabled={timerLoading || !boardKnown}
+            onClick={() => onToggleBoard(ticket)}
+            ariaLabel={
+              onBoard ? boardText.removeLabel(ticket.title) : boardText.addLabel(ticket.title)
+            }
+            className="h-8 w-8 shrink-0"
+          />
+        )}
         {/* The same menu as the list header's: focus moves into it, the arrow
             keys walk it, Tab and Escape leave it, and a choice closes it. */}
         <FilterDropdown
@@ -319,6 +356,21 @@ export const TicketRow: React.FC<TicketRowProps> = ({
           >
             {onBoard ? boardText.remove : boardText.add}
           </DropdownItem>
+          {onTogglePin && onBoard && (
+            <DropdownItem
+              icon={
+                pinned ? (
+                  <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+                )
+              }
+              disabled={boardLoading}
+              onClick={() => onTogglePin(ticket)}
+            >
+              {pinned ? boardText.unpin : boardText.pin}
+            </DropdownItem>
+          )}
           {capabilities.openExternal && externalUrl && (
             <DropdownItem icon={<FontAwesomeIcon icon={faExternalLink} />} onClick={openExternal}>
               {`Open in ${SOURCE_LABELS[ticket.sourceId]}`}
@@ -374,6 +426,7 @@ export const TicketRow: React.FC<TicketRowProps> = ({
       }
       meta={meta}
       properties={properties}
+      footer={timeLine}
       actions={actions}
     />
   );
