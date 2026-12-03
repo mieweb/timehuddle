@@ -62,7 +62,7 @@ import {
   sameBillable,
   withCopiedChoices,
 } from './redmine-billable';
-import { billableDefinition } from './redmine-billable-field';
+import { billableDefinition, forgetBillableReads } from './redmine-billable-field';
 import { bustUserCaches } from './redmine-cache';
 import { createRateLimiter } from './rate-limit';
 import { removeUserIssuePrefs } from './redmine-prefs';
@@ -702,8 +702,9 @@ Meteor.methods({
     }
 
     // A new key, or a new instance, must not be served the previous one's
-    // activities, projects or members.
+    // activities, projects or members, nor what the old key could read of Billable.
     bustUserCaches(userId);
+    forgetBillableReads(userId);
 
     return statusFor(await RedmineLinks.findOneAsync({ userId }));
   },
@@ -719,6 +720,7 @@ Meteor.methods({
     // Re-linking with a key for a different Redmine account must not be served
     // the previous account's activities, projects or members.
     bustUserCaches(userId);
+    forgetBillableReads(userId);
     return statusFor(null);
   },
 

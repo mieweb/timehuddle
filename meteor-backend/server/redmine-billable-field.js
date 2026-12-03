@@ -8,15 +8,16 @@
  * server, and every other member's dropdown is built from what was kept.
  *
  * Until an administrator has connected, the dropdown offers the statuses seen
- * on recent time entries instead: those of every member's key on that server,
- * kept as they turn up, so one member's projects widen everyone's choices. A
- * status nobody has used yet waits for an administrator's read.
+ * on the recent time entries the member's own key can see. Those are never
+ * shared: without the definition, a field named Billable may be free text, and
+ * its words must not reach a member who cannot see the entries they came from.
+ * A status the member has not seen waits for an administrator's read.
  *
  * Kept per server, not per organization: the field belongs to the Redmine.
  */
 import { rawDb } from './collections';
 import { listCustomFields, listRecentBillables } from './redmine-client';
-import { addSeenBillables, billableDefinitionOf, seenDefinitionOf } from './redmine-billable';
+import { billableDefinitionOf, seenBillablesOf, seenDefinitionOf } from './redmine-billable';
 import { hostOf } from './ticket-ids';
 
 const DEFINITIONS = 'redmine_field_definitions';
@@ -50,16 +51,23 @@ async function readWithKey(userId, account, host, definitions) {
   return read;
 }
 
-/** What the user's key saw on recent entries, added to the server's, at most once an hour. */
-async function seenWithKey(userId, account, host, definitions, kept) {
+/**
+ * The statuses on the recent entries the user's key can see, read at most once
+ * an hour. Seeing none is not kept, so one entry logged in Redmine shows at the
+ * next preview.
+ */
+async function seenWithKey(userId, account, host) {
   const key = `${userId}|${host}|seen`;
-  if (reads.get(key)?.expiresAt > Date.now()) return kept;
-  const seen = addSeenBillables(kept, await listRecentBillables(account));
-  if (seen && seen !== kept) {
-    await definitions.updateOne({ _id: host }, { $set: { seen } }, { upsert: true });
-  }
-  reads.set(key, { expiresAt: Date.now() + READ_TTL_MS });
+  const kept = reads.get(key);
+  if (kept && kept.expiresAt > Date.now()) return kept.seen;
+  const seen = seenBillablesOf(await listRecentBillables(account));
+  if (seen) reads.set(key, { seen, expiresAt: Date.now() + READ_TTL_MS });
   return seen;
+}
+
+/** Forgets what the user's key read: a new key, or none, may read otherwise. */
+export function forgetBillableReads(userId) {
+  for (const key of reads.keys()) if (key.startsWith(`${userId}|`)) reads.delete(key);
 }
 
 /**
@@ -73,12 +81,9 @@ export async function billableDefinition(userId, account) {
     readable: false,
   }));
   if (read.readable) return read.billable;
-  // Read every time: what another member's key kept reaches everyone at once.
+  // Read every time: what an administrator's key kept reaches everyone at once.
   const kept = await definitions.findOne({ _id: host });
   // An administrator's read is the answer, even one that found no field to pick.
   if (kept && 'billable' in kept) return kept.billable;
-  const seen = await seenWithKey(userId, account, host, definitions, kept?.seen).catch(
-    () => kept?.seen,
-  );
-  return seenDefinitionOf(seen);
+  return seenDefinitionOf(await seenWithKey(userId, account, host).catch(() => null));
 }

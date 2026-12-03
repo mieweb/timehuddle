@@ -8,7 +8,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   BillableLookupIncomplete,
-  addSeenBillables,
   billableByIssue,
   billableDefinitionOf,
   billableFieldOf,
@@ -17,6 +16,7 @@ import {
   isAllowedBillable,
   isBillableValue,
   sameBillable,
+  seenBillablesOf,
   seenDefinitionOf,
   withCopiedChoices,
 } from '../server/redmine-billable';
@@ -377,21 +377,16 @@ describe('statuses seen on recent entries', () => {
   const seenOn = (...values: (string | string[])[]) =>
     values.map((value) => ({ ...STATUS, value }));
 
-  it('collects each status once, from the field in use, and keeps what was seen before', () => {
-    const before = { id: 3, name: 'Billable status', multiple: false, values: ['Internal Meeting'] };
+  it('collects each status once, from the field in use only', () => {
     const older = { id: 1, name: 'Billable', value: '1' };
-    expect(addSeenBillables(before, [...seenOn('Billable', 'Billable'), older])).toEqual({
+    expect(seenBillablesOf([...seenOn('Non-Billable', 'Billable', 'Billable'), older])).toEqual({
       id: 3,
       name: 'Billable status',
       multiple: false,
-      values: ['Billable', 'Internal Meeting'],
+      values: ['Billable', 'Non-Billable'],
     });
-  });
-
-  it('starts over when the newest entries use another field, and keeps the old when none has one', () => {
-    const before = { id: 1, name: 'Billable', multiple: false, values: ['1'] };
-    expect(addSeenBillables(before, seenOn('Non-Billable'))?.values).toEqual(['Non-Billable']);
-    expect(addSeenBillables(before, [])).toBe(before);
+    expect(seenBillablesOf(seenOn(['Billable', 'Internal Meeting']))?.multiple).toBe(true);
+    expect(seenBillablesOf([])).toBeNull();
   });
 
   it('offers the seen statuses as a required dropdown, Yes and No for a yes/no field', () => {

@@ -38,6 +38,7 @@ const DEFINITION_MEMBERS = [
   'wh-billable-picker@test.dev',
   'wh-billable-seen@test.dev',
   'wh-billable-seen-too@test.dev',
+  'wh-billable-reconnect@test.dev',
 ];
 
 type Outcome = {
@@ -593,22 +594,36 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
       const read = await preview(seenBy.jwt);
       expect(read.ok && read.result.rows[0]).toMatchObject({ billable: null, billableField: SEEN });
 
-      // Kept for the server: a member whose own entries show none gets them too.
-      recentEntries = [];
-      const member = await connectedMember(DEFINITION_MEMBERS[5]);
-      await loggedTime(FRESH_ISSUE, 10, member.userId);
-      const kept = await preview(member.jwt);
-      expect(kept.ok && kept.result.rows[0].billableField).toMatchObject(SEEN);
-
-      const none = await send(FRESH_ISSUE, {}, member.jwt);
+      const none = await send(FRESH_ISSUE, {}, seenBy.jwt);
       expect(none.result).toMatchObject({ ok: false, reason: 'billable-required' });
-      const unseen = await send(FRESH_ISSUE, { billableValue: 'Internal Meeting' }, member.jwt);
+      const unseen = await send(FRESH_ISSUE, { billableValue: 'Internal Meeting' }, seenBy.jwt);
       expect(unseen.result).toMatchObject({ ok: false, reason: 'invalid-billable' });
       expect(created).toHaveLength(0);
 
-      const picked = await send(FRESH_ISSUE, { billableValue: 'Non-Billable' }, member.jwt);
+      // Never shared: a member whose own key sees no status has no dropdown.
+      recentEntries = [];
+      const member = await connectedMember(DEFINITION_MEMBERS[5]);
+      await loggedTime(FRESH_ISSUE, 10, member.userId);
+      const other = await preview(member.jwt);
+      expect(other.ok && other.result.rows[0].billableField).toBeNull();
+
+      const picked = await send(FRESH_ISSUE, { billableValue: 'Non-Billable' }, seenBy.jwt);
       expect(picked.result).toMatchObject({ ok: true });
       expect(created[0].custom_fields).toEqual([{ id: 3, value: 'Non-Billable' }]);
+    });
+
+    it("reads the choices again with a new key, not an hour after the old one's refusal", async () => {
+      await (await getDb()).collection('redmine_field_definitions').deleteMany({});
+      const member = await connectedMember(DEFINITION_MEMBERS[6]);
+      await loggedTime(FRESH_ISSUE, 10, member.userId);
+      const before = await preview(member.jwt);
+      expect(before.ok && before.result.rows[0].billableField).toBeNull();
+
+      customFields = [DEFINITION];
+      const connected = await wormhole('redmine.connect', { apiKey: 'an-admin-key' }, member.jwt);
+      expect(connected.ok).toBe(true);
+      const after = await preview(member.jwt);
+      expect(after.ok && after.result.rows[0].billableField).toEqual(EXPECTED);
     });
 
     it("drops a copied status that belongs to another Billable field, so Redmine never refuses it", async () => {

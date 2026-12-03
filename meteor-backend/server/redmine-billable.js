@@ -78,17 +78,16 @@ export function billableDefinitionOf(customFields) {
 }
 
 /**
- * The statuses seen on recent entries, `{ id, name, multiple, values }`, with
- * those of `fields` added: Billable fields read off time entries, newest first.
- * The newest entry's field is the one in use; values of an older field under a
- * Billable name are not carried over, as Redmine would refuse them.
+ * The statuses seen on recent entries, `{ id, name, multiple, values }`, out of
+ * their Billable fields, newest first; null when none has one. The newest
+ * entry's field is the one in use: values of an older field under a Billable
+ * name are left out, as Redmine would refuse them.
  */
-export function addSeenBillables(seen, fields) {
+export function seenBillablesOf(fields) {
   const current = fields.find(Boolean);
-  if (!current) return seen;
-  const base = seen?.id === current.id ? seen : { id: current.id, values: [], multiple: false };
-  const values = new Set(base.values);
-  let multiple = base.multiple;
+  if (!current) return null;
+  const values = new Set();
+  let multiple = false;
   for (const field of fields) {
     if (field?.id !== current.id) continue;
     if (Array.isArray(field.value)) multiple = true;
