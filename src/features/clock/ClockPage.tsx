@@ -50,12 +50,9 @@ import { useRunningTicket } from '../../lib/useRunningTicket';
 import { ticketDetailPath } from '../tickets/sources/types';
 import { useComposerUploads } from '../huddle/useComposerUploads';
 import { UPLOAD_TEXT } from '../huddle/uploadText';
-import type { TicketRef } from '../huddle/useTicketSelection';
 import {
-  appendPlanItem,
   appendPlanTickets,
   firstPlanTicket,
-  planTicketItem,
   planTicketsAsChecklist,
   withChecks,
   planTicketName,
@@ -223,7 +220,6 @@ export const ClockPage: React.FC = () => {
   // ── Attach/ticket/mention controls — same action bar as the Huddle composer.
   // Tickets and mentions are written into the plan's text, which is the one
   // source of both: the ids posted are read back out of it (planItems). ──
-  const planTicketIds = useMemo(() => ticketIdsInText(text), [text]);
   const teamMentions = useTeamMentions(gateTeamId);
   const gateTeam = allTeams.find((t) => t.id === gateTeamId);
   // `@` offers teammates and `#` the team's tickets, inserted as chips and
@@ -344,9 +340,8 @@ export const ClockPage: React.FC = () => {
     };
   };
 
-  // A picked ticket is a new last item; the editor reloads `value`, so it shows at once.
-  // Adds `item` as the plan's last item, built from the editor's own text:
-  // the `text` mirror can lag the last keystroke (onChange is asynchronous),
+  // Rewrites the plan from the editor's own text (the editor reloads `value`,
+  // so it shows at once): the `text` mirror can lag the last keystroke (onChange is asynchronous),
   // and reloading the editor from it would drop that edit. Read again if the
   // mirror moves while reading, so an edit made meanwhile isn't lost either.
   const editPlan = async (update: (current: string) => string) => {
@@ -359,11 +354,6 @@ export const ClockPage: React.FC = () => {
     }
     setText(update(current));
     setComposerExpanded(true);
-  };
-  const appendToPlan = (item: string) => editPlan((current) => appendPlanItem(current, item));
-
-  const handleTicketSelect = (ticket: TicketRef) => {
-    void appendToPlan(planTicketItem({ id: ticket.id, name: planTicketName(ticket, gateTeam) }));
   };
 
   // ── Recent sessions — the user's last completed sessions on this team ──
@@ -1159,6 +1149,7 @@ export const ClockPage: React.FC = () => {
                 editor in, so it gets the full screen width. The bordered
                 card is a desktop treatment, from md: up. */}
             <div
+              data-ticket-composer
               className="clock-plan-composer relative flex flex-col gap-3 md:rounded-2xl md:border md:border-neutral-200 md:p-4 md:dark:border-neutral-800"
               {...composerDropzone.getRootProps()}
             >
@@ -1255,8 +1246,7 @@ export const ClockPage: React.FC = () => {
                     <ComposerAttachButtons
                       teamId={gateTeamId}
                       onFiles={attach}
-                      selectedTicketIds={planTicketIds}
-                      onTicketSelect={handleTicketSelect}
+                      focusEditor={editorHandle ? () => editorHandle.focus() : undefined}
                     />
                   </div>
 

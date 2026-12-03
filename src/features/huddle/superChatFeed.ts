@@ -355,8 +355,6 @@ export interface SendView {
   /** The text being sent. */
   text: string;
   viewer: { userId: string; name: string };
-  /** Tickets picked for the post, in order; ones linked in its text count after them. */
-  ticketIds: string[];
 }
 
 /**
@@ -393,8 +391,8 @@ export function reasonsPostWontShow(
       }
       break;
     case 'ticket':
-      // The post threads under its first ticket: the picked ones, then those linked in its text.
-      if (kind === 'ticket' && [...view.ticketIds, ...ticketIdsInText(view.text)][0] !== key) {
+      // The post threads under the first ticket linked in its text.
+      if (kind === 'ticket' && ticketIdsInText(view.text)[0] !== key) {
         reasons.push(DESTINATION_TEXT.otherTicket);
       }
       break;

@@ -508,25 +508,17 @@ export async function mentionMember(page: Page, memberName: string): Promise<voi
 }
 
 /**
- * Pick a ticket in the Ticket menu, searching by title. The Clock page writes
- * it into the plan as a link; the Huddle message box shows it as a chip.
+ * Pick a ticket with the Ticket button: it types `#` at the caret, and the
+ * `#` list searches what's typed after it — the title's last word, since the
+ * list matches up to the first space. The Clock page and the Huddle message
+ * box both write the pick into the text as a link.
  */
 export async function attachTicket(page: Page, ticketTitle: string): Promise<void> {
   await page.getByRole('button', { name: 'Ticket', exact: true }).click();
-  await page.getByTestId('ticket-picker-menu').waitFor({ state: 'visible', timeout: 10000 });
-  await page.getByPlaceholder('Search tickets...').fill(ticketTitle);
-  await page
-    .getByTestId('ticket-picker-menu')
-    .getByRole('menuitem')
-    .filter({ hasText: ticketTitle })
-    .first()
-    .click();
-  // Named by title, not its database id (#733).
-  await expect(
-    page
-      .getByRole('button', { name: `Remove ticket ${ticketTitle}`, exact: true })
-      .or(composerEditor(page).getByRole('link').filter({ hasText: ticketTitle })),
-  ).toBeVisible();
+  await page.keyboard.type(ticketTitle.split(' ').pop()!, { delay: 10 });
+  const list = page.getByRole('listbox', { name: 'Tickets' });
+  await list.getByRole('option').filter({ hasText: ticketTitle }).first().click();
+  await expect(list).toBeHidden();
 }
 
 /**

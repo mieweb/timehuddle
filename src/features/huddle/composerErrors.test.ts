@@ -57,9 +57,7 @@ describe('composerRefusalMessage', () => {
 
 describe('SEND_BUSY', () => {
   it('says why a send waits, and tells its messages from other errors', () => {
-    expect(SEND_BUSY.ticket).toMatch(/tickets/);
     expect(isSendBusyMessage(SEND_BUSY.conversation)).toBe(true);
-    expect(isSendBusyMessage(SEND_BUSY.ticket)).toBe(true);
     expect(isSendBusyMessage('Could not reach the server.')).toBe(false);
     expect(isSendBusyMessage(null)).toBe(false);
   });

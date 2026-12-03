@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HuddlePost } from '@lib/api';
 import { noteRenamed, noteVideoNames } from '../pulse-upload/videoNames';
+import { ticketLinkMarkdown } from './planItems';
 import {
   ALL_CONVERSATION_ID,
   defaultConversation,
@@ -1311,6 +1312,7 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     },
     { ...base, id: DM, kind: 'direct', displayLabel: 'Bob' },
   ]);
+  const linked = (id: string) => ticketLinkMarkdown({ id, name: `Ticket ${id}` });
   const view = (overrides: Partial<SendView> = {}): SendView => ({
     threadBy: 'conversation',
     openThreadId: conversationThreadId(OPEN),
@@ -1318,7 +1320,6 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     searchQuery: '',
     text: 'Deploy finished',
     viewer: { userId: 'user-aisha', name: 'Aisha Khan' },
-    ticketIds: [],
     ...overrides,
   });
 
@@ -1410,11 +1411,15 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     ).toEqual([expect.stringContaining('whole team')]);
     expect(reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1' })).toHaveLength(1);
     expect(
-      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1', ticketIds: ['t1'] }),
+      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1', text: linked('t1') }),
     ).toEqual([]);
     // A post threads under its first ticket only.
     expect(
-      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t2', ticketIds: ['t1', 't2'] }),
+      reasonsFor({
+        threadBy: 'ticket',
+        openThreadId: 'ticket:t2',
+        text: `${linked('t1')} ${linked('t2')}`,
+      }),
     ).toHaveLength(1);
     expect(reasonsFor({ threadBy: 'day', openThreadId: 'day:2026-11-11' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'session', openThreadId: 'session:s1' })).toEqual([]);
