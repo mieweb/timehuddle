@@ -233,6 +233,7 @@ async function postPlanUpdates(event, kind, items) {
       userId: event.userId,
       text: planUpdateText(kind, label ? { label } : { text: item.text }, seconds),
       at: start + i,
+      clockEventId: event._id.toHexString(),
     });
   }
 }

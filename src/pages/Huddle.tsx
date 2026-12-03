@@ -7,6 +7,7 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import {
   Alert,
+  AlertDialog,
   Badge,
   Button,
   ButtonGroup,
@@ -42,10 +43,12 @@ import {
 import { createPortal } from 'react-dom';
 import { discardMedia, uploadedMedia, toPostAttachment } from '../features/huddle/api';
 import { ComposerChips, TicketVideoChips } from '../features/huddle/ComposerAttachments';
+import { DestinationPicker } from '../features/huddle/DestinationPicker';
 import { ComposerError } from '../features/huddle/ComposerError';
 import {
   composerErrorMessage,
   composerRefusalMessage,
+  CONVERSATION_CLOSED_CODE,
   isSendBusyMessage,
   SEND_BUSY,
 } from '../features/huddle/composerErrors';
@@ -56,8 +59,8 @@ import {
 } from '../features/huddle/useComposerUploads';
 import { UPLOAD_TEXT } from '../features/huddle/uploadText';
 import {
-  dayConversationId,
-  dayConversationIdForPost,
+  conversationThreadId,
+  conversationThreadIdForPost,
   defaultConversation,
   keptAttachments,
   isAwaitingDelivery,
@@ -70,8 +73,23 @@ import {
   starterConversation,
   SYSTEM_PARTICIPANT_ID,
   type ThreadBy,
-  withTodayConversation,
+  DESTINATION_TEXT,
+  isThreadLocked,
+  postDestination,
+  postableTopics,
+  reasonsPostWontShow,
+  topicAcceptsPosts,
+  topicIdOfThread,
+  topicTitle,
+  withTopicConversations,
 } from '../features/huddle/superChatFeed';
+import { useConversationTopics } from '../features/huddle/useConversationTopics';
+import {
+  ConversationMenu,
+  MessageDirectlyButton,
+  NewConversationButton,
+  StartHuddleButton,
+} from '../features/huddle/ConversationControls';
 import type { MediaItem } from '../features/huddle/types';
 import { ScheduleDialog, ScheduledPostsButton } from '../features/huddle/ScheduleSend';
 import { SCHEDULE_TEXT, type PostSchedule } from '../features/huddle/postSchedule';
@@ -117,7 +135,7 @@ import { useSession } from '@lib/useSession';
 import { useTeam } from '@lib/TeamContext';
 import { isTeamMember } from '@lib/organizationAccess';
 import { TEAMS_STRINGS } from '../features/teams/teamsStrings';
-import { huddleApi, resolveMediaUrl, type HuddlePost } from '@lib/api';
+import { ApiError, huddleApi, resolveMediaUrl, type HuddlePost } from '@lib/api';
 import { getDdpClient, useLiveClockEvents } from '@lib/ddp';
 import { useRefresh } from '@lib/RefreshContext';
 import { useHuddleRefreshRequests } from '@lib/huddleRefresh';
@@ -141,24 +159,39 @@ const COMPOSER_MAX_FILES = 10;
 /** The send button's "Send later…" option id. */
 const SEND_LATER = 'schedule';
 const HUDDLE_PATH = '/app/huddle';
+/**
+ * The groupings the inbox offers. Day is gone (#866): a workday conversation
+ * replaces the calendar-day thread, and an old `day:` link opens the workday
+ * for that date.
+ */
+type InboxGrouping = Exclude<ThreadBy, 'day'>;
 // All comes first and sits apart: it is the one option that doesn't group.
-const THREAD_BY_OPTIONS: ThreadBy[] = ['all', 'day', 'session', 'person', 'ticket'];
+const THREAD_BY_OPTIONS: InboxGrouping[] = ['all', 'conversation', 'session', 'person', 'ticket'];
+/** The "won't show here" warning before sending (#866). */
+const SEND_ELSEWHERE_TEXT = {
+  title: "This post won't show in the thread you're reading",
+  description: (destination: string) => `It goes to ${destination}.`,
+  send: 'Send and open it',
+} as const;
+
+/** The grouping for someone who hasn't picked one (or had picked the retired Day). */
+const DEFAULT_THREAD_BY: InboxGrouping = 'conversation';
 /** Kept stable so the inbox's rows don't re-render for it. */
 const EDIT_MEDIA_LABELS = { removeAttachment: UPLOAD_TEXT.remove };
 
-const THREAD_BY_LABELS: Record<ThreadBy, string> = {
+const THREAD_BY_LABELS: Record<InboxGrouping, string> = {
   all: 'All',
+  conversation: 'Conversation',
   session: 'Session',
-  day: 'Day',
-  person: 'Person',
+  person: 'Author',
   ticket: 'Ticket',
 };
 // Must not contain another option's label: e2e picks menu items by name.
-const THREAD_BY_DESCRIPTIONS: Record<ThreadBy, string> = {
+const THREAD_BY_DESCRIPTIONS: Record<InboxGrouping, string> = {
   all: 'Every update in one thread, oldest first',
-  day: "Everyone's updates, one thread per date",
+  conversation: 'Stand-up to stand-up threads, team conversations and direct messages',
   session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
-  person: 'One thread per teammate',
+  person: 'Posts written by one teammate, visible to the whole team',
   ticket: 'Updates grouped by the work item they link to',
 };
 
@@ -181,19 +214,21 @@ function SelectedCheck({ selected }: { selected: boolean }) {
   return <FontAwesomeIcon icon={faCheck} className={selected ? undefined : 'invisible'} />;
 }
 
-function loadStoredThreadBy(): ThreadBy {
+function loadStoredThreadBy(): InboxGrouping {
   try {
     const stored = localStorage.getItem(THREAD_BY_KEY);
-    return (THREAD_BY_OPTIONS as string[]).includes(stored ?? '') ? (stored as ThreadBy) : 'day';
+    return (THREAD_BY_OPTIONS as string[]).includes(stored ?? '')
+      ? (stored as InboxGrouping)
+      : DEFAULT_THREAD_BY;
   } catch {
-    return 'day';
+    return DEFAULT_THREAD_BY;
   }
 }
 
 /** The grouping a conversation id belongs to — ids are `${threadBy}:${key}`. */
-function threadByOf(conversationId: string | null): ThreadBy | null {
+function threadByOf(conversationId: string | null): InboxGrouping | null {
   const prefix = conversationId?.split(':')[0] ?? '';
-  return (THREAD_BY_OPTIONS as string[]).includes(prefix) ? (prefix as ThreadBy) : null;
+  return (THREAD_BY_OPTIONS as string[]).includes(prefix) ? (prefix as InboxGrouping) : null;
 }
 
 /** Local midnight (epoch ms) of a `day:YYYY-MM-DD` conversation id; null for any other id. */
@@ -283,14 +318,14 @@ export default function Huddle() {
   // function below, it never refetches. A linked conversation or post brings
   // its own grouping without overwriting the saved one (posts are found by
   // session).
-  const [storedThreadBy, _setThreadBy] = useState<ThreadBy>(loadStoredThreadBy);
+  const [storedThreadBy, _setThreadBy] = useState<InboxGrouping>(loadStoredThreadBy);
   // A post link opens the post's session, even when All is the saved grouping:
   // SuperChatInbox can't scroll to a message yet, and a session's short thread
   // keeps the post in view (see docs/superchat-inbox-gaps.md).
   const threadBy =
     threadByOf(conversationParam) ?? (postParam ? 'session' : null) ?? storedThreadBy;
   const setThreadBy = useCallback(
-    (next: ThreadBy) => {
+    (next: InboxGrouping) => {
       _setThreadBy(next);
       // The open conversation belongs to the old grouping.
       setParams({ conversation: null });
@@ -381,6 +416,23 @@ export default function Huddle() {
     new Promise<PostSchedule>((resolve, reject) =>
       setSchedulePrompt({ resolve, reject: () => reject(new Error('Scheduling cancelled')) }),
     );
+  // The open "won't show here" warning (#866): settles the send waiting on it.
+  // Cancel rejects, which puts the draft back in the composer.
+  const [elsewherePrompt, setElsewherePrompt] = useState<{
+    reasons: string[];
+    destination: string;
+    resolve: () => void;
+    reject: () => void;
+  } | null>(null);
+  const confirmSendElsewhere = (reasons: string[], destination: string) =>
+    new Promise<void>((resolve, reject) =>
+      setElsewherePrompt({
+        reasons,
+        destination,
+        resolve,
+        reject: () => reject(new Error('Sending cancelled')),
+      }),
+    );
   useEffect(() => {
     setSelectedTickets([]);
   }, [postingTeamId, setSelectedTickets]);
@@ -453,6 +505,12 @@ export default function Huddle() {
   // session for the team in scope.
   const liveTeamIds = useMemo(() => (postingTeamId ? [postingTeamId] : []), [postingTeamId]);
   const { docs: liveClockEvents } = useLiveClockEvents(liveTeamIds);
+  // The workday the writer's running shift started in: their posts go there by
+  // default, even once a teammate has opened a later one.
+  const shiftWorkdayId = useMemo(() => {
+    const own = liveClockEvents.find((doc) => doc.userId === user?.id && doc.endTime == null);
+    return typeof own?.conversationId === 'string' ? own.conversationId : null;
+  }, [liveClockEvents, user?.id]);
 
   // Last REST snapshot for the team, replaced wholesale on every refetch (not
   // merged) so an edit or delete that happened while DDP was disconnected is
@@ -501,6 +559,8 @@ export default function Huddle() {
           deliverAt: restPost.deliverAt,
           deliveredAt: restPost.deliveredAt,
           postDate: restPost.postDate,
+          // Delivery gives the post its conversation.
+          conversationId: restPost.conversationId,
           scheduleVersion: restPost.scheduleVersion,
         });
       }
@@ -565,7 +625,6 @@ export default function Huddle() {
     if (scope === 'me') await refreshMyPosts();
     else await refreshFeed();
   }, [scope, refreshMyPosts, refreshFeed]);
-  useRefresh(refreshActiveScope);
   // A timer or today's plan posted from another page: read it now, not when DDP says.
   useHuddleRefreshRequests(refreshActiveScope);
 
@@ -685,6 +744,22 @@ export default function Huddle() {
   // The posts driving the inbox: one team's feed, or (in the "Me" scope) the
   // caller's personal team.
   const activePosts = scope === 'me' ? myPosts : posts;
+  // The conversation topics (#866) the posts belong to, with the names I see.
+  const postWindowHours = allTeams.find((t) => t.id === postingTeamId)?.resolvedSettings
+    .huddleClosedWorkdayHours?.value;
+  const { topics, refresh: refreshTopics } = useConversationTopics(
+    postingTeamId,
+    activePosts,
+    postWindowHours,
+  );
+  // Pull-to-refresh reloads the conversations' names too: a rename by someone
+  // else reaches no live feed.
+  useRefresh(
+    useCallback(async () => {
+      await Promise.all([refreshActiveScope(), refreshTopics()]);
+    }, [refreshActiveScope, refreshTopics]),
+  );
+  const openWorkday = topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
   const myScheduledPosts = useMemo(
     () => activePosts.filter((p) => p.userId === user?.id && isAwaitingDelivery(p)),
     [activePosts, user?.id],
@@ -730,17 +805,18 @@ export default function Huddle() {
   // A rename doesn't change the post, so the feed rebuilds on a name itself.
   const videoNamesVersion = useVideoNamesVersion();
   const allConversations = useMemo(() => {
-    const grouped = postsToConversations(activePosts, threadBy, viewer, nowMinute);
-    return user
-      ? withTodayConversation(
-          grouped,
-          threadBy,
-          { userId: user.id, name: user.name },
-          scope,
-          nowMinute,
-        )
-      : grouped;
-  }, [activePosts, threadBy, viewer, nowMinute, user, scope, videoNamesVersion]);
+    const grouped = postsToConversations(
+      activePosts,
+      threadBy,
+      viewer,
+      nowMinute,
+      activePosts,
+      topics,
+    );
+    if (!user) return grouped;
+    const me = { userId: user.id, name: user.name };
+    return withTopicConversations(grouped, threadBy, topics, me, nowMinute);
+  }, [activePosts, threadBy, viewer, nowMinute, user, scope, videoNamesVersion, topics]);
   // Search runs over whole conversations (titles, people, clock lines, post
   // fields), after grouping, so a match keeps its thread intact. All has just
   // the one thread, so there it narrows the posts in it instead.
@@ -750,7 +826,9 @@ export default function Huddle() {
   // update gets posted.
   const conversations = useMemo(() => {
     const nothingGrouped = allConversations.length === 0 && !searchQuery.trim();
-    if ((activePosts.length === 0 || nothingGrouped) && user) {
+    // Conversation grouping already lists its open topics, posts or not.
+    const topicsListed = threadBy === 'conversation' && allConversations.length > 0;
+    if ((activePosts.length === 0 || nothingGrouped) && user && !topicsListed) {
       return [
         starterConversation({ userId: user.id, name: user.name }, scope, nowMinute, threadBy),
       ];
@@ -936,7 +1014,7 @@ export default function Huddle() {
               <span className="flex flex-col">
                 <span className="flex items-center gap-2">
                   {THREAD_BY_LABELS[option]}
-                  {option === 'all' && (
+                  {(option === 'all' || option === 'conversation') && (
                     <Badge variant="secondary" size="sm">
                       New
                     </Badge>
@@ -959,22 +1037,32 @@ export default function Huddle() {
   // header team switcher.
   const inboxControls = (
     <div className="huddle-inbox-controls flex w-full min-w-0 flex-col gap-3">
-      <div className="huddle-search relative">
-        <FontAwesomeIcon
-          icon={faMagnifyingGlass}
-          aria-hidden
-          className="pointer-events-none absolute start-3 top-1/2 z-10 -translate-y-1/2 text-xs text-neutral-400"
-        />
-        <Input
-          label="Search posts"
-          hideLabel
-          size="sm"
-          type="search"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search posts, people, tickets, dates…"
-          className="ps-8"
-        />
+      <div className="huddle-search-row flex items-center gap-2">
+        <div className="huddle-search relative min-w-0 flex-1">
+          <FontAwesomeIcon
+            icon={faMagnifyingGlass}
+            aria-hidden
+            className="pointer-events-none absolute start-3 top-1/2 z-10 -translate-y-1/2 text-xs text-neutral-400"
+          />
+          <Input
+            label="Search posts"
+            hideLabel
+            size="sm"
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search posts, people, tickets, dates…"
+            className="ps-8"
+          />
+        </div>
+        {scope === 'team' && postingTeamId && user && (
+          <NewConversationButton
+            teamId={postingTeamId}
+            roster={mentions.options}
+            viewerId={user.id}
+            onCreated={(created) => void openTopic(created.id)}
+          />
+        )}
       </div>
       <ButtonGroup orientation="horizontal">
         <div className={filterFieldClass}>
@@ -1033,9 +1121,100 @@ export default function Huddle() {
     : null;
   const activeConversation = conversationParam
     ? linkedConversation
-    : defaultConversation(conversations, threadBy, nowMinute);
+    : defaultConversation(conversations, threadBy, nowMinute, topics.openWorkdayId);
   const openConversation = (conversationId: string) =>
     setParams({ conversation: conversationId }, 'push');
+  // A topic just made or started: reload the list first, so its thread is
+  // there to open rather than a not-found.
+  const openTopic = async (topicId: string) => {
+    await refreshTopics();
+    openConversation(conversationThreadId(topicId));
+  };
+  // The topic behind the open thread, when it is one (Conversation grouping).
+  const activeTopicId = topicIdOfThread(activeConversation?.id);
+  const activeTopic = activeTopicId ? (topics.byId.get(activeTopicId) ?? null) : null;
+  // An old `day:YYYY-MM-DD` link (the Day grouping, retired in #866) opens the
+  // workday for that date once the topics are in.
+  useEffect(() => {
+    const day = /^day:(\d{4}-\d{2}-\d{2})$/.exec(conversationParam ?? '')?.[1];
+    if (!day) return;
+    const workday = [...topics.byId.values()].find(
+      (t) => t.kind === 'workday' && t.dateKey === day,
+    );
+    if (workday) setParams({ conversation: conversationThreadId(workday.id) });
+  }, [conversationParam, topics, setParams]);
+  // Under Author grouping, another teammate's thread holds their posts for the
+  // whole team; a direct message is the way to write to them alone.
+  const authorId = /^person:(.+)$/.exec(activeConversation?.id ?? '')?.[1];
+  const otherAuthor =
+    threadBy === 'person' && authorId && authorId !== user?.id && authorId !== SYSTEM_PARTICIPANT_ID
+      ? { id: authorId, name: activeConversation?.title ?? '' }
+      : null;
+  // Where the writer sent the next post by picking it in the destination menu;
+  // null follows the open thread. One-shot: cleared once the post is sent, and
+  // when the thread or team changes.
+  const [chosenDestinationId, setChosenDestinationId] = useState<string | null>(null);
+  useEffect(() => {
+    setChosenDestinationId(null);
+  }, [activeConversation?.id, postingTeamId]);
+  const chosenTopic = chosenDestinationId ? topics.byId.get(chosenDestinationId) : undefined;
+  const chosenDestination =
+    chosenTopic && topicAcceptsPosts(chosenTopic, topics.postWindowHours) ? chosenTopic : null;
+  // An open conversation whose details haven't loaded can't be told from a
+  // private one: nothing is sent to it unless the writer picked somewhere else.
+  const threadUnresolved = !!activeTopicId && !activeTopic && !chosenDestination;
+  // A workday that closed longer ago than the team's window takes no posts: the
+  // message box stays off until the writer picks where the post goes.
+  const threadLocked = isThreadLocked(activeConversation?.id, topics);
+  const composerLocked = threadLocked && !chosenDestination;
+  // When a thread locks under a writer who had the cursor in the message box,
+  // focus moves to the destination menu's chip: the browser would otherwise
+  // leave a caret in the disabled box, and the chip is what to do next. Never
+  // when focus was elsewhere, and it never opens the menu.
+  const destinationChipRef = useRef<HTMLButtonElement>(null);
+  const messageBoxHadFocus = useRef(false);
+  useEffect(() => {
+    const track = (event: FocusEvent) => {
+      const el = event.target;
+      messageBoxHadFocus.current =
+        el instanceof HTMLTextAreaElement && el.getAttribute('aria-label') === 'Message';
+    };
+    document.addEventListener('focusin', track);
+    return () => document.removeEventListener('focusin', track);
+  }, []);
+  useEffect(() => {
+    if (!composerLocked || !messageBoxHadFocus.current) return;
+    messageBoxHadFocus.current = false;
+    destinationChipRef.current?.focus();
+  }, [composerLocked, activeConversation?.id]);
+  // Where the composer's next post goes, always shown beside it (#866).
+  // The team names it too (a direct message names the person, its audience).
+  const composerDestination = postDestination(
+    activeConversation?.id,
+    topics,
+    chosenDestination?.id,
+    shiftWorkdayId,
+  );
+  const destinationTeamName =
+    scope === 'me' ? 'Personal' : (teamOptions.find((t) => t.id === selectedTeamId)?.name ?? '');
+  const composerDestinationName = composerDestination
+    ? composerDestination.kind === 'direct'
+      ? topicTitle(composerDestination)
+      : DESTINATION_TEXT.inTeam(destinationTeamName, topicTitle(composerDestination))
+    : DESTINATION_TEXT.inTeam(destinationTeamName, DESTINATION_TEXT.newWorkday);
+  // Pulse posts team-wide, into the open workday, so it is only on when that is
+  // where the post goes.
+  const pulseDisabled =
+    threadUnresolved ||
+    composerLocked ||
+    (!!composerDestination && composerDestination.id !== topics.openWorkdayId);
+  // The open thread when it is a workday that no longer takes posts: its header
+  // says so. One still inside the window takes posts like any other, so it
+  // carries no badge (the destination menu says until when).
+  const lockedWorkday = threadLocked ? activeTopic : null;
+  const lockedWorkdayNote = lockedWorkday
+    ? DESTINATION_TEXT.closedBadgeLabel(topicTitle(lockedWorkday))
+    : undefined;
 
   // Switching team or view leaves the open conversation behind. Compared with
   // the previous value so a linked conversation survives the first render.
@@ -1127,12 +1306,12 @@ export default function Huddle() {
   useEffect(() => {
     if (!postParam || !targetPostLoaded || threadBy !== 'session') return;
     const match = allConversations.find((c) => c.thread.some((m) => m.id === postParam));
-    // A post made off the clock has no Session thread: its Day thread holds it.
+    // A post made off the clock has no Session thread: its conversation holds it.
     const offClock = match ? null : activePosts.find((p) => p.id === postParam && !p.clockEventId);
-    const conversation = match?.id ?? (offClock && dayConversationIdForPost(offClock));
+    const conversation = match?.id ?? (offClock && conversationThreadIdForPost(offClock, topics));
     if (!conversation) return;
     setParams({ conversation, post: null, postId: null, q: null });
-  }, [postParam, targetPostLoaded, threadBy, allConversations, activePosts, setParams]);
+  }, [postParam, targetPostLoaded, threadBy, allConversations, activePosts, setParams, topics]);
 
   // A deleted post, or one from a team this link didn't carry, never resolves
   // above — without this the inbox would quietly show its default conversation
@@ -1174,15 +1353,81 @@ export default function Huddle() {
       throw new Error(busy);
     };
     refuseIfBusy();
+    // A conversation whose details haven't loaded (or failed to) has no known
+    // audience, and posting would fall back to the team's workday: a private
+    // reply would reach everyone. Refused until its details are in, and the
+    // draft is kept.
+    // Where the writer picked in the destination menu is explicit: there is
+    // nothing unresolved about it, and no warning to give.
+    const explicitDestination = chosenDestination;
+    const openTopicId = topicIdOfThread(conversationId);
+    if (!explicitDestination && openTopicId && !topics.byId.has(openTopicId)) {
+      void refreshTopics();
+      setInboxError(DESTINATION_TEXT.unresolved);
+      throw new Error(DESTINATION_TEXT.unresolved);
+    }
     // Cancelling the dialog rejects, so SuperChat puts the typed text back.
     const sendSchedule = sendOption === SEND_LATER ? await askForSchedule() : null;
+    // Stamped once: the post's Day thread, even if midnight passes while it sends.
+    const postDate = toDateString(sendSchedule?.deliverAt ?? new Date());
+    // Posting from a conversation thread posts into that conversation (#866).
+    // Where it goes is named explicitly, never left to the server, so a
+    // workday that closed while this was typed is refused and explained
+    // rather than the post moving silently (#866 R5). A scheduled post bound
+    // for a workday names none: its workday is the one open when it is
+    // delivered.
+    // A workday that no longer takes posts has none to give until one is picked.
+    if (!explicitDestination && isThreadLocked(conversationId, topics)) {
+      setInboxError(DESTINATION_TEXT.lockedPlaceholder);
+      throw new Error(DESTINATION_TEXT.lockedPlaceholder);
+    }
+    const destination = postDestination(
+      conversationId,
+      topics,
+      explicitDestination?.id,
+      shiftWorkdayId,
+    );
+    // A scheduled post bound for the open workday names none: it joins whichever
+    // is open when it is delivered.
+    const postTopicId =
+      destination && !(sendSchedule && destination.id === topics.openWorkdayId)
+        ? destination.id
+        : null;
+    // Warn before sending a post that won't show in the thread being read.
+    // Cancelling rejects, so SuperChat puts the draft back. A destination the
+    // writer picked is the decision, so it isn't asked about; but the post
+    // still lands out of sight the same way, so it takes the same landing
+    // below (open its thread, clear a search that hides it).
+    const reasons = reasonsPostWontShow(destination, topics, {
+      threadBy,
+      openThreadId: conversationId,
+      openThreadTitle: conversations.find((c) => c.id === conversationId)?.title ?? '',
+      searchQuery,
+      text,
+      viewer: { userId: user?.id ?? '', name: user?.name ?? '' },
+      ticketIds,
+    });
+    // The post won't show where the reader is: they are taken to it once sent.
+    const confirmedElsewhere = reasons.length > 0;
+    // A post that follows the running shift to its workday is expected, so it
+    // isn't asked about either; the writer still lands where it went.
+    const followsShift =
+      !!destination && destination.id === shiftWorkdayId && destination.id !== openTopicId;
+    if (confirmedElsewhere && !explicitDestination && !followsShift) {
+      await confirmSendElsewhere(
+        reasons,
+        destination ? topicTitle(destination) : DESTINATION_TEXT.newWorkday,
+      );
+    }
     refuseIfBusy();
     sendingIn.set(conversationId, ticketIds);
     setInboxError(null);
     let id: string;
     let clockEventId: string | undefined;
-    // Stamped once: the post's Day thread, even if midnight passes while it sends.
-    const postDate = toDateString(sendSchedule?.deliverAt ?? new Date());
+    // The conversation the server put it in (#866).
+    let landedTopicId: string | undefined;
+    // The tickets the post links, picked first: it threads under the first.
+    let postedTicketIds = ticketIds;
     // The conversation open in the live URL, read again when the post lands
     // to tell whether the reader opened another one meanwhile.
     const openConversationParam = () =>
@@ -1212,7 +1457,12 @@ export default function Huddle() {
       const videos = [
         ...new Map([...staged, ...inlineVideos].map((video) => [video.id, video])).values(),
       ];
-      ({ id, clockEventId } = await huddleApi.createPost({
+      postedTicketIds = [...new Set([...ticketIds, ...linkedTicketIds])];
+      ({
+        id,
+        clockEventId,
+        conversationId: landedTopicId,
+      } = await huddleApi.createPost({
         teamId: postingTeamId,
         content: {
           text,
@@ -1223,14 +1473,18 @@ export default function Huddle() {
           groupMentions: scope === 'team' ? detectGroupMentions(text) : [],
         },
         // Picked with the Ticket button, or linked in the text with #.
-        ticketIds: [...new Set([...ticketIds, ...linkedTicketIds])],
+        ticketIds: postedTicketIds,
         attachments: [...media, ...videos].map(toPostAttachment),
         postDate,
         ...(sendSchedule && { deliverAt: sendSchedule.deliverAt.toISOString() }),
+        ...(postTopicId && { conversationId: postTopicId }),
       }));
     } catch (err) {
       console.error('[Huddle] Failed to post:', err);
       setInboxError(composerErrorMessage(err, 'Failed to post. Please try again.'));
+      // The workday closed while this was written: reload the topics, so the
+      // composer shows the new workday as where the kept draft goes (#866 R5).
+      if (err instanceof ApiError && err.code === CONVERSATION_CLOSED_CODE) void refreshTopics();
       throw err;
     } finally {
       sendingIn.delete(conversationId);
@@ -1238,31 +1492,41 @@ export default function Huddle() {
       // is stale. A failure of this post's own (set just above) stays.
       setInboxError((current) => (isSendBusyMessage(current) ? null : current));
     }
-    // Where the post landed: in Day grouping, its day's thread, which isn't
-    // necessarily the one it was sent from (an older day's). Opened only now
-    // it's posted, so a failed send restores its draft where it was written.
-    const dayId = dayConversationId(postDate);
-    if (
-      threadBy === 'day' &&
-      dayId !== conversationId &&
-      conversations.some((c) => c.id === dayId)
-    ) {
-      openConversation(dayId);
-    }
-    // In Session grouping, the server put it in the live shift, or in no shift
-    // when clocked out — then it's only in Day, so its Day thread opens. Opened
-    // after the refresh below, once the post (maybe a shift's first) is in.
-    const sessionLanding =
-      threadBy !== 'session' ? null : clockEventId ? sessionConversationId(clockEventId) : dayId;
+    // Where the post landed, opened only once it is in the loaded feed (else
+    // it opens on not-found) so a failed send restores its draft where it was
+    // written. Conversation grouping: its conversation (the open workday when
+    // it was sent from a closed one). Session: the live shift, or with none
+    // its conversation. Person and Ticket: its author's or first ticket's
+    // thread, but only when the reader agreed to a send that wouldn't show
+    // where they were.
+    const landedThread = landedTopicId ? conversationThreadId(landedTopicId) : null;
+    const landing =
+      threadBy === 'conversation'
+        ? landedThread
+        : threadBy === 'session'
+          ? clockEventId
+            ? sessionConversationId(clockEventId)
+            : landedThread
+          : confirmedElsewhere && threadBy === 'person'
+            ? `person:${user?.id}`
+            : confirmedElsewhere && threadBy === 'ticket'
+              ? `ticket:${postedTicketIds[0] ?? 'none'}`
+              : null;
     // Clear only what this post actually took: a ticket picked while it was in
     // flight belongs to the next one.
     setSelectedTickets((prev) => prev.filter((t) => !ticketIds.includes(t.id)));
+    // The picked destination was for this post only.
+    setChosenDestinationId(null);
 
-    // Only once the post is in the loaded feed (else it opens on not-found),
-    // and not if the reader left Huddle or moved to another team, view,
-    // grouping or conversation meanwhile: opening it would undo their choice.
-    const openSessionLanding = (postLoaded: boolean) => {
-      if (!sessionLanding || sessionLanding === conversationId || !postLoaded) return;
+    // Not if the reader left Huddle or moved to another team, view, grouping
+    // or conversation meanwhile: opening it would undo their choice.
+    const openLanding = async (postLoaded: boolean) => {
+      if (!postLoaded) return;
+      const opensThread = !!landing && landing !== conversationId;
+      // Nothing to do: it landed in the thread being read, and nothing hides it.
+      if (!opensThread && !confirmedElsewhere) return;
+      // The new workday may not be in the topics yet.
+      if (opensThread && landedTopicId && !topics.byId.has(landedTopicId)) await refreshTopics();
       // The live URL: hidden behind another page, Huddle's own render (and
       // `onScreen`) is paused at the moment it was left.
       const stillHere = liveLocation().pathname === HUDDLE_PATH;
@@ -1273,14 +1537,16 @@ export default function Huddle() {
         openConversationParam() !== sentFromParam
       )
         return;
-      openConversation(sessionLanding);
+      // A search that would hide the post stays on the screen otherwise.
+      if (confirmedElsewhere) setSearchQuery('');
+      if (opensThread) openConversation(landing);
     };
 
     // The Personal view reads its own cross-team list, not the team feed —
     // the post went to the Personal team, so it can never appear in `posts`.
     if (scope === 'me') {
       const mine = await refreshMyPosts();
-      openSessionLanding(!!mine?.some((p) => p.id === id));
+      await openLanding(!!mine?.some((p) => p.id === id));
       return;
     }
 
@@ -1297,7 +1563,7 @@ export default function Huddle() {
       await refreshFeed();
       if (inFeed()) break;
     }
-    openSessionLanding(inFeed());
+    await openLanding(inFeed());
   }
 
   // Taking back a file removed from the message box after it uploaded.
@@ -1458,6 +1724,33 @@ export default function Huddle() {
                 />
               )}
 
+              {/* Warned before sending a post that won't show here (#866). */}
+              <AlertDialog
+                open={elsewherePrompt !== null}
+                onOpenChange={(next) => {
+                  if (next || !elsewherePrompt) return;
+                  elsewherePrompt.reject();
+                  setElsewherePrompt(null);
+                }}
+                title={SEND_ELSEWHERE_TEXT.title}
+                description={SEND_ELSEWHERE_TEXT.description(elsewherePrompt?.destination ?? '')}
+                actionLabel={SEND_ELSEWHERE_TEXT.send}
+                onAction={() => {
+                  elsewherePrompt?.resolve();
+                  setElsewherePrompt(null);
+                }}
+                onCancel={() => {
+                  elsewherePrompt?.reject();
+                  setElsewherePrompt(null);
+                }}
+              >
+                <ul className="huddle-send-elsewhere-reasons list-disc space-y-1 ps-5 text-sm">
+                  {elsewherePrompt?.reasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+              </AlertDialog>
+
               {/* SuperChatInbox, grouped by the selected Thread by option.
                   Its chat input posts to the team; own messages edit inline.
                   Stays mounted through an empty search so the filters in its
@@ -1522,9 +1815,14 @@ export default function Huddle() {
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',
                           // Pulse sits in this row; say it's another way to post.
-                          placeholder: postingTeamId
-                            ? 'Share an update, or post a Pulse…'
-                            : 'Share an update…',
+                          placeholder: composerLocked
+                            ? DESTINATION_TEXT.lockedPlaceholder
+                            : postingTeamId
+                              ? 'Share an update, or post a Pulse…'
+                              : 'Share an update…',
+                          // A closed workday past the team's window takes no
+                          // posts until the writer picks where this one goes.
+                          disabled: composerLocked,
                           // 500 MB for a video (PulseVault), 100 MB for anything else.
                           maxFileSize: attachmentSizeLimit,
                           // Each file uploads as it's attached, in place; removing
@@ -1556,6 +1854,31 @@ export default function Huddle() {
                             // CSS module lets its two children join the composer's row.
                             <>
                               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                {/* Where this post goes (#866); a menu of everywhere it can go. */}
+                                <DestinationPicker
+                                  triggerRef={destinationChipRef}
+                                  label={
+                                    threadUnresolved
+                                      ? DESTINATION_TEXT.loading
+                                      : composerLocked
+                                        ? DESTINATION_TEXT.chooseWhere
+                                        : DESTINATION_TEXT.to(composerDestinationName)
+                                  }
+                                  current={composerLocked ? null : composerDestination}
+                                  options={postableTopics(topics)}
+                                  windowHours={topics.postWindowHours}
+                                  openWorkdayId={topics.openWorkdayId}
+                                  disabled={threadUnresolved}
+                                  onChoose={setChosenDestinationId}
+                                  onOpen={
+                                    composerDestination
+                                      ? () =>
+                                          openConversation(
+                                            conversationThreadId(composerDestination.id),
+                                          )
+                                      : undefined
+                                  }
+                                />
                                 {postingTeamId && (
                                   <TicketPicker
                                     teamId={postingTeamId}
@@ -1608,6 +1931,8 @@ export default function Huddle() {
                                     key={postingTeamId}
                                     destination={{ kind: 'huddle', teamId: postingTeamId }}
                                     ariaLabel="Post a video with Pulse"
+                                    // A Pulse video posts team-wide, so it can't go to a private conversation.
+                                    disabled={pulseDisabled}
                                     onSettled={() => void refreshActiveScope()}
                                   />
                                 </div>
@@ -1628,10 +1953,47 @@ export default function Huddle() {
                 scope === 'team' &&
                 selectedTeamId &&
                 createPortal(
-                  <HuddleNotifyMenu
-                    teamId={selectedTeamId}
-                    teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
-                  />,
+                  <div className="huddle-conversation-actions flex items-center gap-1">
+                    {threadBy === 'conversation' &&
+                      (!activeTopic || activeTopic.kind === 'workday') && (
+                        <StartHuddleButton
+                          teamId={selectedTeamId}
+                          openWorkday={openWorkday}
+                          onStarted={(workday) => void openTopic(workday.id)}
+                        />
+                      )}
+                    {lockedWorkday && (
+                      <Badge
+                        variant="secondary"
+                        aria-label={lockedWorkdayNote}
+                        title={lockedWorkdayNote}
+                      >
+                        {DESTINATION_TEXT.closedBadge}
+                      </Badge>
+                    )}
+                    {otherAuthor && (
+                      <MessageDirectlyButton
+                        teamId={selectedTeamId}
+                        personId={otherAuthor.id}
+                        personName={otherAuthor.name}
+                        onOpened={(direct) => void openTopic(direct.id)}
+                      />
+                    )}
+                    {activeTopic && (
+                      <ConversationMenu
+                        conversation={activeTopic}
+                        canRenameForEveryone={
+                          activeTopic.kind === 'group' &&
+                          (activeTopic.createdBy === user?.id || viewerIsAdmin)
+                        }
+                        onChanged={() => void refreshTopics()}
+                      />
+                    )}
+                    <HuddleNotifyMenu
+                      teamId={selectedTeamId}
+                      teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
+                    />
+                  </div>,
                   conversationHeaderEl,
                 )}
             </>
