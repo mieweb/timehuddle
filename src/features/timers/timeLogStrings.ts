@@ -36,7 +36,7 @@ export const timeLogText = {
     `View the time sent on ${date} in Redmine (opens in a new tab)`,
 
   /** The timesheet's source filter. `labels` are the picked identifiers, like `TH` or `RM0`. */
-  sourceFilter: (labels: string[] | null) => (labels ? labels.join(', ') : 'All sources'),
+  sourceFilter: (labels: string[] | null) => (labels ? labels.join(', ') : 'Source'),
   sourceFilterLabel: (labels: string[] | null) =>
     `Filter the timesheet by source: ${labels ? labels.join(', ') : 'all sources'}`,
   sourceFilterAll: 'All',
