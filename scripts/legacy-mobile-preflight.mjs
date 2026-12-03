@@ -170,17 +170,29 @@ export function planLegacyMobile({
 }
 
 async function availablePort(port, host) {
-  await new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', () =>
-      reject(
-        new Error(
-          `Port ${host}:${port} is already occupied outside the selected reusable service. Refusing to use it.`,
-        ),
-      ),
-    );
-    probe.listen(port, host, () => probe.close(resolve));
-  });
+  // Darwin permits wildcard/specific-address overlap. Check loopback explicitly
+  // too, so another service cannot retain localhost while Vite binds all interfaces.
+  for (const address of host === undefined ? [undefined, '127.0.0.1', '::1'] : [host]) {
+    await new Promise((resolve, reject) => {
+      const probe = net.createServer();
+      probe.once('error', (error) => {
+        if (
+          host === undefined &&
+          address === '::1' &&
+          ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EPROTONOSUPPORT'].includes(error.code)
+        ) {
+          resolve();
+          return;
+        }
+        reject(
+          new Error(
+            `Port ${host ?? '*'}:${port} is already occupied outside the selected reusable service. Refusing to use it.`,
+          ),
+        );
+      });
+      probe.listen(port, address, () => probe.close(resolve));
+    });
+  }
 }
 
 export async function checkLegacyPorts(
@@ -188,7 +200,11 @@ export async function checkLegacyPorts(
   { host, webPort, backendPort },
   check = availablePort,
 ) {
-  if (plan.webAction !== 'reuse') await check(webPort, host);
+  // Vite --host uses Node's default wildcard, including IPv6 dual stack where available.
+  if (plan.webAction !== 'reuse') {
+    await check(webPort, undefined);
+    await check(webPort, host);
+  }
   if (plan.backendAction !== 'reuse') await check(backendPort, host);
 }
 

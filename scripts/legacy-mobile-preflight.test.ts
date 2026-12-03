@@ -1,4 +1,5 @@
 // @vitest-environment node
+import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -188,6 +189,7 @@ describe('legacy mobile PM2 preflight', () => {
     const check = vi.fn().mockResolvedValue(undefined);
     await checkLegacyPorts(planLegacyMobile({ ...defaults, platform: 'ios' }), defaults, check);
     expect(check.mock.calls).toEqual([
+      [3000, undefined],
       [3000, host],
       [3100, host],
     ]);
@@ -199,6 +201,25 @@ describe('legacy mobile PM2 preflight', () => {
       'Port is occupied',
     );
     expect(check).toHaveBeenCalledOnce();
+  });
+
+  it('checks loopback conflicts even when the configured frontend host differs', async () => {
+    const occupied = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      occupied.once('error', reject);
+      occupied.listen(0, '127.0.0.1', resolve);
+    });
+    const { port } = occupied.address() as net.AddressInfo;
+    const plan = { webAction: 'start', backendAction: 'reuse' };
+    const endpoints = { ...defaults, host: '0.0.0.0', webPort: port };
+    try {
+      await expect(checkLegacyPorts(plan, endpoints)).rejects.toThrow(
+        `Port *:${port} is already occupied`,
+      );
+    } finally {
+      await new Promise<void>((resolve) => occupied.close(() => resolve()));
+    }
+    await expect(checkLegacyPorts(plan, endpoints)).resolves.toBeUndefined();
   });
 
   it('does not probe ports belonging to compatible running services', async () => {
