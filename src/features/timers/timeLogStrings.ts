@@ -35,6 +35,14 @@ export const timeLogText = {
   viewInRedmineLabel: (date: string) =>
     `View the time sent on ${date} in Redmine (opens in a new tab)`,
 
+  /** The timesheet's source filter. `labels` are the picked identifiers, like `TH` or `RM0`. */
+  sourceFilter: (labels: string[] | null) => (labels ? labels.join(', ') : 'All sources'),
+  sourceFilterLabel: (labels: string[] | null) =>
+    `Filter the timesheet by source: ${labels ? labels.join(', ') : 'all sources'}`,
+  sourceFilterAll: 'All',
+  /** Beside the session count while some sources are picked. */
+  sourceTotal: (duration: string, labels: string[]) => `${duration} on ${labels.join(', ')}`,
+
   /** The timesheet's disclosure of a shift's tickets. */
   shiftTicketsToggle: (open: boolean, count: number) =>
     `${open ? 'Hide' : 'Show'} ${count} ticket${count === 1 ? '' : 's'} for this shift`,

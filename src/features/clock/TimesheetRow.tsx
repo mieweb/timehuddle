@@ -20,7 +20,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Badge, Button, cn, TableCell, TableRow, Text, useMediaQuery } from '@mieweb/ui';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 import { formatDate, formatDuration, formatTime } from '../../lib/timeUtils';
 import { type ClockEvent, type ShiftTicketSession } from '../../lib/api';
@@ -60,6 +60,10 @@ interface Props {
   changeNote?: string;
   /** Shown before "Pending approval" on the session's first row: the walkthrough's Pulse and Upload. */
   pendingAction?: React.ReactNode;
+  /** The identifier of a ticket's source (`TH`, `RM0`), shown on its row. */
+  ticketSourceLabel?: (ticket: ShiftTicketSession) => string;
+  /** Opens the ticket list, as when the sheet is narrowed to some sources. */
+  expandTickets?: boolean;
 }
 
 type TimelineRow = {
@@ -248,11 +252,16 @@ export const TimesheetRow: React.FC<Props> = ({
   changeStatus,
   changeNote,
   pendingAction,
+  ticketSourceLabel,
+  expandTickets = false,
 }) => {
   const teamName = teams.find((t) => t.id === session.teamId)?.name ?? session.teamId;
   const timelineRows = splitAtMidnight(buildTimelineRows(session, Date.now()));
   const ticketRows = shiftTicketRows(session.ticketSessions ?? []);
-  const [ticketsOpen, setTicketsOpen] = useState(false);
+  const [ticketsOpen, setTicketsOpen] = useState(expandTickets);
+  useEffect(() => {
+    if (expandTickets) setTicketsOpen(true);
+  }, [expandTickets]);
   const ticketListId = `shift-tickets-${session.id}`;
   // While the table scrolls sideways, the Status column starts off-screen and
   // squeezes the walkthrough's chips: there it gets a full-width line of its
@@ -452,8 +461,9 @@ export const TimesheetRow: React.FC<Props> = ({
             <TableCell />
             <TableCell>
               <div className="timesheet-ticket-status flex flex-col items-start gap-1">
-                <Badge variant="outline" size="sm">
-                  {row.ticket.source === 'redmine' ? 'Redmine' : 'Ticket'}
+                <Badge variant="outline" size="sm" className="font-mono">
+                  {ticketSourceLabel?.(row.ticket) ??
+                    (row.ticket.source === 'redmine' ? 'Redmine' : 'Ticket')}
                 </Badge>
                 {row.receipts.map((receipt) => (
                   <RedmineReceiptNote

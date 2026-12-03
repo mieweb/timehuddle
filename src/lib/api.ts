@@ -1746,6 +1746,8 @@ export interface ShiftTicketSession {
   startTime: number;
   endTime: number | null;
   durationSeconds: number | null;
+  /** The Redmine issue a Huddle ticket was linked to when this timer ran (its time goes there). */
+  redmineIssueId?: string | null;
   /** On your own timesheet only; null when its time doesn't go to Redmine. */
   redmine?: RedmineReceipt | null;
 }
