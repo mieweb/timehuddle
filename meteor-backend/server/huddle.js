@@ -36,6 +36,8 @@ import {
   sweepDiscardedUploads,
 } from './post-attachments-core.js';
 import { ObjectId } from 'mongodb';
+import { resolvePostConversation, shiftWorkdayId } from './conversations';
+import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './conversations-core';
 
 // Where a clock session's post is found lives with the clock (clock-core), so
 // the Agenda jobs can use it without importing this module.
@@ -299,6 +301,7 @@ async function enrichPost(post) {
     commentCount: post.commentCount ?? 0,
     status: post.status ?? undefined,
     postDate: post.postDate ?? undefined,
+    conversationId: post.conversationId ?? undefined,
     clockEventId: post.clockEventId ?? undefined,
     // Always a boolean: a live `changed` that left it out would keep a promoted
     // plan's stale `true` in the client cache, which merges fields.
@@ -323,6 +326,8 @@ function toSessionShape(event) {
   return {
     startTime: typeof event.startTime === 'number' ? event.startTime : 0,
     endTime: rawEnd instanceof Date ? rawEnd.getTime() : typeof rawEnd === 'number' ? rawEnd : null,
+    // The workday the shift started in (#866): its clock lines show there.
+    ...(typeof event.conversationId === 'string' ? { conversationId: event.conversationId } : {}),
   };
 }
 
@@ -332,7 +337,7 @@ async function fetchOwnedSession(post) {
     .collection('clockevents')
     .findOne(
       { _id: toId(post.clockEventId), userId: post.userId, teamId: post.teamId },
-      { projection: { startTime: 1, endTime: 1 } },
+      { projection: { startTime: 1, endTime: 1, conversationId: 1 } },
     );
   return event ? toSessionShape(event) : undefined;
 }
@@ -349,7 +354,7 @@ async function attachSessions(posts) {
   const ids = withSession.map((p) => toId(p.clockEventId));
   const events = await rawDb()
     .collection('clockevents')
-    .find({ _id: { $in: ids } }, { projection: { userId: 1, teamId: 1, startTime: 1, endTime: 1 } })
+    .find({ _id: { $in: ids } }, { projection: { userId: 1, teamId: 1, startTime: 1, endTime: 1, conversationId: 1 } })
     .toArray();
   const eventsById = new Map(events.map((e) => [String(e._id), e]));
   for (const post of withSession) {
@@ -565,7 +570,9 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
   // scheduled post, from when it was actually delivered — and the caller's
   // own still-waiting post regardless of age). A hidden scheduled post is
   // the author's alone until it is delivered.
-  const inWindow = { $and: [visibleTo(this.userId), inWindowOrPending(this.userId, sinceDate)] };
+  const inWindow = {
+    $and: [visibleTo(this.userId), inWindowOrPending(this.userId, sinceDate), audienceFilter(this.userId)],
+  };
   let posts = await collection
     .find({ teamId, ...PUBLISHED, ...inWindow })
     .sort({ createdAt: -1 })
@@ -618,8 +625,24 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
         // Older than the window: not this subscription's to send — unless it's a
         // scheduled post delivered within it, or the caller's own still-waiting post.
         if (isOutsideWindow(change.fullDocument, sinceDate, self.userId)) return;
-        // Drafts never reach the feed; nor does someone else's undelivered hidden post.
-        if (change.fullDocument.status === 'draft' || isHiddenFrom(change.fullDocument, self.userId)) {
+        // A private post's audience is fixed when it is written, so a reader who
+        // has since left the team is still on it: membership is read again for
+        // each one, as this subscription only checked it when it started (#866).
+        let leftTeam = false;
+        if (Array.isArray(change.fullDocument.audienceIds)) {
+          const current = await getTeam(teamId);
+          leftTeam =
+            !current ||
+            !((current.members ?? []).includes(self.userId) || (current.admins ?? []).includes(self.userId));
+        }
+        // Drafts never reach the feed; nor does someone else's undelivered hidden
+        // post, nor a post in a conversation this reader isn't in (#866 R21).
+        if (
+          leftTeam ||
+          change.fullDocument.status === 'draft' ||
+          isHiddenFrom(change.fullDocument, self.userId) ||
+          isOutsideAudience(change.fullDocument, self.userId)
+        ) {
           if (sentIds.has(docId)) {
             sentIds.delete(docId);
             self.removed('huddlePosts', docId);
@@ -813,6 +836,8 @@ export async function createHuddlePost(
     clockEventId,
     wrapUp,
     deliverAt,
+    conversationId: requestedConversationId,
+    onClosed = 'redirect',
     joinOpenSession = false,
   },
 ) {
@@ -861,12 +886,44 @@ export async function createHuddlePost(
       throw new Meteor.Error('forbidden', 'Clock event does not belong to you in this team');
     }
   }
+  // The shift this post belongs to, if any: the one it names, or (for a post
+  // typed in Huddle) the author's open one. A shift stays in the workday it
+  // started in (#866), so its posts default there, and may go there even after
+  // a teammate's clock-in closed it.
+  const shiftId = clockEventId || (joinOpenSession && !schedule ? await openSessionId(userId, teamId) : null);
+  const shiftConversationId = shiftId ? await shiftWorkdayId({ userId, teamId, clockEventId: shiftId }) : null;
+
+  // #866: every visible post belongs to a checked conversation. A scheduled
+  // post bound for a workday gets one when it is delivered
+  // (deliverScheduledPost), since the open workday may have changed by then.
+  let conversationId = null;
+  let audienceIds = null;
+  let conversation = null;
+  const wantedConversationId = requestedConversationId || (!schedule ? shiftConversationId : null);
+  if (!schedule || wantedConversationId) {
+    conversation = await resolvePostConversation(userId, team, {
+      conversationId: wantedConversationId,
+      postDate,
+      onClosed,
+      shiftConversationId,
+    });
+    if (!schedule || conversation.kind !== 'workday') conversationId = conversation._id.toHexString();
+    // Private to the conversation's members (R21); a workday post has none.
+    audienceIds = audienceOf(conversation);
+  }
+
   // A post written in Huddle while clocked in to this team belongs to that
   // shift, so the Session view shows it there — as an update, never its plan
-  // (SESSION_POST_FILTER). A scheduled post appears later, when the shift may
-  // be over, so it stays unlinked.
+  // (SESSION_POST_FILTER). Only in the shift's workday: a post for another
+  // workday, a team conversation or a direct message isn't part of the shift's
+  // day (#866). A shift with no workday recorded (one that began before this)
+  // keeps the old rule: the open workday. A scheduled post appears later, when
+  // the shift may be over, so it stays unlinked.
+  const inShiftsWorkday =
+    conversation?.kind === 'workday' &&
+    (shiftConversationId ? conversation._id.toHexString() === shiftConversationId : isOpen(conversation));
   const updateSessionId =
-    !clockEventId && joinOpenSession && !schedule ? await openSessionId(userId, teamId) : null;
+    !clockEventId && joinOpenSession && !schedule && inShiftsWorkday ? shiftId : null;
   const sessionId = clockEventId || updateSessionId;
 
   const { text, media } = await externalizeInlineImages(content.text, userId);
@@ -886,6 +943,8 @@ export async function createHuddlePost(
     likes: [],
     commentCount: 0,
     ...(postDate ? { postDate } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(audienceIds ? { audienceIds } : {}),
     // Optionally link to a clock session (per-session gate) and/or stamp a
     // wrap-up at creation — used by the clock-out recovery path when a
     // session somehow has no plan post.
@@ -931,7 +990,13 @@ export async function createHuddlePost(
       .catch((err) => console.error('[huddle] post notifications failed:', err));
   }
 
-  return { id: doc._id.toHexString(), ...(sessionId ? { clockEventId: sessionId } : {}) };
+  return {
+    id: doc._id.toHexString(),
+    ...(sessionId ? { clockEventId: sessionId } : {}),
+    // Where it went (#866), so the composer can open it: the open workday may
+    // have been made just now for this post.
+    ...(conversationId ? { conversationId } : {}),
+  };
 }
 
 /**
@@ -1001,7 +1066,7 @@ Meteor.methods({
     const filter = {
       teamId: { $in: [teamId, toId(teamId)] },
       ...PUBLISHED,
-      ...visibleTo(identity.userId),
+      $and: [visibleTo(identity.userId), audienceFilter(identity.userId)],
     };
     // `withPosts: false` answers only `hasMore` — for a client already receiving
     // the window's posts from the huddlePosts.byTeam subscription.
@@ -1012,7 +1077,11 @@ Meteor.methods({
       .find({
         teamId: { $in: [teamId, toId(teamId)] },
         ...PUBLISHED,
-        $and: [visibleTo(identity.userId), inWindowOrPending(identity.userId, sinceDate)],
+        $and: [
+          visibleTo(identity.userId),
+          inWindowOrPending(identity.userId, sinceDate),
+          audienceFilter(identity.userId),
+        ],
       })
       .sort({ createdAt: -1 })
       .toArray();
@@ -1058,7 +1127,7 @@ Meteor.methods({
     return { posts: enriched, hasMore };
   },
 
-  async 'huddle.createPost'({ teamId, content, ticketIds, ticketId, attachments, postDate, clockEventId, wrapUp, draft, deliverAt }) {
+  async 'huddle.createPost'({ teamId, content, ticketIds, ticketId, attachments, postDate, clockEventId, wrapUp, draft, deliverAt, conversationId }) {
     // requireIdentity: reachable via wormhole REST (bearer) and DDP alike.
     // REST matters on mobile — WKWebView tears down the DDP socket whenever the
     // app is backgrounded (e.g. to record a Pulse video), so a DDP-only write
@@ -1080,6 +1149,10 @@ Meteor.methods({
       clockEventId,
       wrapUp,
       deliverAt,
+      conversationId,
+      // The composer keeps its draft and says why when the workday it showed
+      // has closed meanwhile (#866 R5), rather than posting somewhere else.
+      onClosed: 'refuse',
       joinOpenSession: true,
     });
   },
@@ -1570,9 +1643,21 @@ Meteor.methods({
   async 'huddle.getPostsByTicket'({ ticketId } = {}) {
     const identity = await requireIdentity(this);
     if (!ticketId) throw new Meteor.Error('bad-request', 'ticketId is required');
+    // Only teams the caller is on now: a post's audience is fixed when it is
+    // written, so someone who has left a team must not read its private posts.
+    const teams = await rawDb()
+      .collection('teams')
+      .find({ $or: [{ members: identity.userId }, { admins: identity.userId }] }, { projection: { _id: 1 } })
+      .toArray();
+    const teamIds = teams.flatMap((t) => [String(t._id), toId(String(t._id))]);
     const posts = await rawDb()
       .collection('huddlePosts')
-      .find({ ticketIds: ticketId, ...PUBLISHED, ...visibleTo(identity.userId) })
+      .find({
+        ticketIds: ticketId,
+        teamId: { $in: teamIds },
+        ...PUBLISHED,
+        $and: [visibleTo(identity.userId), audienceFilter(identity.userId)],
+      })
       .sort({ createdAt: -1 })
       .toArray();
     const enriched = await Promise.all(posts.map(enrichPost));

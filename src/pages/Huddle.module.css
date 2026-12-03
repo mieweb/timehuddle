@@ -65,3 +65,9 @@
 .inbox :global([data-slot='superchat-bubble'] li.task-list-item + li.task-list-item) {
   margin-top: 0.25rem;
 }
+
+/* A closed workday's message box is off: the browser can leave a caret in it
+   when it was focused as the box turned off, so a disabled box shows none. */
+.inbox textarea:disabled {
+  caret-color: transparent;
+}

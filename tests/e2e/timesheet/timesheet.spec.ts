@@ -9,6 +9,7 @@
  */
 import { test, expect } from '@playwright/test';
 import { TEST_USERS, loginAs } from '../fixtures/users';
+import { ClockPage } from '../pages/ClockPage';
 
 test.describe('Timesheet', () => {
   test.beforeEach(async ({ page }) => {
@@ -114,9 +115,11 @@ test.describe('Timesheet', () => {
     const clockOutBtn = page.getByRole('button', { name: 'Clock out', exact: true });
     const clockInBtn = page.getByRole('button', { name: 'Clock in', exact: true });
 
-    // If already clocked in from a previous test, clock out first
+    // If already clocked in from a previous test, clock out first. A ticket
+    // timer an earlier spec left running makes the clock-out ask about it.
     if (await clockOutBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
       await clockOutBtn.click();
+      await new ClockPage(page).answerRunningTicket();
       await clockInBtn.waitFor({ state: 'visible', timeout: 10000 });
     }
 

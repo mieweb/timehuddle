@@ -1358,6 +1358,30 @@ export interface HuddlePostAttachment {
   ownerId?: string | null;
 }
 
+/**
+ * A Huddle conversation topic (#866): a workday (huddle start to the next),
+ * a named team conversation, or a direct conversation between two people.
+ */
+export interface HuddleConversation {
+  id: string;
+  teamId: string;
+  kind: 'workday' | 'group' | 'direct';
+  /** The name I see: my own name for it, else its shared name or the other person's. Null for a workday. */
+  displayLabel: string | null;
+  /** My own name for it, if I set one. */
+  myLabel: string | null;
+  /** Team conversation only: its shared name. */
+  label?: string | null;
+  memberIds?: string[];
+  createdBy?: string | null;
+  /** Workday only: the date its huddle started (YYYY-MM-DD). */
+  dateKey?: string;
+  startedAt?: string | null;
+  startedBy?: string | null;
+  /** Workday only: when the next huddle closed it; null while open. */
+  closedAt?: string | null;
+}
+
 export interface HuddlePost {
   id: string;
   teamId: string;
@@ -1378,12 +1402,14 @@ export interface HuddlePost {
   commentCount: number;
   /** Client-local calendar date (YYYY-MM-DD) this post is the plan for. */
   postDate?: string;
+  /** The conversation topic this post belongs to (#866). Absent on a scheduled post until it is delivered. */
+  conversationId?: string;
   /** Clock session this post is the plan/wrap-up for (per-session gate). */
   clockEventId?: string;
   /** Joined its session because it was posted while clocked in: never the session's plan. */
   sessionUpdate?: boolean;
   /** Resolved from `clockEventId` at read time; absent if the session is gone. */
-  session?: { startTime: number; endTime: number | null };
+  session?: { startTime: number; endTime: number | null; conversationId?: string };
   /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
   timer?: {
     startTime: number;
@@ -1495,7 +1521,37 @@ export const huddleApi = {
     wrapUp?: boolean;
     /** ISO date to schedule the post for. */
     deliverAt?: string;
-  }) => wormholeCall<{ id: string; clockEventId?: string }>('huddle.createPost', { ...params }),
+    /** The conversation to post into (#866); omitted, the team's open workday. */
+    conversationId?: string;
+  }) =>
+    wormholeCall<{ id: string; clockEventId?: string; conversationId?: string }>(
+      'huddle.createPost',
+      { ...params },
+    ),
+
+  /** The conversations I can see on a team (#866), each with the name I see. */
+  listConversations: (teamId: string) =>
+    wormholeCall<{ conversations: HuddleConversation[] }>('huddle.conversations.list', { teamId }),
+
+  /** Start the team's huddle: close the open workday and open one for `dateKey` (my local date). */
+  startWorkday: (teamId: string, dateKey: string) =>
+    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
+
+  /** Create a team conversation, or open (creating if needed) a direct one. */
+  createConversation: (params: {
+    teamId: string;
+    kind: 'group' | 'direct';
+    label?: string;
+    memberIds: string[];
+  }) => wormholeCall<HuddleConversation>('huddle.conversations.create', params),
+
+  /** Rename a team conversation for everyone. */
+  renameConversation: (conversationId: string, label: string) =>
+    wormholeCall<HuddleConversation>('huddle.conversations.rename', { conversationId, label }),
+
+  /** Set (or with an empty name, clear) the name only I see. */
+  setMyConversationLabel: (conversationId: string, label: string) =>
+    wormholeCall<HuddleConversation>('huddle.conversations.setMyLabel', { conversationId, label }),
 
   /** Deliver one of my scheduled posts now. */
   sendScheduledNow: (postId: string) =>
@@ -1543,8 +1599,8 @@ export const huddleApi = {
 export type SettingSource = 'team' | 'parentTeam' | 'org' | 'enterprise' | 'system' | 'personal';
 
 /** A setting as the server resolved it: the client never applies its own default. */
-export interface ResolvedSetting {
-  value: boolean;
+export interface ResolvedSetting<T = boolean> {
+  value: T;
   source: SettingSource;
   locked: boolean;
   /** The team, org or enterprise the value comes from; absent for 'system' and 'personal'. */
@@ -1552,6 +1608,10 @@ export interface ResolvedSetting {
 }
 
 export type TeamSettingKey = 'requirePlanForClock' | 'autoAcceptJoins';
+
+/** The hours a closed Huddle workday still takes new posts (#866); the choices a team has. */
+export const CLOSED_WORKDAY_HOURS = [48, 168, 336, 720] as const;
+export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 
 /** Settings an org or enterprise can hold; `allowAutoJoin` has no team-level value. */
 export type DefaultSettingKey =
@@ -1587,7 +1647,10 @@ export interface Team {
   sourcePrefixes: SourcePrefix[];
   /** Plain booleans, kept for app versions that predate `resolvedSettings`. */
   settings: Record<TeamSettingKey, boolean>;
-  resolvedSettings: Record<TeamSettingKey, ResolvedSetting>;
+  resolvedSettings: Record<TeamSettingKey, ResolvedSetting> & {
+    /** Absent from a server that predates it. */
+    huddleClosedWorkdayHours?: ResolvedSetting<ClosedWorkdayHours>;
+  };
   createdAt: string;
   updatedAt: string | null;
 }
@@ -1668,7 +1731,12 @@ export const teamApi = {
     wormholeCall<{ team: Team }>('teams.rename', { teamId: id, newName }).then((r) => r.team),
 
   /** `true`/`false` sets a setting on the team; `null` resets it to the inherited value. */
-  updateSettings: (id: string, settings: Partial<Record<TeamSettingKey, boolean | null>>) =>
+  updateSettings: (
+    id: string,
+    settings: Partial<Record<TeamSettingKey, boolean | null>> & {
+      huddleClosedWorkdayHours?: ClosedWorkdayHours | null;
+    },
+  ) =>
     wormholeCall<{ team: Team }>('teams.updateSettings', { teamId: id, ...settings }).then(
       (r) => r.team,
     ),
@@ -1767,6 +1835,8 @@ export interface ClockEvent {
    * `clockApi.getPlan`; this is here to say it changed.
    */
   planRev?: number | null;
+  /** The Huddle workday this shift started in; its updates and wrap-up go there. Absent on older shifts. */
+  conversationId?: string;
 }
 
 /** An item of today's plan as shown: a ticket with its name and time this session, or a line of text. */
@@ -1879,9 +1949,11 @@ export const clockApi = {
   /**
    * Clock in to a team. Returns the new clock event. `at`: when Clock in was
    * pressed (ms since the epoch), recorded when it's at most 30 minutes old.
+   * `dateKey`: the local date (YYYY-MM-DD), so the first clock-in of a day
+   * starts the team's Huddle workday.
    */
-  start: (teamId: string, planPostId?: string, at?: number) =>
-    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at }),
+  start: (teamId: string, planPostId?: string, at?: number, dateKey?: string) =>
+    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at, dateKey }),
 
   /** Clock out of a team. `at`: when Clock out was pressed, as for `start`. */
   stop: (teamId: string, at?: number) => wormholeCall<ClockEvent>('clock.stop', { teamId, at }),

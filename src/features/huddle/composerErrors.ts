@@ -19,14 +19,24 @@ import { ApiError } from '@lib/api';
  */
 const PAYLOAD_TOO_LARGE_CODE = 'payload-too-large';
 
+/**
+ * The workday the composer showed no longer takes new posts (#866): it closed
+ * longer ago than the team's window. The draft is still in the box, and the
+ * composer now shows the open workday as where it goes.
+ */
+export const CONVERSATION_CLOSED_CODE = 'conversation-closed';
+
 const MESSAGES = {
   tooLarge: 'This post is too large to send. Shorten it, or remove an image and attach it instead.',
   offline: 'Could not reach the server. Check your connection and try again.',
+  conversationClosed:
+    'That workday closed and no longer takes new posts. Your draft is still here: choose where to post it, then send it.',
 } as const;
 
 export function composerErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.code === PAYLOAD_TOO_LARGE_CODE) return MESSAGES.tooLarge;
+    if (error.code === CONVERSATION_CLOSED_CODE) return MESSAGES.conversationClosed;
     // status 0 is the native HTTP bridge's "never got a response".
     if (error.status === 0) return MESSAGES.offline;
     return error.message || fallback;
@@ -37,6 +47,20 @@ export function composerErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error) return error.message || fallback;
   return fallback;
 }
+
+/**
+ * Why Huddle refused a send while another post is on its way: one from this
+ * conversation, or one carrying a ticket this send would carry too (picked
+ * tickets are page-wide, so the same ticket would go out twice).
+ */
+export const SEND_BUSY = {
+  conversation: 'A post is already on its way. Send again in a moment.',
+  ticket: 'A post with these tickets is already on its way. Send again once it has posted.',
+} as const;
+
+/** Whether `message` is one of the {@link SEND_BUSY} refusals. */
+export const isSendBusyMessage = (message: string | null): boolean =>
+  Object.values(SEND_BUSY).some((busy) => busy === message);
 
 /** Why the composer refused a file, in words the writer can act on. */
 const REFUSALS = {

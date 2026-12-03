@@ -2,7 +2,7 @@
  * Huddle clock lines (#695) — every clock-in/out line names whose clock it is,
  * says "You" for the viewer, sits above the plan posted just before it, ends a
  * running shift with a "still clocked in" line, shows the shift length to team
- * admins only, and carries the day in Person threads.
+ * admins only, and carries the day in Author threads.
  *
  * Two teammates' overlapping shifts are seeded straight into the test DB, each
  * with a plan created 20s before its clock started (the plan-first flow), and a
@@ -26,13 +26,16 @@ import {
 const MINUTE = 60 * 1000;
 const PLAN_LEAD = 20 * 1000;
 
-/** "08:58" — the same local wall-clock format the thread uses. */
+/** "8:58 AM" — the same local wall-clock format the thread uses (formatTime in @lib/timeUtils). */
 function clockTime(epochMs: number): string {
-  const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return new Date(epochMs).toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
 }
 
-/** "Mon, Oct 12" — the day label Person threads add. */
+/** "Mon, Oct 12" — the day label Author threads add. */
 function dayLabel(epochMs: number): string {
   return new Date(epochMs).toLocaleDateString('en-US', {
     weekday: 'short',
@@ -125,13 +128,13 @@ test.describe('Huddle clock lines', () => {
     for (const id of sessionIds) await deleteClockSession(id);
   });
 
-  test('a Day thread names whose clock each line is, in order, with admin-only shift length', async ({
+  test('a workday thread names whose clock each line is, in order, with admin-only shift length', async ({
     page,
   }) => {
     await loginAs(page, TEST_USERS.owner1);
     await selectSharedTestTeam(page);
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Day');
+    await groupInboxBy(page, 'Conversation');
     await openPostInInbox(page, token, inboxMessage(page, oneToken).first());
     await expect(inboxMessage(page, twoToken)).toBeVisible();
 
@@ -174,11 +177,11 @@ test.describe('Huddle clock lines', () => {
     expect(text).not.toContain(`${twoName} clocked out`);
   });
 
-  test('Person view adds the day to each clock line', async ({ page }) => {
+  test('Author view adds the day to each clock line', async ({ page }) => {
     await loginAs(page, TEST_USERS.owner1);
     await selectSharedTestTeam(page);
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Person');
+    await groupInboxBy(page, 'Author');
 
     await openPostInInbox(page, oneToken);
     await expect(messageLog(page)).toContainText(

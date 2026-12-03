@@ -232,6 +232,8 @@ export function toPublicClockEvent(event, breaks) {
     // Today's plan's revision, to say it changed; its items are read through
     // `clock.plan`, which checks the reader may see them (session-plan.js).
     planRev: event.planRev ?? null,
+    // The Huddle workday the shift started in (#866); absent on older shifts.
+    ...(typeof event.conversationId === 'string' ? { conversationId: event.conversationId } : {}),
   };
 }
 
