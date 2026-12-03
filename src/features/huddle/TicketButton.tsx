@@ -4,7 +4,7 @@
  * referenceTriggers), so the button and typing `#` are one ticket picker: the
  * button is there for whoever doesn't know about `#`.
  */
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { ComposerChipButton } from './ComposerChipButton';
 
 /** User-facing text, kept in one place for translation. */
@@ -53,12 +53,19 @@ export function typeAtCaret(char: string): void {
   document.execCommand('insertText', false, caretFollowsText() ? ` ${char}` : char);
 }
 
-/** Whether focus is in something `typeAtCaret` can type into. */
-const editing = (): boolean => {
+/**
+ * The composer a Ticket button belongs to: SuperChat's message box, or a
+ * container marked `data-ticket-composer` (the Clock page's). Its `#` goes
+ * into an editor inside it and nowhere else.
+ */
+const COMPOSER = '[data-slot="chat-composer"], [data-ticket-composer]';
+
+/** Whether focus is in something inside `composer` that `typeAtCaret` can type into. */
+const editingIn = (composer: Element): boolean => {
   const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !composer.contains(active)) return false;
   return (
-    active instanceof HTMLTextAreaElement ||
-    (active instanceof HTMLElement && active.closest('[contenteditable="true"]') !== null)
+    active instanceof HTMLTextAreaElement || active.closest('[contenteditable="true"]') !== null
   );
 };
 
@@ -66,21 +73,32 @@ const editing = (): boolean => {
 const FOCUS_WAIT_MS = 3000;
 
 /**
- * Resolves once focus is in an editor — at once, or when one still loading
- * takes it — and false if none does in time.
+ * Waits for focus to be in `composer`'s editor: at once, or when one still
+ * loading takes it. Resolves false if it doesn't in time, if focus goes
+ * anywhere else first, or on `cancel` (the button unmounting).
  */
-function whenEditing(): Promise<boolean> {
-  if (editing()) return Promise.resolve(true);
-  return new Promise((resolve) => {
+function whenEditing(composer: Element): { ready: Promise<boolean>; cancel: () => void } {
+  if (editingIn(composer)) return { ready: Promise.resolve(true), cancel: () => {} };
+  let cancel = () => {};
+  const ready = new Promise<boolean>((resolve) => {
     const done = (ok: boolean) => {
       document.removeEventListener('focusin', onFocus);
       clearTimeout(timer);
       resolve(ok);
     };
-    const onFocus = () => editing() && done(true);
+    // The editor taking focus, or the writer moving on to another field.
+    const onFocus = (event: FocusEvent) => {
+      if (event.target instanceof Node && composer.contains(event.target)) {
+        if (editingIn(composer)) done(true);
+      } else {
+        done(false);
+      }
+    };
     const timer = setTimeout(() => done(false), FOCUS_WAIT_MS);
     document.addEventListener('focusin', onFocus);
+    cancel = () => done(false);
   });
+  return { ready, cancel };
 }
 
 /** Focuses the SuperChat message box the button sits in (its textarea). */
@@ -103,13 +121,22 @@ interface TicketButtonProps {
 
 export function TicketButton({ focusEditor, disabled }: TicketButtonProps) {
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // A click still waiting for its editor; dropped if the button goes away.
+  const cancelWait = useRef<() => void>(() => {});
+  useEffect(() => () => cancelWait.current(), []);
   return (
     <ComposerChipButton
       ref={buttonRef}
       onClick={() => {
-        if (!buttonRef.current || !focusEditor) return;
-        focusEditor(buttonRef.current);
-        void whenEditing().then((ready) => ready && typeAtCaret('#'));
+        const button = buttonRef.current;
+        const composer = button?.closest(COMPOSER);
+        if (!button || !composer || !focusEditor) return;
+        cancelWait.current();
+        focusEditor(button);
+        const wait = whenEditing(composer);
+        cancelWait.current = wait.cancel;
+        // Checked again as it types: focus must still be in this composer.
+        void wait.ready.then((ready) => ready && editingIn(composer) && typeAtCaret('#'));
       }}
       disabled={disabled || !focusEditor}
       leftIcon={

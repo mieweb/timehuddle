@@ -79,7 +79,7 @@ describe('TicketButton', () => {
       document.getSelection()!.addRange(range);
     };
     render(
-      <div>
+      <div data-ticket-composer>
         <div contentEditable suppressContentEditableWarning tabIndex={0} aria-label="Plan">
           <p>
             <strong>work</strong>
@@ -100,18 +100,68 @@ describe('TicketButton', () => {
     );
   });
 
-  it('waits for an editor still loading to take focus before typing', async () => {
-    vi.useFakeTimers();
-    const later = document.createElement('textarea');
-    document.body.append(later);
-    render(<TicketButton focusEditor={() => setTimeout(() => later.focus(), 100)} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Ticket' }));
-    expect(execCommand).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
+  describe('an editor still loading', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    /** A composer whose editor takes focus 100 ms after Ticket asks for it. */
+    function renderLoading() {
+      const result = render(
+        <div>
+          <div data-ticket-composer>
+            <textarea aria-label="Plan" />
+            <TicketButton
+              focusEditor={() => setTimeout(() => screen.getByLabelText('Plan').focus(), 100)}
+            />
+          </div>
+          <textarea aria-label="Elsewhere" />
+        </div>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Ticket' }));
+      return result;
+    }
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+
+    it('types # once it takes focus', async () => {
+      renderLoading();
+      expect(execCommand).not.toHaveBeenCalled();
+      await wait(100);
+      expect(execCommand).toHaveBeenCalledWith('insertText', false, '#');
     });
-    expect(execCommand).toHaveBeenCalledWith('insertText', false, '#');
-    vi.useRealTimers();
-    later.remove();
+
+    it('types nothing if another field takes focus first', async () => {
+      renderLoading();
+      await act(async () => {
+        screen.getByLabelText('Elsewhere').focus();
+      });
+      await wait(100);
+      expect(execCommand).not.toHaveBeenCalled();
+    });
+
+    it('types nothing once the button is gone', async () => {
+      const { rerender } = renderLoading();
+      rerender(
+        <div>
+          <div data-ticket-composer>
+            <textarea aria-label="Plan" />
+          </div>
+        </div>,
+      );
+      screen.getByLabelText('Plan').focus();
+      await wait(100);
+      expect(execCommand).not.toHaveBeenCalled();
+    });
+  });
+
+  it('types nothing outside a composer', async () => {
+    const textarea = document.createElement('textarea');
+    document.body.append(textarea);
+    render(<TicketButton focusEditor={() => textarea.focus()} />);
+    await clickTicket();
+    expect(execCommand).not.toHaveBeenCalled();
+    textarea.remove();
   });
 });

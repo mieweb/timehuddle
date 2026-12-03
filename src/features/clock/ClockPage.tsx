@@ -1149,6 +1149,7 @@ export const ClockPage: React.FC = () => {
                 editor in, so it gets the full screen width. The bordered
                 card is a desktop treatment, from md: up. */}
             <div
+              data-ticket-composer
               className="clock-plan-composer relative flex flex-col gap-3 md:rounded-2xl md:border md:border-neutral-200 md:p-4 md:dark:border-neutral-800"
               {...composerDropzone.getRootProps()}
             >

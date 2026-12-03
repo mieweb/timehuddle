@@ -1835,7 +1835,13 @@ export default function Huddle() {
                                       : undefined
                                   }
                                 />
-                                {postingTeamId && <TicketButton focusEditor={focusChatComposer} />}
+                                {postingTeamId && (
+                                  // Locked with the message box: nothing to type into.
+                                  <TicketButton
+                                    focusEditor={focusChatComposer}
+                                    disabled={composerLocked}
+                                  />
+                                )}
                                 <ScheduledPostsButton
                                   posts={myScheduledPosts}
                                   onSendNow={async (post) => {
