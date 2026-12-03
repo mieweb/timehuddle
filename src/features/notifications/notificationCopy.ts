@@ -120,6 +120,8 @@ export const NOTIFICATION_STRINGS = {
   thisDeviceDesktop: 'Desktop push in this browser',
   thisDevicePhone: 'Phone push on this device',
   thisDeviceHint: 'Allow pop-ups here. What pops up is chosen below.',
+  branchIosPushDisabled:
+    'Phone push is disabled in branch iPhone builds. Notifications still appear under the bell.',
   teamsTitle: 'Huddle, per team',
   teamsDescription:
     "Choose how much of each team's Huddle reaches you. Also on the bell in a Huddle conversation.",

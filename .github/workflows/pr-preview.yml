@@ -256,7 +256,10 @@ jobs:
 
   # ── Merge the shard reports into one HTML report ───────────────────────────
   e2e-report:
-    if: ${{ !cancelled() && github.event.action != 'closed' }}
+    # Skipped shards produce no reports. Test failures still need aggregation.
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' &&
+          (needs.e2e.result == 'success' || needs.e2e.result == 'failure') }}
     needs: e2e
     runs-on: ubuntu-latest
     steps:

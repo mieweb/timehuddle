@@ -3,6 +3,7 @@ import {
   appendPlanItem,
   appendPlanTickets,
   editedTicketIds,
+  firstPlanTicket,
   planChecklist,
   planItemWords,
   planMarkdown,
@@ -116,5 +117,26 @@ describe("today's plan as items (#886)", () => {
 
   it('shows a picked mention in a checklist line by its name', () => {
     expect(planItemWords('Call [@Pam \\[PT\\]](/app/profile/u1) now')).toBe('Call @Pam [PT] now');
+  });
+});
+
+describe('firstPlanTicket (#915)', () => {
+  const plan = [
+    '- [ ] Stand-up notes',
+    planTicketItem({ id: 'other', name: 'XX-9: Not ours' }),
+    planTicketItem({ id: 'tkt-1', name: 'TH-1: Fix [beta] login' }),
+    planTicketItem({ id: 'tkt-2', name: 'TH-2: Next' }),
+  ].join('\n');
+
+  it("is the first of the team's tickets, with its link's label unescaped", () => {
+    expect(firstPlanTicket(plan, (id) => id !== 'other')).toEqual({
+      id: 'tkt-1',
+      title: 'TH-1: Fix [beta] login',
+    });
+  });
+
+  it('is null for a plan without one of the team’s tickets', () => {
+    expect(firstPlanTicket('- [ ] Just notes', () => true)).toBeNull();
+    expect(firstPlanTicket(plan, () => false)).toBeNull();
   });
 });

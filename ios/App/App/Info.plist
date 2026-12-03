@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>TimeHuddle</string>
+	<string>$(TIMEHUDDLE_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -101,10 +101,10 @@
         <array>
                 <dict>
                         <key>CFBundleURLName</key>
-                        <string>com.mieweb.timehuddle</string>
+                        <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
                         <key>CFBundleURLSchemes</key>
                         <array>
-                                <string>timehuddle</string>
+                                <string>$(TIMEHUDDLE_URL_SCHEME)</string>
                         </array>
                 </dict>
         </array>

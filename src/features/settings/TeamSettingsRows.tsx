@@ -1,10 +1,11 @@
 import { Text } from '@mieweb/ui';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 
 import {
   CLOSED_WORKDAY_HOURS,
   teamApi,
   type ClosedWorkdayHours,
+  type ResolvedSetting,
   type Team,
   type TeamSettingKey,
 } from '../../lib/api';
@@ -12,6 +13,7 @@ import { useTeam } from '../../lib/TeamContext';
 import { TeamChoiceSettingRow } from './TeamChoiceSettingRow';
 import { TeamSettingRow } from './TeamSettingRow';
 import { SETTINGS_STRINGS } from './settingsCopy';
+import { useSourceNames } from './useSourceNames';
 
 const GroupLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <Text variant="muted" size="xs" weight="semibold" className="mb-3 uppercase tracking-widest">
@@ -25,21 +27,14 @@ const GroupLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
  * so both read and write the same team document.
  */
 export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
-  const { organizations, enterprises, refetchTeams } = useTeam();
+  const { refetchTeams } = useTeam();
   // The switch shows the value being saved until the server confirms it.
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Partial<Record<TeamSettingKey, boolean>>>({});
   const [pendingHours, setPendingHours] = useState<ClosedWorkdayHours | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Names for "Inherited from …" / "Locked by …"; absent when the viewer can't see them.
-  const names = useMemo(() => {
-    const org = organizations.find((o) => o.id === team.orgId);
-    return {
-      org: org?.name,
-      enterprise: enterprises.find((e) => e.id === org?.enterpriseId)?.name,
-    };
-  }, [organizations, enterprises, team.orgId]);
+  const names = useSourceNames(team.orgId);
 
   // `value` null resets the setting to the inherited one.
   const update = useCallback(
@@ -105,7 +100,9 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
 
   const row = (key: TeamSettingKey, className: string) => {
     const copy = SETTINGS_STRINGS.teamSettings[key];
-    const setting = team.resolvedSettings[key];
+    const setting = team.resolvedSettings[key] as ResolvedSetting | undefined;
+    // A server from before a setting existed doesn't send it.
+    if (!setting) return null;
     return (
       <TeamSettingRow
         className={className}
@@ -126,6 +123,7 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
     <div className="team-settings-rows">
       <GroupLabel>{SETTINGS_STRINGS.teamSettings.clockGroup}</GroupLabel>
       {row('requirePlanForClock', 'team-setting-plan-for-clock')}
+      {row('autoStartFirstTicket', 'team-setting-auto-start-first-ticket')}
       {error && (
         <Text variant="destructive" size="xs" className="mb-4" role="alert">
           {error}

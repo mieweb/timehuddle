@@ -35,6 +35,7 @@ import {
   checkPushNotificationStatus,
   isPushSupported,
   isNativePushRegistered,
+  isBranchIosPushDisabled,
   subscribeToPush,
   unsubscribeFromPush,
 } from '../lib/nativePush';
@@ -61,6 +62,7 @@ import { HuddleTeamLevelSettings } from '../features/notifications/HuddleTeamLev
 import { NotificationEventSettings } from '../features/notifications/NotificationEventSettings';
 import { NOTIFICATION_STRINGS } from '../features/notifications/notificationCopy';
 import { QuietTimeSettings } from '../features/notifications/QuietTimeSettings';
+import { TicketPreferences } from '../features/timers/TicketPreferences';
 import { OrganizationSettings } from '../features/org/OrganizationSettings';
 import { GitHubSourceCard } from '../features/settings/GitHubSourceCard';
 import { GITHUB_SOURCE_STRINGS } from '../features/settings/settingsCopy';
@@ -188,8 +190,7 @@ const BrandSelector: React.FC = () => {
 
 const PushNotificationsSettings: React.FC = () => {
   const isNative = Capacitor.isNativePlatform();
-  // On native, push is always supported (via Capacitor plugin); on web, check browser APIs.
-  const [supported, setSupported] = useState(isNative);
+  const [supported, setSupported] = useState(isPushSupported);
   const [enabled, setEnabled] = useState(false);
   const [enableLoading, setEnableLoading] = useState(false);
   const [disableLoading, setDisableLoading] = useState(false);
@@ -198,6 +199,10 @@ const PushNotificationsSettings: React.FC = () => {
   const [serverHasVapid, setServerHasVapid] = useState<boolean | null>(isNative ? true : null);
 
   const refreshStatus = useCallback(async () => {
+    if (!isPushSupported()) {
+      setEnabled(false);
+      return;
+    }
     if (isNative) {
       try {
         const { receive } = await PushNotifications.checkPermissions();
@@ -207,18 +212,14 @@ const PushNotificationsSettings: React.FC = () => {
       }
       return;
     }
-    if (!isPushSupported()) {
-      setEnabled(false);
-      return;
-    }
     const st = await checkPushNotificationStatus();
     setEnabled(st.permission === 'granted' && st.subscribed && st.serverEnabled);
   }, [isNative]);
 
   useEffect(() => {
+    setSupported(isPushSupported());
     if (!isNative) {
       // On web, check if browser supports push APIs
-      setSupported(isPushSupported());
       // VAPID key is configured if the env var is present
       const vapidKey =
         (typeof import.meta !== 'undefined' &&
@@ -226,7 +227,6 @@ const PushNotificationsSettings: React.FC = () => {
         '';
       setServerHasVapid(vapidKey.length > 0);
     }
-    // On native, supported is already true from useState(isNative)
     void refreshStatus();
   }, [isNative]);
 
@@ -314,9 +314,11 @@ const PushNotificationsSettings: React.FC = () => {
           isNative ? NOTIFICATION_STRINGS.thisDevicePhone : NOTIFICATION_STRINGS.thisDeviceDesktop
         }
         hint={
-          supported
-            ? NOTIFICATION_STRINGS.thisDeviceHint
-            : 'Push notifications are not supported on this platform.'
+          isBranchIosPushDisabled()
+            ? NOTIFICATION_STRINGS.branchIosPushDisabled
+            : supported
+              ? NOTIFICATION_STRINGS.thisDeviceHint
+              : 'Push notifications are not supported on this platform.'
         }
       >
         <Switch
@@ -1319,6 +1321,11 @@ export const SettingsPage: React.FC = () => {
           <QuietTimeSettings />
         </Section>
       </>
+    ),
+    tickets: (
+      <Section>
+        <TicketPreferences />
+      </Section>
     ),
     api: (
       <Section>

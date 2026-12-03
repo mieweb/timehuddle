@@ -147,6 +147,21 @@ export function editedTicketIds(
 /** Today's plan read out of its text (`@timehuddle/plan-items`, shared with the server). */
 export { planChecklist, planTicketsAsChecklist, withChecks, type PlanItemInput };
 
+/**
+ * The plan's first ticket (#915): its first item that is one of the team's
+ * tickets, with the label its link shows (empty when there is none).
+ */
+export function firstPlanTicket(
+  text: string,
+  isTeamTicket: (ticketId: string) => boolean,
+): { id: string; title: string } | null {
+  const first = planChecklist(text, isTeamTicket).find((item) => 'ticketId' in item);
+  if (!first || !('ticketId' in first)) return null;
+  const link = new RegExp(`\\[((?:\\\\.|[^\\]\\\\])*)\\]\\(${ticketPath(first.ticketId)}\\)`);
+  const label = text.match(link)?.[1] ?? '';
+  return { id: first.ticketId, title: label.replace(/\\(.)/g, '$1') };
+}
+
 /** A plan item with what it needs to be written as a checklist line. */
 export type PlanItemText =
   { ticketId: string; title: string; checked: boolean } | { text: string; checked: boolean };

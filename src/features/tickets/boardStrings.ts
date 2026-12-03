@@ -37,12 +37,12 @@ export const boardText = {
   pinnedSection: 'Pinned',
   restSection: 'Rest of my board',
   pinnedEmpty: 'Drag the tickets you plan to work on here, or pin them from their ⋮ menu.',
-  /** Writes the pins into today's plan and starts the first once clocked in. */
+  /** Writes the pins into today's plan; no timer starts until one is started by hand. */
   startSession: 'Start session',
   startSessionLabel: (count: number) =>
     count === 1
-      ? 'Start session: plan your pinned ticket and start it once you clock in'
-      : `Start session: plan your ${count} pinned tickets and start the first once you clock in`,
+      ? 'Start session: plan your pinned ticket and clock in'
+      : `Start session: plan your ${count} pinned tickets and clock in`,
   /** In Start session's place while clocked in: the session's state. */
   inProgress: 'In Progress',
   onBreak: 'On break',

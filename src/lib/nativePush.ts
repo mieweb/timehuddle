@@ -22,8 +22,15 @@ export { checkPushNotificationStatus };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+/** Branch iPhone apps use wildcard signing without the APNs entitlement. */
+export function isBranchIosPushDisabled(): boolean {
+  return Capacitor.getPlatform() === 'ios' && import.meta.env.VITE_BRANCH_IOS_BUILD === 'true';
+}
+
 export function isPushSupported(): boolean {
-  return Capacitor.isNativePlatform() || isPushNotificationSupported();
+  return (
+    !isBranchIosPushDisabled() && (Capacitor.isNativePlatform() || isPushNotificationSupported())
+  );
 }
 
 // ─── Subscribe ────────────────────────────────────────────────────────────────
@@ -46,6 +53,9 @@ async function isIOSSimulator(): Promise<boolean> {
 }
 
 export async function subscribeToPush(): Promise<void> {
+  if (isBranchIosPushDisabled()) {
+    throw new Error('Push notifications are disabled in branch iPhone builds.');
+  }
   if (!Capacitor.isNativePlatform()) {
     return subscribeToWebPush();
   }
@@ -127,6 +137,7 @@ const PUSH_REGISTERED_KEY = 'timehuddle_push_registered_v1';
 
 /** Returns true if a token was successfully sent to the backend on this device. */
 export function isNativePushRegistered(): boolean {
+  if (isBranchIosPushDisabled()) return false;
   return localStorage.getItem(PUSH_REGISTERED_KEY) === '1';
 }
 
@@ -156,6 +167,7 @@ const PUSH_PROMPTED_KEY = 'timehuddle_push_prompted_v1';
  *   so each account on a shared device gets its own opt-in chance.
  */
 export async function autoRegisterPush(userId: string): Promise<void> {
+  if (isBranchIosPushDisabled()) return;
   if (!Capacitor.isNativePlatform()) {
     await _autoRegisterWeb(userId);
     return;
@@ -326,6 +338,7 @@ async function _registerAndSaveToken(): Promise<void> {
 // ─── Unsubscribe ──────────────────────────────────────────────────────────────
 
 export async function unsubscribeFromPush(): Promise<void> {
+  if (isBranchIosPushDisabled()) return;
   if (!Capacitor.isNativePlatform()) {
     return unsubscribeFromWebPush();
   }

@@ -52,6 +52,7 @@ import { useComposerUploads } from '../huddle/useComposerUploads';
 import { UPLOAD_TEXT } from '../huddle/uploadText';
 import {
   appendPlanTickets,
+  firstPlanTicket,
   planTicketsAsChecklist,
   withChecks,
   planTicketName,
@@ -73,6 +74,7 @@ import { ComposerError } from '../huddle/ComposerError';
 import type { MediaItem } from '../huddle/types';
 import { useTicketStart } from '../timers/TicketStartProvider';
 import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerStrings';
+import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
@@ -172,7 +174,11 @@ export const ClockPage: React.FC = () => {
   // Active ticket under the session timer — shared hook (getRunning + getDay).
   const runningTicket = useRunningTicket(isClockedIn);
   // A timer started while clocked out, waiting for this clock-in (#586).
-  const { pending: pendingStart, cancelPending: cancelPendingStart } = useTicketStart();
+  const {
+    pending: pendingStart,
+    cancelPending: cancelPendingStart,
+    startOnClockIn,
+  } = useTicketStart();
   // Today's plan as it stands — items checked off, the ticket running (M4).
   const sessionPlan = useSessionPlan();
   // Once clocked in, the editor the plan was written in shows it as a
@@ -671,10 +677,16 @@ export const ClockPage: React.FC = () => {
 
   // A ticket started while clocked out (#586) is written into the plan it's
   // waiting for, so clocking in doesn't ask for more than that ticket. Start
-  // session (#884) brings the rest of My Board's pins along, written after it.
+  // session (#884) writes in My Board's pins.
+  // An auto-start (#915) is queued only once the plan is posted: it's
+  // already in the plan, and must not write it in again.
+  const pendingTicket =
+    pendingStart?.request?.kind === 'ticket' && !pendingStart.auto
+      ? [pendingStart.request.ticket]
+      : [];
   const pendingTicketIds =
-    composerMode === 'plan' && pendingStart?.request.kind === 'ticket'
-      ? [pendingStart.request.ticket, ...(pendingStart.alsoPlanned ?? [])]
+    composerMode === 'plan' && pendingStart
+      ? [...pendingTicket, ...(pendingStart.alsoPlanned ?? [])]
           .filter((ticket) => ticket.sourceId === 'huddle')
           .map((ticket) => ticket.id)
           .join(',')
@@ -739,6 +751,7 @@ export const ClockPage: React.FC = () => {
     setPostError(null);
     let planPosted = false;
     let giveBack: (() => void) | null = null;
+    let undoAutoStart: (() => void) | null = null;
     try {
       const ready = await takeForPost();
       if (!ready) return;
@@ -767,15 +780,31 @@ export const ClockPage: React.FC = () => {
         attachments,
       });
       draftGenRef.current += 1;
+      // Auto-start (#915): the plan's first ticket starts once clocked in.
+      // Preferences read now, so a choice saved elsewhere (or still loading) counts.
+      const firstTicket = firstPlanTicket(trimmed, (id) => ready.ticketIds.includes(id));
+      const first =
+        firstTicket && autoStartFirstTicketFor(gateTeam, await readTicketPrefs())
+          ? firstTicket
+          : null;
+      if (first) {
+        undoAutoStart = startOnClockIn({
+          kind: 'ticket',
+          ticket: { sourceId: 'huddle', id: first.id },
+          label: timerLabel('huddle', first.id, first.title),
+          onBoard: false,
+        });
+      }
       // Link this plan to the new session so the per-session gate finds it.
       // Once the page reads clocked in, the plan becomes today's checklist
       // (the effect after `handedOverRef`).
-      await clockIn({ planJustPosted: true, planPostId, at });
+      if (!(await clockIn({ planJustPosted: true, planPostId, at }))) undoAutoStart?.();
       // The editor keeps showing the plan while it posts, and the wrap-up
       // that replaces it opens on that same draft. Marked as seeded so it
       // doesn't remount to load the posted copy of the same text.
       seededTokenRef.current = `wrapup:${planTicketsAsChecklist(trimmed)}`;
     } catch (e) {
+      undoAutoStart?.();
       // The post didn't go: its files come back, as they were.
       giveBack?.();
       // Once the plan is posted, clear it even if clocking in failed, so a
@@ -1079,7 +1108,7 @@ export const ClockPage: React.FC = () => {
         </div>
 
         {/* ── A ticket timer waiting for this clock-in (see TicketStartProvider) ── */}
-        {!isClockedIn && pendingStart && (
+        {!isClockedIn && pendingStart?.request && !pendingStart.auto && (
           <div
             className="clock-pending-start flex shrink-0 flex-wrap items-center gap-2"
             role="status"

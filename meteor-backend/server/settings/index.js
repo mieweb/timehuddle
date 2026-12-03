@@ -81,6 +81,7 @@ async function resolveTeam(team, loader) {
 export function publicTeamSettings(resolved) {
   return {
     requirePlanForClock: resolved.requirePlanForClock,
+    autoStartFirstTicket: resolved.autoStartFirstTicket,
     autoAcceptJoins: resolved.autoAcceptJoins,
     huddleClosedWorkdayHours: resolved.huddleClosedWorkdayHours,
   };
@@ -90,6 +91,7 @@ export function publicTeamSettings(resolved) {
 export function legacyTeamSettings(resolved) {
   return {
     requirePlanForClock: resolved.requirePlanForClock.value,
+    autoStartFirstTicket: resolved.autoStartFirstTicket.value,
     autoAcceptJoins: resolved.autoAcceptJoins.value,
   };
 }

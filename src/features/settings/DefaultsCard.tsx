@@ -54,6 +54,8 @@ export const DefaultsCard: React.FC<DefaultsCardProps> = ({
       {error && <Alert variant="danger">{error}</Alert>}
       {rows.map((row) => {
         const effective = view.effectiveSettings[row.key];
+        // Missing on servers from before the setting (as in TeamSettingsRows).
+        if (!effective) return null;
         const ownValue = view.settings[row.key];
         // An enterprise's lock stops its orgs from changing the value.
         const lockedAbove =

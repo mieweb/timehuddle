@@ -19,6 +19,7 @@ import { ApiError, enterpriseApi, type SettingsPatch } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
 import { NOTIFICATION_DEFAULT_ROWS } from '../notifications/notificationCopy';
 import { DefaultsCard, type DefaultSettingRow } from '../settings/DefaultsCard';
+import { SETTINGS_STRINGS } from '../settings/settingsCopy';
 import { ENTERPRISE_STRINGS } from './enterpriseStrings';
 import { useEnterpriseDetail } from './useEnterpriseDetail';
 
@@ -27,6 +28,13 @@ export const ENTERPRISE_DEFAULT_ROWS: DefaultSettingRow[] = [
     key: 'requirePlanForClock',
     title: 'Require a plan for every clock-in/out',
     description: 'Organizations and teams without their own choice follow this.',
+    lockable: true,
+  },
+  {
+    key: 'autoStartFirstTicket',
+    title: SETTINGS_STRINGS.teamSettings.autoStartFirstTicket.title,
+    description:
+      'Organizations and teams without their own choice follow this. Locked, members can no longer choose for themselves.',
     lockable: true,
   },
   {
