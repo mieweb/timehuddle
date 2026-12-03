@@ -33,8 +33,8 @@ import {
   getTimeEntry,
   isRedmineBudgetExhausted,
   isRedmineTimeout,
-  listIssueTimeEntries,
   listIssuesByIds,
+  listOwnTimeEntries,
   customRedmineUrlAllowed,
   linkedRedmineBaseUrl,
   normalizeRedmineUrl,
@@ -55,7 +55,7 @@ import {
   pickDefaultActivity,
 } from './redmine-activities';
 import { billableByIssue, isBillableLookupIncomplete, sameBillable } from './redmine-billable';
-import { bustUserCaches } from './redmine-cache';
+import { bustUserCaches, createUserTtlCache } from './redmine-cache';
 import { createRateLimiter } from './rate-limit';
 import { removeUserIssuePrefs } from './redmine-prefs';
 import {
@@ -77,7 +77,7 @@ import {
 } from './redmine-time-sync';
 import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
-import { REDMINE, isRedmineIssueId, normalizeSource } from './ticket-refs';
+import { REDMINE, normalizeSource } from './ticket-refs';
 import { redmineTicketDaysFor } from './timer-core';
 
 /**
@@ -415,41 +415,60 @@ export async function linkedRoundingSeconds(userId, ticketIds) {
   return extra;
 }
 
-// The most of the caller's own entries on one issue a ticket page's total reads.
-const OWN_ENTRY_PAGES = 2;
+// The caller's own newest entries read for "logged in Redmine only": 5 pages of
+// 100, kept five minutes (a send busts it, so its entry is not counted twice).
+const OWN_ENTRY_PAGES = 5;
 const OWN_ENTRY_PAGE_SIZE = 100;
+const ownEntriesCache = createUserTtlCache(5 * 60 * 1000);
+
+async function readOwnEntries(account) {
+  const entries = [];
+  for (let page = 0; page < OWN_ENTRY_PAGES; page += 1) {
+    const rows = await listOwnTimeEntries(account, {
+      limit: OWN_ENTRY_PAGE_SIZE,
+      offset: page * OWN_ENTRY_PAGE_SIZE,
+    });
+    entries.push(...rows);
+    if (rows.length < OWN_ENTRY_PAGE_SIZE) break;
+  }
+  return entries;
+}
 
 /**
- * Seconds of the caller's own time on a Redmine issue that this TimeHuddle did
- * not send: logged in Redmine itself, or by another TimeHuddle. Read live, as
- * the issue's Activity is, for the ticket page's total; 0 without an account,
- * for an issue on another server, or when Redmine cannot be read.
+ * The caller's own time in Redmine that this TimeHuddle did not send (logged
+ * in Redmine itself, or sent by another TimeHuddle), in seconds by issue id,
+ * out of their newest 500 entries, and the server it is on. Empty without an
+ * account, or when Redmine cannot be read.
+ */
+export async function ownRedmineOnlyByIssue(userId) {
+  try {
+    const account = await findRedmineAccount(userId);
+    if (!account) return { host: null, byIssue: new Map() };
+    const [entries, pushed] = await Promise.all([
+      ownEntriesCache.get(userId, 'own-entries', () => readOwnEntries(account)),
+      pushedEntryIdsFor(userId),
+    ]);
+    const byIssue = new Map();
+    for (const entry of entries) {
+      if (!entry.issueId || pushed.has(entry.id)) continue;
+      byIssue.set(entry.issueId, (byIssue.get(entry.issueId) ?? 0) + Math.round(entry.hours * 3600));
+    }
+    return { host: hostOf(account.baseUrl), byIssue };
+  } catch {
+    return { host: null, byIssue: new Map() };
+  }
+}
+
+/**
+ * Seconds of the caller's own Redmine time on one issue that this TimeHuddle
+ * did not send; 0 for an issue on another server than their account's.
  *
  * @param {string|null} host the issue's server; null for the account's own
  */
 export async function ownRedmineOnlySeconds(userId, issueId, host = null) {
-  try {
-    const account = await findRedmineAccount(userId);
-    if (!account || !isRedmineIssueId(issueId)) return 0;
-    if (host && host !== hostOf(account.baseUrl)) return 0;
-    const pushed = await pushedEntryIdsFor(userId, issueId);
-    let hours = 0;
-    for (let page = 0; page < OWN_ENTRY_PAGES; page += 1) {
-      const rows = await listIssueTimeEntries(account, issueId, {
-        mine: true,
-        limit: OWN_ENTRY_PAGE_SIZE,
-        offset: page * OWN_ENTRY_PAGE_SIZE,
-      });
-      for (const entry of rows) {
-        if (Number(entry?.issue?.id) !== Number(issueId) || pushed.has(entry.id)) continue;
-        hours += Number(entry.hours) || 0;
-      }
-      if (rows.length < OWN_ENTRY_PAGE_SIZE) break;
-    }
-    return Math.round(hours * 3600);
-  } catch {
-    return 0;
-  }
+  const own = await ownRedmineOnlyByIssue(userId);
+  if (host && host !== own.host) return 0;
+  return own.byIssue.get(String(issueId)) ?? 0;
 }
 
 /** The Redmine issue a timer session's time belongs to, as a string id, or null. */

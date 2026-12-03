@@ -26,6 +26,7 @@ import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
 import {
   linkedRoundingSeconds,
+  ownRedmineOnlyByIssue,
   ownRedmineOnlySeconds,
   roundedIssueSeconds,
   unsentRedmineFor,
@@ -710,6 +711,28 @@ Meteor.methods({
     const huddleIds = (idsBySource.get(HUDDLE) ?? []).filter((id) => totals[refKey(HUDDLE, id)]);
     for (const [ticketId, seconds] of await linkedRoundingSeconds(userId, huddleIds)) {
       add(refKey(HUDDLE, ticketId), seconds);
+    }
+
+    // Your own time in Redmine that this TimeHuddle didn't send, on each issue
+    // or on the issue a ticket is linked to, as the ticket page counts it.
+    const own = await ownRedmineOnlyByIssue(userId);
+    if (own.byIssue.size) {
+      for (const issueId of issueIds) add(refKey(REDMINE, issueId), own.byIssue.get(issueId) ?? 0);
+      const huddle = (idsBySource.get(HUDDLE) ?? []).filter(isValidId);
+      const linked = huddle.length
+        ? await Tickets.find(
+            {
+              _id: { $in: huddle.map((id) => new Mongo.ObjectID(id)) },
+              'linkedIssue.source': REDMINE,
+            },
+            { fields: { linkedIssue: 1 } }
+          ).fetchAsync()
+        : [];
+      for (const ticket of linked) {
+        const { id, host } = ticket.linkedIssue;
+        if (host && host !== own.host) continue;
+        add(refKey(HUDDLE, ticket._id.toHexString()), own.byIssue.get(String(id)) ?? 0);
+      }
     }
     return { totals };
   },

@@ -691,21 +691,29 @@ export async function getIssueDetail(account, issueId) {
  * default order. Redmine keeps time entries apart from an issue's journals, so
  * the issue page asks for them separately. Depending on the Redmine version the
  * `issue_id` filter can include subtasks; the caller keeps only the issue's own.
- * `mine` keeps only the key owner's entries.
  */
-export async function listIssueTimeEntries(
-  account,
-  issueId,
-  { limit = 50, offset = 0, mine = false } = {},
-) {
+export async function listIssueTimeEntries(account, issueId, { limit = 50, offset = 0 } = {}) {
   const params = new URLSearchParams({
     issue_id: String(issueId),
     limit: String(limit),
     offset: String(offset),
-    ...(mine ? { user_id: 'me' } : {}),
   });
   const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
   return data?.time_entries ?? [];
+}
+
+/**
+ * The key owner's own time entries, newest first, as `{ id, issueId, hours }`:
+ * nothing else of an entry is kept (comments are free text).
+ */
+export async function listOwnTimeEntries(account, { limit = 100, offset = 0 } = {}) {
+  const params = new URLSearchParams({ user_id: 'me', limit: String(limit), offset: String(offset) });
+  const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
+  return (data?.time_entries ?? []).map((entry) => ({
+    id: entry.id,
+    issueId: entry.issue?.id != null ? String(entry.issue.id) : null,
+    hours: Number(entry.hours) || 0,
+  }));
 }
 
 /**
