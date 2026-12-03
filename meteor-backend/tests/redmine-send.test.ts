@@ -36,6 +36,8 @@ const DEFINITION_MEMBERS = [
   'wh-billable-admin@test.dev',
   'wh-billable-member@test.dev',
   'wh-billable-picker@test.dev',
+  'wh-billable-seen@test.dev',
+  'wh-billable-seen-too@test.dev',
 ];
 
 type Outcome = {
@@ -72,6 +74,8 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
    * key, or null for the 403 every other key gets (#786).
    */
   let customFields: unknown[] | null = null;
+  /** The newest entries across every project, as an unfiltered `/time_entries.json` answers. */
+  let recentEntries: unknown[] = [];
 
   const issue = (id: number) => ({
     id,
@@ -114,6 +118,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
         }
         if (url.pathname === '/time_entries.json') {
           // Earlier entries on the Billable issue carry the field; nothing else has one.
+          const unfiltered = !['issue_id', 'project_id', 'user_id'].some((name) =>
+            url.searchParams.has(name),
+          );
+          if (unfiltered) return json(200, { time_entries: recentEntries });
           const onIssue = url.searchParams.get('issue_id') === String(BILLABLE_ISSUE);
           return json(200, {
             time_entries: onIssue
@@ -229,6 +237,7 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
     created.length = 0;
     createDelayMs = 0;
     customFields = null;
+    recentEntries = [];
   });
 
   afterAll(async () => {
@@ -560,6 +569,46 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
       const picked = await send(FRESH_ISSUE, { billableValue: '0' }, member.jwt);
       expect(picked.result).toMatchObject({ ok: true });
       expect(created[0].custom_fields).toEqual([{ id: 7, value: '0' }]);
+    });
+
+    it("without an administrator's read, offers the statuses seen on recent entries", async () => {
+      await (await getDb()).collection('redmine_field_definitions').deleteMany({});
+      const status = (value: string) => ({
+        id: 60,
+        issue: { id: 999 },
+        comments: 'Patient Jane Doe',
+        custom_fields: [{ id: 3, name: 'Billable status', value }],
+      });
+      recentEntries = [status('Non-Billable'), status('Billable')];
+      const seenBy = await connectedMember(DEFINITION_MEMBERS[4]);
+      await loggedTime(FRESH_ISSUE, 10, seenBy.userId);
+      const SEEN = {
+        id: 3,
+        required: true,
+        options: [
+          { value: 'Billable', label: 'Billable' },
+          { value: 'Non-Billable', label: 'Non-Billable' },
+        ],
+      };
+      const read = await preview(seenBy.jwt);
+      expect(read.ok && read.result.rows[0]).toMatchObject({ billable: null, billableField: SEEN });
+
+      // Kept for the server: a member whose own entries show none gets them too.
+      recentEntries = [];
+      const member = await connectedMember(DEFINITION_MEMBERS[5]);
+      await loggedTime(FRESH_ISSUE, 10, member.userId);
+      const kept = await preview(member.jwt);
+      expect(kept.ok && kept.result.rows[0].billableField).toMatchObject(SEEN);
+
+      const none = await send(FRESH_ISSUE, {}, member.jwt);
+      expect(none.result).toMatchObject({ ok: false, reason: 'billable-required' });
+      const unseen = await send(FRESH_ISSUE, { billableValue: 'Internal Meeting' }, member.jwt);
+      expect(unseen.result).toMatchObject({ ok: false, reason: 'invalid-billable' });
+      expect(created).toHaveLength(0);
+
+      const picked = await send(FRESH_ISSUE, { billableValue: 'Non-Billable' }, member.jwt);
+      expect(picked.result).toMatchObject({ ok: true });
+      expect(created[0].custom_fields).toEqual([{ id: 3, value: 'Non-Billable' }]);
     });
 
     it("drops a copied status that belongs to another Billable field, so Redmine never refuses it", async () => {

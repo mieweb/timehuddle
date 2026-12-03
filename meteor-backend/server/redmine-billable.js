@@ -15,7 +15,8 @@
  *
  * The member picks the value from a dropdown (#786). Its choices are Redmine's
  * own definition of the field, which only an administrator's key may read; see
- * redmine-billable-field.js for how it reaches everyone else. The value copied
+ * redmine-billable-field.js for how it reaches everyone else, and for the
+ * statuses seen on recent entries offered until it has. The value copied
  * from recent entries is the dropdown's default. A field with no list of choices
  * (free text) has no dropdown, and is copied as before.
  */
@@ -74,6 +75,60 @@ export function billableDefinitionOf(customFields) {
     multiple: field.multiple === true,
     options,
   };
+}
+
+/**
+ * The statuses seen on recent entries, `{ id, name, multiple, values }`, with
+ * those of `fields` added: Billable fields read off time entries, newest first.
+ * The newest entry's field is the one in use; values of an older field under a
+ * Billable name are not carried over, as Redmine would refuse them.
+ */
+export function addSeenBillables(seen, fields) {
+  const current = fields.find(Boolean);
+  if (!current) return seen;
+  const base = seen?.id === current.id ? seen : { id: current.id, values: [], multiple: false };
+  const values = new Set(base.values);
+  let multiple = base.multiple;
+  for (const field of fields) {
+    if (field?.id !== current.id) continue;
+    if (Array.isArray(field.value)) multiple = true;
+    for (const value of [field.value].flat()) if (value) values.add(value);
+  }
+  return { id: current.id, name: current.name, multiple, values: [...values].sort() };
+}
+
+/**
+ * The dropdown built from statuses seen on recent entries, for a server whose
+ * definition no administrator's key has read. It offers only statuses someone
+ * has used, and is taken as required: a field that turns up on entries is the
+ * enterprise one, and Send waits for a status rather than be refused for none.
+ */
+export function seenDefinitionOf(seen) {
+  if (!seen?.values?.length) return null;
+  const yesNo = seen.values.every((value) => value === '0' || value === '1');
+  return {
+    id: seen.id,
+    name: seen.name,
+    required: true,
+    multiple: seen.multiple,
+    options: yesNo ? YES_NO : seen.values.map((value) => ({ value, label: value })),
+    seen: true,
+  };
+}
+
+/**
+ * A dropdown of seen statuses with the values copied for this preview's issues
+ * added, so a default is always one of its choices. Redmine's own definition is
+ * returned as it is: a copied value it does not offer is dropped instead.
+ */
+export function withCopiedChoices(definition, copiedFields) {
+  if (!definition?.seen) return definition;
+  const values = copiedFields.filter((field) => field?.id === definition.id).map((f) => f.value);
+  const known = new Set(definition.options.map((option) => option.value));
+  const added = [...new Set(values.flat())].filter((value) => value && !known.has(value));
+  if (!added.length) return definition;
+  const options = [...definition.options, ...added.map((value) => ({ value, label: value }))];
+  return { ...definition, options: options.sort((a, b) => a.label.localeCompare(b.label)) };
 }
 
 /** Whether every value chosen is one of the definition's choices. */

@@ -60,6 +60,7 @@ import {
   isBillableLookupIncomplete,
   isBillableValue,
   sameBillable,
+  withCopiedChoices,
 } from './redmine-billable';
 import { billableDefinition } from './redmine-billable-field';
 import { bustUserCaches } from './redmine-cache';
@@ -495,7 +496,7 @@ async function buildPreviewRows(userId, account, { only } = {}) {
   if (!unsynced.length) return [];
 
   // Without a definition the row has no dropdown, and its copied value goes as before.
-  const billableField = await billableDefinition(userId, account).catch(() => null);
+  let billableField = await billableDefinition(userId, account).catch(() => null);
 
   const issueIds = [...new Set(unsynced.map((total) => total.ticketId))];
 
@@ -522,6 +523,7 @@ async function buildPreviewRows(userId, account, { only } = {}) {
         return null;
       }),
     );
+    billableField = withCopiedChoices(billableField, [...billable.values()]);
     issuesById = new Map(
       issues.map((issue) => [
         String(issue.id),

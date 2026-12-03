@@ -22,7 +22,7 @@ import { redmine } from '@timehuddle/ticket-sources';
 
 import { createRateLimiter } from './rate-limit';
 import { activityIssueRefs } from './redmine-atom';
-import { findBillableInPages } from './redmine-billable';
+import { billableFieldOf, findBillableInPages } from './redmine-billable';
 
 /**
  * The server-wide Redmine base URL, trailing slash trimmed, or null when Redmine
@@ -482,6 +482,15 @@ export async function listActivityIssueIds(account, { redmineUserId, from, timeo
 export async function getIssue(account, issueId) {
   const data = await requestOrNull(`/issues/${issueId}.json`, account);
   return data?.issue ?? null;
+}
+
+/**
+ * The Billable fields on the newest time entries the key may see, across every
+ * project, newest first: nothing else of an entry is kept (see redmine-billable.js).
+ */
+export async function listRecentBillables(account) {
+  const data = await redmineRequest('/time_entries.json?limit=100', { account });
+  return (data?.time_entries ?? []).map(billableFieldOf).filter(Boolean);
 }
 
 /**

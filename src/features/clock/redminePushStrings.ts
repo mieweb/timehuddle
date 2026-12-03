@@ -41,11 +41,11 @@ const FAILURE_TEXT: Record<string, string> = {
 
 /**
  * Billable is picked from Redmine's own choices, which only an administrator's
- * key can read (#786); until one has been read, it is copied from an entry that
- * already has it (#686). With neither, Redmine refuses the entry.
+ * key can read, or else from the statuses seen on recent entries (#786). With
+ * neither, there is nothing to pick or copy, and Redmine refuses the entry.
  */
 const BILLABLE_REQUIRED_HINT =
-  "Redmine requires a Billable status on every time entry, and TimeHuddle can't read its choices yet: only a Redmine administrator's key can. Ask one to connect their key in TimeHuddle, or log one time entry with Billable status set in Redmine, then send again.";
+  'Redmine requires a Billable status on every time entry, and none has been used in Redmine yet for TimeHuddle to offer. Log one time entry with Billable status set in Redmine, or ask a Redmine administrator to connect their key in TimeHuddle, then send again.';
 
 /**
  * Redmine messages whose wording hides the fix, keyed by their English text.

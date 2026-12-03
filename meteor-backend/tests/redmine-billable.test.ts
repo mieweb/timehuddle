@@ -1,12 +1,14 @@
 /**
  * Unit tests for redmine-billable (server/redmine-billable.js): reading the
  * Billable custom field off time entries, which entry it is copied from for
- * each issue (#686), and its definition, for the dropdown it is picked from (#786).
+ * each issue (#686), and its definition, for the dropdown it is picked from (#786),
+ * or the statuses seen on recent entries until an administrator's key has read it.
  */
 import { describe, expect, it } from 'vitest';
 
 import {
   BillableLookupIncomplete,
+  addSeenBillables,
   billableByIssue,
   billableDefinitionOf,
   billableFieldOf,
@@ -15,6 +17,8 @@ import {
   isAllowedBillable,
   isBillableValue,
   sameBillable,
+  seenDefinitionOf,
+  withCopiedChoices,
 } from '../server/redmine-billable';
 
 const BILLABLE = { id: 7, name: 'Billable status', value: '1' };
@@ -365,5 +369,50 @@ describe('isAllowedBillable', () => {
   it('allows several values only on a field that takes several', () => {
     expect(isAllowedBillable(definition, ['1', '0'])).toBe(false);
     expect(isAllowedBillable({ ...definition, multiple: true }, ['1', '0'])).toBe(true);
+  });
+});
+
+describe('statuses seen on recent entries', () => {
+  const STATUS = { id: 3, name: 'Billable status' };
+  const seenOn = (...values: (string | string[])[]) =>
+    values.map((value) => ({ ...STATUS, value }));
+
+  it('collects each status once, from the field in use, and keeps what was seen before', () => {
+    const before = { id: 3, name: 'Billable status', multiple: false, values: ['Internal Meeting'] };
+    const older = { id: 1, name: 'Billable', value: '1' };
+    expect(addSeenBillables(before, [...seenOn('Billable', 'Billable'), older])).toEqual({
+      id: 3,
+      name: 'Billable status',
+      multiple: false,
+      values: ['Billable', 'Internal Meeting'],
+    });
+  });
+
+  it('starts over when the newest entries use another field, and keeps the old when none has one', () => {
+    const before = { id: 1, name: 'Billable', multiple: false, values: ['1'] };
+    expect(addSeenBillables(before, seenOn('Non-Billable'))?.values).toEqual(['Non-Billable']);
+    expect(addSeenBillables(before, [])).toBe(before);
+  });
+
+  it('offers the seen statuses as a required dropdown, Yes and No for a yes/no field', () => {
+    const list = seenDefinitionOf({ ...STATUS, multiple: false, values: ['Billable', 'Non-Billable'] });
+    expect(list).toMatchObject({ id: 3, required: true, seen: true });
+    expect(list?.options).toEqual([
+      { value: 'Billable', label: 'Billable' },
+      { value: 'Non-Billable', label: 'Non-Billable' },
+    ]);
+    expect(seenDefinitionOf({ ...STATUS, multiple: false, values: ['1'] })?.options).toHaveLength(2);
+    expect(seenDefinitionOf(null)).toBeNull();
+  });
+
+  it("adds a copied default to the seen choices, but never to Redmine's own", () => {
+    const seen = seenDefinitionOf({ ...STATUS, multiple: false, values: ['Billable'] });
+    const copied = [{ ...STATUS, value: 'Internal Meeting' }, { id: 1, name: 'Billable', value: '1' }];
+    expect(withCopiedChoices(seen, copied)?.options.map((o) => o.value)).toEqual([
+      'Billable',
+      'Internal Meeting',
+    ]);
+    const own = { ...seen!, seen: undefined };
+    expect(withCopiedChoices(own, copied)).toBe(own);
   });
 });

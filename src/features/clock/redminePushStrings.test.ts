@@ -12,8 +12,8 @@ describe('failureText', () => {
   it('tells a user Redmine refused for a missing Billable what to do, whichever name the field has', () => {
     for (const message of ['Billable status cannot be blank', 'Billable cannot be blank']) {
       const text = failureText({ reason: 'rejected-by-redmine', detail: [message] } as never);
-      expect(text).toContain("only a Redmine administrator's key can");
-      expect(text).toContain('log one time entry with Billable status set in Redmine');
+      expect(text).toContain('none has been used in Redmine yet');
+      expect(text).toContain('Log one time entry with Billable status set in Redmine');
     }
   });
 

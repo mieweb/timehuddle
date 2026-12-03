@@ -2948,8 +2948,9 @@ export interface RedmineTimeEntryRow {
    */
   billable: RedmineBillable | null;
   /**
-   * Redmine's own definition of the Billable field, for the dropdown it is
-   * picked from; null until an administrator's key has let TimeHuddle read it (#786).
+   * The Billable field's choices, for the dropdown it is picked from (#786):
+   * Redmine's own once an administrator's key has let TimeHuddle read them,
+   * until then the statuses seen on recent entries; null when neither is known.
    */
   billableField?: RedmineBillableField | null;
   /** The minutes `hours` was rounded up to, and the exact hours; null when sent exact. */

@@ -5,15 +5,18 @@
  * Redmine lists custom fields to administrators only (`/custom_fields.json`),
  * unlike activities, which any key may read. So whenever a member whose key is
  * an administrator's previews time, the definition read is kept for that
- * server, and every other member's dropdown is built from what was kept. Until
- * an administrator has connected, there is none, and the value copied from
- * recent entries is sent as before.
+ * server, and every other member's dropdown is built from what was kept.
+ *
+ * Until an administrator has connected, the dropdown offers the statuses seen
+ * on recent time entries instead: those of every member's key on that server,
+ * kept as they turn up, so one member's projects widen everyone's choices. A
+ * status nobody has used yet waits for an administrator's read.
  *
  * Kept per server, not per organization: the field belongs to the Redmine.
  */
 import { rawDb } from './collections';
-import { listCustomFields } from './redmine-client';
-import { billableDefinitionOf } from './redmine-billable';
+import { listCustomFields, listRecentBillables } from './redmine-client';
+import { addSeenBillables, billableDefinitionOf, seenDefinitionOf } from './redmine-billable';
 import { hostOf } from './ticket-ids';
 
 const DEFINITIONS = 'redmine_field_definitions';
@@ -47,7 +50,22 @@ async function readWithKey(userId, account, host, definitions) {
   return read;
 }
 
-/** The Billable definition for the account's server, or null when none is known. */
+/** What the user's key saw on recent entries, added to the server's, at most once an hour. */
+async function seenWithKey(userId, account, host, definitions, kept) {
+  const key = `${userId}|${host}|seen`;
+  if (reads.get(key)?.expiresAt > Date.now()) return kept;
+  const seen = addSeenBillables(kept, await listRecentBillables(account));
+  if (seen && seen !== kept) {
+    await definitions.updateOne({ _id: host }, { $set: { seen } }, { upsert: true });
+  }
+  reads.set(key, { expiresAt: Date.now() + READ_TTL_MS });
+  return seen;
+}
+
+/**
+ * The Billable definition for the account's server: Redmine's own, else one
+ * built from statuses seen on recent entries, else null when neither is known.
+ */
 export async function billableDefinition(userId, account) {
   const host = hostOf(account.baseUrl);
   const definitions = rawDb().collection(DEFINITIONS);
@@ -55,6 +73,12 @@ export async function billableDefinition(userId, account) {
     readable: false,
   }));
   if (read.readable) return read.billable;
-  // Read every time: what an administrator's key kept reaches everyone at once.
-  return (await definitions.findOne({ _id: host }))?.billable ?? null;
+  // Read every time: what another member's key kept reaches everyone at once.
+  const kept = await definitions.findOne({ _id: host });
+  // An administrator's read is the answer, even one that found no field to pick.
+  if (kept && 'billable' in kept) return kept.billable;
+  const seen = await seenWithKey(userId, account, host, definitions, kept?.seen).catch(
+    () => kept?.seen,
+  );
+  return seenDefinitionOf(seen);
 }
