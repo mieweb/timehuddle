@@ -40,7 +40,7 @@ export function toHours(seconds) {
  * Seconds as the whole minutes Redmine holds. Any tracked time is at least one
  * minute, the least Redmine accepts, so a short stint is never left unsendable.
  */
-function wholeMinutes(seconds) {
+export function wholeMinutes(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return 0;
   return Math.max(1, Math.round(seconds / 60));
 }

@@ -24,7 +24,7 @@ import {
 } from './ticket-refs';
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
-import { unsentRedmineFor } from './redmine';
+import { linkedRoundingSeconds, roundedIssueSeconds, unsentRedmineFor } from './redmine';
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
@@ -555,18 +555,28 @@ Meteor.methods({
   },
 
   /**
-   * Get the caller's own total seconds for a ticket across all closed sessions.
+   * Get the caller's own total seconds for a ticket across all closed sessions;
+   * a Redmine issue's with each day rounded as a send rounds it.
    * Scoped to the caller: unscoped, any user could read everyone's time on any ticket.
    */
   async 'timers.getTicketTotal'({ ticketId, source } = {}) {
     const { userId } = await requireIdentity(this);
+    // A Redmine issue's time is what goes to Redmine: each day rounded as a send rounds it.
+    if (normalizeSource(source) === REDMINE) {
+      const rounded = await roundedIssueSeconds(userId, [String(ticketId)]);
+      if (rounded.has(String(ticketId))) return { totalSeconds: rounded.get(String(ticketId)) };
+    }
     const selector = await callerSessionSelector(userId, ticketId, source);
     const db = rawDb();
     const agg = await db.collection('timers').aggregate([
       { $match: { ...selector, endTime: { $ne: null } } },
       { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
     ]).toArray();
-    return { totalSeconds: agg[0]?.total ?? 0 };
+    const total = agg[0]?.total ?? 0;
+    if (!total || normalizeSource(source) !== HUDDLE) return { totalSeconds: total };
+    // What went to a linked Redmine issue counts rounded, as a send rounds it.
+    const extra = await linkedRoundingSeconds(userId, [String(ticketId)]);
+    return { totalSeconds: total + (extra.get(String(ticketId)) ?? 0) };
   },
 
   /**
@@ -602,7 +612,8 @@ Meteor.methods({
    * source, for the Tickets list's rows: `{ totals: { [source:ticketId]: seconds } }`,
    * with tickets that have none left out. The same time `getTicketTotal` counts
    * for one ticket: a Redmine issue's includes time on TimeHuddle tickets while
-   * they were linked to it. A source with no timers has nothing to add.
+   * they were linked to it, and each of its days is rounded as a send rounds it.
+   * A source with no timers has nothing to add.
    */
   async 'timers.getTicketTotals'({ tickets } = {}) {
     const { userId } = await requireIdentity(this);
@@ -660,6 +671,14 @@ Meteor.methods({
         { $group: { _id: '$redmineIssueId', total: { $sum: '$durationSeconds' } } },
       ]).toArray();
       for (const { _id, total } of linked) add(refKey(REDMINE, _id), total);
+    }
+    // Rounded as a send rounds each day, so the row shows what goes to Redmine.
+    for (const [issueId, seconds] of await roundedIssueSeconds(userId, issueIds)) {
+      if (seconds > 0) totals[refKey(REDMINE, issueId)] = seconds;
+    }
+    const huddleIds = (idsBySource.get(HUDDLE) ?? []).filter((id) => totals[refKey(HUDDLE, id)]);
+    for (const [ticketId, seconds] of await linkedRoundingSeconds(userId, huddleIds)) {
+      add(refKey(HUDDLE, ticketId), seconds);
     }
     return { totals };
   },
