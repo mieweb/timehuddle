@@ -45,7 +45,7 @@ describe('redmineIssueOfSession', () => {
 describe('dayLogUrl', () => {
   it("opens the issue's spent time for that day and that person, without a doubled slash", () => {
     expect(dayLogUrl(BASE, '42', '2026-12-02')).toBe(
-      'https://redmine.example.org/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-12-02',
+      'https://redmine.example.org/time_entries?set_filter=1&issue_id=42&user_id=me&spent_on=2026-12-02',
     );
   });
 });
@@ -56,7 +56,7 @@ describe('buildReceipts', () => {
     expect(receipts.get('42|2026-12-02')).toEqual({
       issueId: '42',
       date: '2026-12-02',
-      url: 'https://redmine.example.org/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-12-02',
+      url: 'https://redmine.example.org/time_entries?set_filter=1&issue_id=42&user_id=me&spent_on=2026-12-02',
       entries: [
         { id: 1, hours: 0.5 },
         { id: 2, hours: 0.25 },

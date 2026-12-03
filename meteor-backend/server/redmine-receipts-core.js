@@ -24,14 +24,20 @@ export function redmineIssueOfSession(session, workItem, { includeLinked = true 
 }
 
 /**
- * The issue's spent-time page in Redmine, filtered to one day and to the person
+ * Redmine's spent-time list filtered to one issue, one day and the person
  * viewing it: every entry sent for that day, read-only. (Redmine shows a single
  * entry only on its edit form, which needs edit permission.)
  */
 export function dayLogUrl(baseUrl, issueId, date) {
   const base = String(baseUrl).replace(/\/+$/, '');
-  const query = new URLSearchParams({ set_filter: '1', user_id: 'me', spent_on: date });
-  return `${base}/issues/${encodeURIComponent(issueId)}/time_entries?${query}`;
+  // Redmine's spent-time list, filtered: it has no time-entry list under an issue.
+  const query = new URLSearchParams({
+    set_filter: '1',
+    issue_id: String(issueId),
+    user_id: 'me',
+    spent_on: date,
+  });
+  return `${base}/time_entries?${query}`;
 }
 
 /**

@@ -17,7 +17,7 @@ import { TicketsPage } from '../pages/TicketsPage';
 
 const today = () => new Date().toLocaleDateString('en-CA');
 const dayUrl = () =>
-  `https://redmine.example.test/issues/4242/time_entries?set_filter=1&user_id=me&spent_on=${today()}`;
+  `https://redmine.example.test/time_entries?set_filter=1&issue_id=4242&user_id=me&spent_on=${today()}`;
 const receipt = () => ({
   issueId: '4242',
   date: today(),
