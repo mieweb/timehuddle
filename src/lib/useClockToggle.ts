@@ -10,6 +10,7 @@
 import { useCallback, useState } from 'react';
 
 import { ApiError, clockApi } from './api';
+import { toDateString } from './timeUtils';
 import { useClockBreak } from './useClockBreak';
 import { useSessionPost } from './useSessionPost';
 import { useTeam } from './TeamContext';
@@ -65,7 +66,7 @@ export function useClockToggle() {
       }
       setClockInLoading(true);
       try {
-        await clockApi.start(selectedTeamId, opts?.planPostId, opts?.at);
+        await clockApi.start(selectedTeamId, opts?.planPostId, opts?.at, toDateString(new Date()));
         await refetchClock();
         return true;
       } finally {

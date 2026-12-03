@@ -144,7 +144,13 @@ describe('useClockToggle', () => {
 
       await act(() => result.current.clockIn());
 
-      expect(mockStart).toHaveBeenCalledWith('team-abc', undefined, undefined);
+      // The local date goes along, so the first clock-in of a day starts the workday.
+      expect(mockStart).toHaveBeenCalledWith(
+        'team-abc',
+        undefined,
+        undefined,
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      );
       expect(mockRefetchClock).toHaveBeenCalledOnce();
     });
 
