@@ -129,33 +129,3 @@ export function toMongoUpdate({ $set, $unset }, updatedAt) {
   if (Object.keys($unset).length > 0) update.$unset = $unset;
   return update;
 }
-
-/**
- * `entity` as it would be stored after `update` (from `toMongoUpdate`): only
- * its `settings` and `settingsLocks` change. Lets a change be checked first.
- */
-export function withUpdateApplied(entity, update) {
-  const settings = { ...entity.settings };
-  const settingsLocks = { ...entity.settingsLocks };
-  const targets = { settings, settingsLocks };
-  const apply = (fields, assign) => {
-    for (const [path, value] of Object.entries(fields ?? {})) {
-      const [field, key] = path.split('.');
-      if (targets[field] && key) assign(targets[field], key, value);
-    }
-  };
-  apply(update.$set, (target, key, value) => {
-    target[key] = value;
-  });
-  apply(update.$unset, (target, key) => {
-    delete target[key];
-  });
-  return { ...entity, settings, settingsLocks };
-}
-
-/** Whether `update` sets, resets, locks or unlocks `key`. */
-export function touchesSetting(update, key) {
-  return [...Object.keys(update.$set ?? {}), ...Object.keys(update.$unset ?? {})].some((path) =>
-    path.endsWith(`.${key}`),
-  );
-}

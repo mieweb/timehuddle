@@ -31,10 +31,10 @@ export const ENTERPRISE_DEFAULT_ROWS: DefaultSettingRow[] = [
     lockable: true,
   },
   {
-    key: 'ticketTimers',
-    title: SETTINGS_STRINGS.teamSettings.ticketTimers.title,
+    key: 'autoStartFirstTicket',
+    title: SETTINGS_STRINGS.teamSettings.autoStartFirstTicket.title,
     description:
-      'Organizations and teams without their own choice follow this. Off, members time no tickets.',
+      'Organizations and teams without their own choice follow this. Locked, members can no longer choose for themselves.',
     lockable: true,
   },
   {

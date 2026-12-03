@@ -39,7 +39,6 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 
 import { timerApi, type TimerUpdateRef, type UnsentRedmineTime } from '../../lib/api';
 import { requestHuddleRefresh } from '../../lib/huddleRefresh';
-import { TicketTimersOnContext } from '../../lib/ticketTimersOn';
 import { useTeam } from '../../lib/TeamContext';
 import { useClockToggle } from '../../lib/useClockToggle';
 import { useRunningTicket, type RunningTicket } from '../../lib/useRunningTicket';
@@ -75,13 +74,16 @@ export interface TicketStopRequest {
   label: string;
 }
 
-/** A start waiting for the user to write their plan and clock in. */
+/** A plan waiting for the user to write it and clock in, maybe with a timer to start then. */
 export interface PendingTicketStart {
-  request: TicketStartRequest;
-  /** Where the user asked for it, to go back to once it has started. */
+  /** The timer the user asked to start; null for Start session, which starts none. */
+  request: TicketStartRequest | null;
+  /** Where the user asked for it, to go back to once clocked in. */
   returnTo: string;
-  /** More tickets for the plan, after the one being started: the rest of My Board's pins (#884). */
+  /** More tickets for the plan, after the one being started: My Board's pins (#884). */
   alsoPlanned?: TimerTicket[];
+  /** The plan's first ticket, started because auto-start is on (#915), not asked for by hand. */
+  auto?: boolean;
 }
 
 interface TicketStartContextValue {
@@ -89,10 +91,16 @@ interface TicketStartContextValue {
   start: (request: TicketStartRequest) => Promise<TicketTimerOutcome>;
   stop: (request: TicketStopRequest) => Promise<TicketTimerOutcome>;
   /**
-   * Start the day from My Board's pins: open the plan composer with `first`
-   * and `alsoPlanned` written in, and start `first` once the user clocks in.
+   * Start the day from My Board's pins: open the plan composer with them
+   * written in. Clocking in starts a timer only with auto-start on (#915).
    */
-  startSession: (first: TicketStartRequest, alsoPlanned: TimerTicket[]) => void;
+  startSession: (planned: TimerTicket[]) => void;
+  /**
+   * Auto-start (#915): start `request` once the clock-in under way lands,
+   * unless a start asked for by hand is already waiting. Returns an undo for
+   * a clock-in that fails.
+   */
+  startOnClockIn: (request: TicketStartRequest) => () => void;
   /** The ticket key being started or stopped right now, for a row's spinner. */
   busyKey: string | null;
   pending: PendingTicketStart | null;
@@ -137,7 +145,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const toast = useToast();
   const { pathname, navigate } = useRouter();
   const { memberTeamId } = useTeam();
-  const { isClockedIn, clockIn, clockInLoading, planGate, ticketTimersOn } = useClockToggle();
+  const { isClockedIn, clockIn, clockInLoading, planGate } = useClockToggle();
   const runningTicket = useRunningTicket(isClockedIn);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -219,8 +227,6 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   /** Start now: the user is (or has just been) clocked in. */
   const runStart = useCallback(
     async (request: TicketStartRequest): Promise<TicketTimerOutcome> => {
-      // A start remembered across a clock-in, on a team with ticket timers off.
-      if (!ticketTimersOn) return 'failed';
       const key = requestKey(request);
       // Starting one timer stops any other (`closeRunningSession`).
       const running = runningRef.current;
@@ -271,28 +277,19 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return outcome;
       });
     },
-    [
-      toast,
-      exclusive,
-      askShortStint,
-      viewPostAction,
-      offerRedmineSend,
-      memberTeamId,
-      ticketTimersOn,
-    ],
+    [toast, exclusive, askShortStint, viewPostAction, offerRedmineSend, memberTeamId],
   );
 
   const start = useCallback(
     async (request: TicketStartRequest): Promise<TicketTimerOutcome> => {
       // `isClockedIn` can be stale (another tab clocked out); the server's
       // `no-active-shift` is then shown as an error by `runStart`.
-      if (!ticketTimersOn) return 'failed';
       if (isClockedIn) return runStart(request);
       setPromptError(null);
       setPrompt(request);
       return 'clock-in';
     },
-    [isClockedIn, runStart, ticketTimersOn],
+    [isClockedIn, runStart],
   );
 
   const stop = useCallback(
@@ -357,35 +354,46 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
     navigate('/app/clock');
   };
 
-  // The pending start runs the moment the user is clocked in, however they got
+  // A pending start runs the moment the user is clocked in, however they got
   // there (the Clock page's "Post plan and clock in", or any other clock-in).
+  // Start session has none to run, and just goes back.
   useEffect(() => {
     const waiting = pendingRef.current;
     if (!isClockedIn || !waiting) return;
     setPendingStart(null);
-    void runStart(waiting.request).then(() => navigate(waiting.returnTo));
+    const started = waiting.request ? runStart(waiting.request) : Promise.resolve();
+    void started.then(() => navigate(waiting.returnTo));
   }, [isClockedIn, runStart, navigate, setPendingStart]);
 
   const cancelPending = useCallback(() => setPendingStart(null), [setPendingStart]);
 
   const startSession = useCallback(
-    (first: TicketStartRequest, alsoPlanned: TimerTicket[]) => {
-      setPendingStart({ request: first, returnTo: pathname, alsoPlanned });
+    (planned: TimerTicket[]) => {
+      setPendingStart({ request: null, returnTo: pathname, alsoPlanned: planned });
       navigate('/app/clock');
     },
     [pathname, navigate, setPendingStart],
+  );
+
+  const startOnClockIn = useCallback(
+    (request: TicketStartRequest) => {
+      const before = pendingRef.current;
+      if (before?.request) return () => {};
+      setPendingStart({ returnTo: pathname, ...before, request, auto: true });
+      return () => {
+        if (pendingRef.current?.auto) setPendingStart(before);
+      };
+    },
+    [pathname, setPendingStart],
   );
 
   const planFirst = planGate.planMissing;
 
   return (
     <TicketStartContext.Provider
-      value={{ start, stop, startSession, busyKey, pending, cancelPending }}
+      value={{ start, stop, startSession, startOnClockIn, busyKey, pending, cancelPending }}
     >
-      {/* Off (#915): no timer buttons anywhere, and `start` does nothing. */}
-      <TicketTimersOnContext.Provider value={ticketTimersOn}>
-        {children}
-      </TicketTimersOnContext.Provider>
+      {children}
 
       <AppModal
         open={prompt !== null}

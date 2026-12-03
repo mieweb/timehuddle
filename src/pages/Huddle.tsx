@@ -132,7 +132,6 @@ import { AppPage } from '../ui/AppPage';
 import { NoAccessState } from '../ui/NoAccessState';
 import { liveLocation, useQueryParams, useRouter, useSearchParam } from '../ui/router';
 import { useSession } from '@lib/useSession';
-import { useTicketTimersOn } from '@lib/ticketTimersOn';
 import { useTeam } from '@lib/TeamContext';
 import { isTeamMember } from '@lib/organizationAccess';
 import { TEAMS_STRINGS } from '../features/teams/teamsStrings';
@@ -869,11 +868,8 @@ export default function Huddle() {
     busy: ticketTimerBusy,
     addBackPrompt,
   } = usePlanTicketStart(runningTicket, sessionPlan);
-  const ticketTimersOn = useTicketTimersOn();
   const planStart = useMemo<PlanStart>(() => {
-    // With ticket timers off (#915), no plan post starts anything.
-    const sessionId =
-      ticketTimersOn && activeClockEvent && !activeClockEvent.endTime ? activeClockEvent.id : null;
+    const sessionId = activeClockEvent && !activeClockEvent.endTime ? activeClockEvent.id : null;
     return {
       postIds: new Set(
         sessionId && user
@@ -893,7 +889,6 @@ export default function Huddle() {
       stopLabel: clockText.stopPlanTicketLabel,
     };
   }, [
-    ticketTimersOn,
     activeClockEvent,
     user,
     activePosts,

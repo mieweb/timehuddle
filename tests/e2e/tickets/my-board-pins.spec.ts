@@ -2,8 +2,8 @@
  * My Board's Pinned section (#884): pin and unpin from a row's ⋮ menu, put
  * pins in order by drag or Alt+↑/↓, move tickets into and out of Pinned
  * across the "Rest of my board" heading, and the headings that stick to the
- * top as the list scrolls; and Start session, which plans the pins and starts
- * the first once the user clocks in.
+ * top as the list scrolls; and Start session, which plans the pins and clocks
+ * in. No timer starts then unless auto start (#915) is on, when the first pin's does.
  *
  * Both sections are one ReorderableList (src/ui/RowList.tsx), each heading a
  * fixed row in it; where a row sits relative to the "Rest of my board"
@@ -252,7 +252,7 @@ test.describe('My Board pins', () => {
     await expect(tickets.rowByTitle(titles[0])).toBeInViewport();
   });
 
-  test('Start session plans the pins in order and starts the first at clock-in', async ({
+  test('Start session plans the pins in order; auto start being off, no timer starts', async ({
     page,
     request,
   }) => {
@@ -275,10 +275,8 @@ test.describe('My Board pins', () => {
 
     await page.getByRole('button', { name: /^Start session/ }).click();
     await expect(page).toHaveURL(/\/app\/clock(\?|$)/);
-    await expect(
-      page.getByText(`The timer on ${pinned[0]} starts when you clock in.`),
-    ).toBeVisible();
     for (const title of pinned) await expect(clock.proseMirror).toContainText(title);
+    await expect(page.getByText(/starts when you clock in/)).toHaveCount(0);
 
     const posted = page.waitForRequest((req) => req.url().includes('/api/huddle_createPost'));
     await clock.postPlanAndClockIn();
@@ -287,13 +285,69 @@ test.describe('My Board pins', () => {
     expect(places.every((at) => at >= 0)).toBe(true);
     expect(places).toEqual([...places].sort((a, b) => a - b));
 
-    // Back on the board, with the first pin's timer running.
+    // Back on the board, clocked in with no timer running until one is started.
     await expect(page).toHaveURL(/\/app\/tickets(\?|$)/, { timeout: 15000 });
     await tickets.switchToTab('my-board');
-    await expect(tickets.stopTimerButton(pinned[0])).toBeVisible({ timeout: 10000 });
+    await expect(tickets.startTimerButton(pinned[0])).toBeVisible({ timeout: 10000 });
+    for (const title of pinned) await expect(tickets.stopTimerButton(title)).toHaveCount(0);
 
-    await tickets.stopTimerButton(pinned[0]).click();
     await clock.ensureClockedOut();
+  });
+
+  test('with auto start on in Ticket preferences, Start session starts the first pin', async ({
+    page,
+    request,
+  }) => {
+    test.slow();
+    const clock = new ClockPage(page);
+    await clock.ensureClockedOut();
+    const setAutoStart = async (value: boolean | null) => {
+      const res = await request.post('/api/ticketPrefs_update', {
+        headers: { Authorization: `Bearer ${await getSessionToken(page)}` },
+        data: { autoStartFirstTicket: value },
+      });
+      expect(res.ok(), await res.text()).toBe(true);
+    };
+    await setAutoStart(null);
+    try {
+      // Turned on by the person themselves, over the team's default (off).
+      await page.goto('/app/settings?section=tickets');
+      const toggle = page.getByRole('switch', {
+        name: 'Toggle starting the first ticket in my plan when I clock in',
+      });
+      await expect(toggle).not.toBeChecked();
+      const saved = page.waitForResponse((res) => res.url().includes('ticketPrefs_update'));
+      await toggle.click();
+      await saved;
+      await expect(toggle).toBeChecked();
+      await expect(page.getByText('Your choice')).toBeVisible();
+
+      await tickets.goto();
+      const stamp = Date.now();
+      const titles = ['A', 'B'].map((n) => `E2E Auto Start ${n} ${stamp}`);
+      await onBoard(...titles);
+      const ids = await Promise.all(
+        titles.map((title) => tickets.rowByTitle(title).getAttribute('data-ticket-id')),
+      );
+      await setPins(page, request, ids as string[]);
+      await page.reload();
+      await tickets.switchToTab('my-board');
+      await expect.poll(() => pinnedOrder(page, titles)).toEqual(titles);
+
+      await page.getByRole('button', { name: /^Start session/ }).click();
+      await expect(page).toHaveURL(/\/app\/clock(\?|$)/);
+      for (const title of titles) await expect(clock.proseMirror).toContainText(title);
+      await clock.postPlanAndClockIn();
+
+      await expect(page).toHaveURL(/\/app\/tickets(\?|$)/, { timeout: 15000 });
+      await tickets.switchToTab('my-board');
+      await expect(tickets.stopTimerButton(titles[0])).toBeVisible({ timeout: 10000 });
+      await expect(tickets.stopTimerButton(titles[1])).toHaveCount(0);
+      await tickets.stopTimerButton(titles[0]).click();
+    } finally {
+      await setAutoStart(null);
+      await clock.ensureClockedOut();
+    }
   });
 
   test("a pin made while clocked in joins today's plan as a checklist item", async ({ page }) => {

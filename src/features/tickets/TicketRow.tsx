@@ -37,7 +37,6 @@ import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
-import { useTicketTimersOn } from '../../lib/ticketTimersOn';
 import { useCopyLink } from '../../lib/useCopyLink';
 import { useRouter } from '../../ui/router';
 import { RowListItem } from '../../ui/RowList';
@@ -145,7 +144,6 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   const { navigate } = useRouter();
   // Today's plan and the running timer, the same state the Clock page shows.
   const planRow = useTodayPlanRow(ticket.key);
-  const timersOn = useTicketTimersOn();
   const copyLink = useCopyLink();
   const { capabilities, status, externalUrl, assignees } = ticket;
   // "Only the creator edits" is Huddle's own rule. An external source enforces
@@ -237,14 +235,16 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   // its badge instead of spilling out of it.
   // Its time on a line of its own: ticking while it runs, and frozen while a
   // ticket of today's plan waits.
-  // Ticket timers off (#915): no time line, unless a timer is still running.
-  const running = isTimerRunning && planRow.runningSince !== null;
   const timeLine =
-    running || (timersOn && planRow.seconds !== null) ? (
+    (isTimerRunning && planRow.runningSince !== null) || planRow.seconds !== null ? (
       <TimePill
-        runningSince={running ? planRow.runningSince : null}
+        runningSince={isTimerRunning ? planRow.runningSince : null}
         seconds={planRow.seconds ?? 0}
-        label={running ? boardText.timerRunning : boardText.timerPaused}
+        label={
+          isTimerRunning && planRow.runningSince !== null
+            ? boardText.timerRunning
+            : boardText.timerPaused
+        }
       />
     ) : null;
 

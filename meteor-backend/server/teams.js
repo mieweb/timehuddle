@@ -28,7 +28,6 @@ import {
   descendantTeams,
 } from './settings';
 import { onSettingsChanged } from './settings/changes';
-import { assertTicketTimersCanTurnOff } from './ticket-timers';
 import { writeNotifyingPlanChanges } from './settings/notify';
 import { sendEmail } from './email';
 import {
@@ -646,7 +645,7 @@ Meteor.methods({
   async 'teams.updateSettings'({
     teamId,
     requirePlanForClock,
-    ticketTimers,
+    autoStartFirstTicket,
     autoAcceptJoins,
     huddleClosedWorkdayHours,
   }) {
@@ -656,7 +655,7 @@ Meteor.methods({
     const settings = Object.fromEntries(
       Object.entries({
         requirePlanForClock,
-        ticketTimers,
+        autoStartFirstTicket,
         autoAcceptJoins,
         huddleClosedWorkdayHours,
       }).filter(([, value]) => value !== undefined),
@@ -671,15 +670,9 @@ Meteor.methods({
     }
     const resolved = await resolveSettings(team);
     const update = settingsUpdateFor({ level: 'team', entity: team, resolved, settings });
-    const affectedTeams = async () => [team, ...(await descendantTeams(team))];
-    await assertTicketTimersCanTurnOff({
-      update,
-      teams: affectedTeams,
-      changed: { collection: 'teams', entity: team },
-    });
     await writeNotifyingPlanChanges({
       update,
-      teams: affectedTeams,
+      teams: async () => [team, ...(await descendantTeams(team))],
       actorUserId: userId,
       write: () => Teams.updateAsync(team._id, update),
     });

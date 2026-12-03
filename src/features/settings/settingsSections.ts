@@ -9,6 +9,7 @@ import {
   LinkIcon,
   PaletteIcon,
   ShieldIcon,
+  TimerIcon,
   WrenchIcon,
   UserIcon,
   UsersIcon,
@@ -19,6 +20,7 @@ export type SettingsSectionId =
   | 'profile'
   | 'appearance'
   | 'notifications'
+  | 'tickets'
   | 'api'
   | 'integrations'
   | 'activity'
@@ -55,6 +57,12 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
     label: 'Notifications',
     description: 'Choose what notifies you, on desktop and on your phone.',
     icon: BellIcon,
+  },
+  {
+    id: 'tickets',
+    label: 'Ticket preferences',
+    description: 'How ticket timers start for you.',
+    icon: TimerIcon,
   },
   {
     id: 'api',

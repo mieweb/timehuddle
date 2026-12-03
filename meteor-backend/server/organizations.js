@@ -22,7 +22,6 @@ import {
   toDocId,
 } from './settings';
 import { writeNotifyingPlanChanges } from './settings/notify';
-import { assertTicketTimersCanTurnOff } from './ticket-timers';
 import { announceSettingsChanged } from './settings/changes';
 import { subject } from '@casl/ability';
 import { emitActivity, ActivityType } from './activity-core';
@@ -529,11 +528,6 @@ Meteor.methods({
       resolved: await resolveOrgSettings(org),
       settings: settingsPatch,
       locks,
-    });
-    await assertTicketTimersCanTurnOff({
-      update,
-      teams: () => teamsInOrg(orgId),
-      changed: { collection: 'organizations', entity: org },
     });
     const result = await writeNotifyingPlanChanges({
       update,

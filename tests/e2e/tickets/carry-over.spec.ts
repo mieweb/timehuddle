@@ -73,13 +73,16 @@ test.describe('Clock-out carry-over', () => {
     await tickets.switchToTab('my-board');
     await expect.poll(() => pinnedOrder(page, titles)).toEqual(titles);
 
-    // Start session: the plan holds the four, and A runs once clocked in.
+    // Start session: the plan holds the four. No timer starts with it; A is started by hand.
     await page.getByRole('button', { name: /^Start session/ }).click();
     await expect(page).toHaveURL(/\/app\/clock(\?|$)/);
     // Clock in once the pins are written in, or the plan posts without them.
     for (const title of titles) await expect(clock.proseMirror).toContainText(title);
     await clock.postPlanAndClockIn();
     await expect(page).toHaveURL(/\/app\/tickets(\?|$)/, { timeout: 15000 });
+    await tickets.switchToTab('my-board');
+    await tickets.startTimerButton(titles[0]).click();
+    await expect(tickets.stopTimerButton(titles[0])).toBeVisible({ timeout: 10000 });
 
     // Check off B and C, and A while it's still running; D stays unchecked.
     await clock.goto();

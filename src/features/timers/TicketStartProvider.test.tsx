@@ -53,7 +53,7 @@ const mockRunning = vi.mocked(useRunningTicket);
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const clock = { isClockedIn: true, planMissing: false, ticketTimersOn: true, clockIn: vi.fn() };
+const clock = { isClockedIn: true, planMissing: false, clockIn: vi.fn() };
 const UPDATE = { postId: 'p1', teamId: 't1' };
 
 /** A ticket that has been running for `ageMs`. */
@@ -77,7 +77,6 @@ function applyMocks() {
     clockIn: clock.clockIn,
     clockInLoading: false,
     planGate: { planMissing: clock.planMissing },
-    ticketTimersOn: clock.ticketTimersOn,
   } as unknown as ReturnType<typeof useClockToggle>);
   mockRunning.mockReturnValue(running);
 }
@@ -100,7 +99,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   clock.isClockedIn = true;
   clock.planMissing = false;
-  clock.ticketTimersOn = true;
   clock.clockIn.mockResolvedValue(true);
   running = null;
   mockStart.mockResolvedValue({ outcome: 'started-and-added', update: UPDATE });
@@ -273,32 +271,6 @@ describe('TicketStartProvider', () => {
     expect(toast.error).toHaveBeenCalledWith('Clock in to start a ticket timer.');
   });
 
-  it('starts nothing, and asks nothing, when the team has ticket timers off (#915)', async () => {
-    clock.ticketTimersOn = false;
-    applyMocks();
-    const { result } = renderProvider();
-
-    let outcome;
-    await act(async () => {
-      outcome = await result.current.start(redmineStart);
-    });
-    expect(outcome).toBe('failed');
-    expect(mockStart).not.toHaveBeenCalled();
-    expect(toast.error).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Clock In Now' })).toBeNull();
-  });
-
-  it('says ticket timers are off when the server refuses for that', async () => {
-    mockStart.mockRejectedValue(new ApiError('off', 403, 'ticket-timers-off'));
-    const { result } = renderProvider();
-
-    await act(async () => {
-      await result.current.start(redmineStart);
-    });
-
-    expect(toast.error).toHaveBeenCalledWith('Ticket timers are turned off for this team.');
-  });
-
   it('clocked out: prompts, clocks in, then starts', async () => {
     clock.isClockedIn = false;
     applyMocks();
@@ -365,6 +337,97 @@ describe('TicketStartProvider', () => {
 
     expect(result.current.pending).toBeNull();
     expect(mockStart).not.toHaveBeenCalled();
+  });
+
+  describe('starting the day (#884, #915)', () => {
+    const pins = [
+      { sourceId: 'huddle' as const, id: 't1' },
+      { sourceId: 'huddle' as const, id: 't2' },
+    ];
+    const firstPin: TicketStartRequest = {
+      kind: 'ticket',
+      ticket: pins[0],
+      label: 'TH-1: First',
+      onBoard: false,
+    };
+    const clockInNow = (rerender: () => void) => {
+      clock.isClockedIn = true;
+      applyMocks();
+      rerender();
+    };
+
+    it('Start session plans the pins and clocks in with no timer running', async () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+
+      act(() => result.current.startSession(pins));
+      expect(navigate).toHaveBeenCalledWith('/app/clock');
+      expect(result.current.pending).toEqual(
+        expect.objectContaining({ request: null, alsoPlanned: pins }),
+      );
+
+      clockInNow(rerender);
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
+      expect(result.current.pending).toBeNull();
+      expect(mockStart).not.toHaveBeenCalled();
+    });
+
+    it('auto-start starts the plan’s first ticket once clocked in, then goes back', async () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+
+      act(() => result.current.startSession(pins));
+      act(() => {
+        result.current.startOnClockIn(firstPin);
+      });
+      expect(result.current.pending).toEqual(
+        expect.objectContaining({ request: firstPin, auto: true, alsoPlanned: pins }),
+      );
+
+      clockInNow(rerender);
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      expect(mockStart).toHaveBeenCalledWith(pins[0], expect.anything());
+    });
+
+    it('a start asked for by hand wins over auto-start', async () => {
+      clock.isClockedIn = false;
+      clock.planMissing = true;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+      await act(async () => {
+        await result.current.start(redmineStart);
+      });
+      fireEvent.click(await screen.findByRole('button', { name: "Write today's plan" }));
+
+      act(() => {
+        result.current.startOnClockIn(firstPin);
+      });
+      expect(result.current.pending?.request).toEqual(redmineStart);
+
+      clock.planMissing = false;
+      clockInNow(rerender);
+      await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
+      expect(mockStart).toHaveBeenCalledWith(redmineStart.ticket, expect.anything());
+    });
+
+    it('a clock-in that fails takes the auto-start back', () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result } = renderProvider();
+
+      act(() => result.current.startSession(pins));
+      let undo = () => {};
+      act(() => {
+        undo = result.current.startOnClockIn(firstPin);
+      });
+      act(() => undo());
+      expect(result.current.pending).toEqual(
+        expect.objectContaining({ request: null, alsoPlanned: pins }),
+      );
+    });
   });
 
   describe('time left to send to Redmine when a timer ends (#688)', () => {

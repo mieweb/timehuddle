@@ -1607,7 +1607,7 @@ export interface ResolvedSetting<T = boolean> {
   sourceId?: string;
 }
 
-export type TeamSettingKey = 'requirePlanForClock' | 'ticketTimers' | 'autoAcceptJoins';
+export type TeamSettingKey = 'requirePlanForClock' | 'autoStartFirstTicket' | 'autoAcceptJoins';
 
 /** The hours a closed Huddle workday still takes new posts (#866); the choices a team has. */
 export const CLOSED_WORKDAY_HOURS = [48, 168, 336, 720] as const;
@@ -2217,6 +2217,17 @@ export const notificationPrefsApi = {
   /** Apply a change; resolves to the full, updated preferences. */
   update: (patch: NotificationPrefsPatch) =>
     wormholeCall<NotificationPrefs>('notificationPrefs.update', { ...patch }),
+};
+
+/** A person's own ticket preferences (#915); null follows their team's setting. */
+export interface TicketPrefs {
+  autoStartFirstTicket: boolean | null;
+}
+
+export const ticketPrefsApi = {
+  get: () => wormholeCall<TicketPrefs>('ticketPrefs.get', {}),
+  /** Resolves to the updated preferences. */
+  update: (patch: TicketPrefs) => wormholeCall<TicketPrefs>('ticketPrefs.update', { ...patch }),
 };
 
 /** Identity-only reference to a ticket, independent of source (Huddle, Redmine, …). */

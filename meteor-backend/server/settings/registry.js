@@ -13,14 +13,13 @@ export const SETTINGS = {
     personalExempt: true,
     exemptValue: false,
   },
-  // #915: off means members clock in and out with no timer on any ticket.
-  // A Personal team always keeps its timers: the setting is for managed teams.
-  ticketTimers: {
+  // #915: clocking in with a plan starts the timer on its first ticket. Each
+  // person can choose for themselves (ticket-prefs.js) unless a level locks it.
+  autoStartFirstTicket: {
     type: 'boolean',
-    default: true,
+    default: false,
     levels: ['enterprise', 'org', 'team'],
-    personalExempt: true,
-    exemptValue: true,
+    personalExempt: false,
   },
   autoAcceptJoins: {
     type: 'boolean',

@@ -12,7 +12,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { SessionPlanItem } from '../../lib/api';
-import { useTicketTimersOn } from '../../lib/ticketTimersOn';
 import type { RunningTicket } from '../../lib/useRunningTicket';
 import { TimePill } from '../../ui/TimePill';
 import { TimerControl } from '../../ui/TimerControl';
@@ -116,11 +115,9 @@ export function usePlanTaskEditor(
    * Each ticket's ▶/⏸ in front of it, and its time this session in a pill
    * under it, always: ticking while it runs, frozen while it doesn't.
    */
-  const timersOn = useTicketTimersOn();
   const timers = (
     <>
-      {/* With ticket timers off (#915) the plan is a checklist: no ▶, no time. */}
-      {(timersOn ? slots : []).map((slot) => {
+      {slots.map((slot) => {
         const lineItems = slot.ticketIds.flatMap((ticketId) => byTicket.get(ticketId) ?? []);
         if (!lineItems.length) return null;
         const since = (item: TicketItem) =>

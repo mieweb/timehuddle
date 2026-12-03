@@ -83,7 +83,6 @@ export function timerErrorMessage(err: unknown): string {
   if (err instanceof NoTeamError) return boardText.noTeam;
   const code = err instanceof ApiError ? err.code : undefined;
   if (code === 'no-active-shift') return text.errorNoShift;
-  if (code === 'ticket-timers-off') return text.errorTimersOff;
   if (code === 'issue-unavailable') return text.errorIssueUnavailable;
   if (code === 'carry-busy') return text.errorCarryBusy;
   if (code === 'not-connected') return text.errorNotConnected;

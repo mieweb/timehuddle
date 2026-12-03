@@ -64,7 +64,6 @@ export const ticketTimerText = {
 
   /** Why a start or stop failed; see `timerErrorMessage`. */
   errorNoShift: 'Clock in to start a ticket timer.',
-  errorTimersOff: 'Ticket timers are turned off for this team.',
   errorNotConnected: 'Connect your Redmine account in Settings to time this issue.',
   errorUnreachable: 'Could not reach Redmine to start this timer.',
   errorStart: 'Could not start the timer. Please try again.',
@@ -133,4 +132,16 @@ export const ticketTimerText = {
   /** The entry exists, but its read-back did not confirm it. */
   redmineSentUnverified: (issue: string, reason: string) =>
     `Time on ${issue} went to Redmine, but: ${reason}. Check the entry in Redmine.`,
+};
+
+/** Settings → Ticket preferences (#915). */
+export const ticketPrefsText = {
+  autoStartTitle: 'Auto start first ticket when session starts',
+  autoStartDescription: 'Clocking in with a plan starts the timer on its first ticket.',
+  autoStartSwitchLabel: 'Toggle starting the first ticket in my plan when I clock in',
+  ownChoice: 'Your choice',
+  followingTeam: (team: string) => `Following ${team}'s setting`,
+  followingDefault: 'Default',
+  useTeamSetting: "Use team's setting",
+  saveFailed: 'Could not save your ticket preferences. Try again.',
 };

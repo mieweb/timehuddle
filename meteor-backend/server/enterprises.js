@@ -5,7 +5,6 @@ import { requireIdentity } from './auth-bridge';
 import { ensureDefaultOrganization } from './org-helpers';
 import { resolveEnterpriseSettings, settingsUpdateFor, teamsInEnterprise } from './settings';
 import { writeNotifyingPlanChanges } from './settings/notify';
-import { assertTicketTimersCanTurnOff } from './ticket-timers';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -127,11 +126,6 @@ Meteor.methods({
     if (!isAdmin) throw new Meteor.Error('forbidden', 'Not an enterprise owner or admin');
 
     const update = settingsUpdateFor({ level: 'enterprise', entity: enterprise, settings, locks });
-    await assertTicketTimersCanTurnOff({
-      update,
-      teams: () => teamsInEnterprise(enterpriseId),
-      changed: { collection: 'enterprises', entity: enterprise },
-    });
     const result = await writeNotifyingPlanChanges({
       update,
       teams: () => teamsInEnterprise(enterpriseId),
