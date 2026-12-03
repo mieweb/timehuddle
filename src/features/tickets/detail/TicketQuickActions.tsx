@@ -114,7 +114,12 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
           className={isTiming ? 'h-8 w-8 shrink-0' : 'shrink-0'}
         />
         {isTiming && runningSince !== null && (
-          <TimePill runningSince={runningSince} label={boardText.timerRunning} />
+          <TimePill
+            runningSince={runningSince}
+            label={boardText.timerRunning}
+            // As tall as the buttons beside it (the library's `sm` button).
+            className="h-8 px-3 text-sm"
+          />
         )}
       </span>
     </ButtonGroup>
