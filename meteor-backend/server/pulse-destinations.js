@@ -202,8 +202,11 @@ async function postVideo(userId, video, { teamId, postDate, conversationId }) {
     content: { text: video.name ?? '', mentions: [] },
     attachments: [postAttachment(mediaId, video)],
     ...(postDate ? { postDate } : {}),
-    // A conversation closed while it uploaded redirects to the open workday.
-    ...(conversationId ? { conversationId } : {}),
+    // As a typed post: the uploader's running shift keeps its workday past
+    // the window, and any other conversation closed while it uploaded
+    // redirects to the open workday. Named only from Huddle's message box;
+    // with none, the video goes to the open workday.
+    ...(conversationId ? { conversationId, joinOpenSession: true } : {}),
   });
 }
 
