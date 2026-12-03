@@ -31,7 +31,7 @@ export const SETTINGS_STRINGS = {
   lockForOrgsAndTeams: 'Lock for all organizations and teams',
   failedToSave: 'Failed to update setting',
   teamSettings: {
-    clockGroup: 'Clock',
+    clockGroup: 'Clock and tickets',
     huddleGroup: 'Huddle',
     membershipGroup: 'Membership',
     closedWorkdayHours: {
