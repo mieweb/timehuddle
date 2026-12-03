@@ -172,20 +172,52 @@ describe('physical worktree runtime ownership', () => {
     releases.push(await acquireRuntime(root, 'web'));
   }, 15_000);
 
-  it('keeps cooperative exclusion working without optional POSIX inspection tools', async () => {
-    const root = await worktree();
-    const previousPath = process.env.PATH;
-    try {
-      process.env.PATH = directory;
-      releases.push(await acquireRuntime(root, 'web'));
-      await expect(acquireRuntime(root, 'web')).rejects.toMatchObject({
-        code: 'WORKTREE_RUNTIME_ACTIVE',
-        runtime: { port: null },
-      });
-    } finally {
-      process.env.PATH = previousPath;
-    }
-  }, 15_000);
+  it.each(['web', 'server'] as const)(
+    'keeps cooperative %s status and exclusion working without optional POSIX inspection tools',
+    async (role) => {
+      const root = await worktree();
+      const script = path.join(root, 'guard-without-tools.mjs');
+      await writeFile(
+        script,
+        `import {acquireRuntime} from ${JSON.stringify(moduleUrl)};
+        const release = await acquireRuntime(${JSON.stringify(root)}, ${JSON.stringify(role)});
+        process.on('message', async () => {
+          await release();
+          process.send({released:true});
+        });
+        process.send({port:0});`,
+      );
+      const previousPath = process.env.PATH;
+      try {
+        process.env.PATH = directory;
+        const { child } = await childReady(script, root);
+        const runtime = {
+          pid: child.pid,
+          port: null,
+          host: null,
+          role,
+          cwd: role === 'server' ? path.join(root, 'meteor-backend') : root,
+        };
+        expect(await listExistingRuntimes(root, role)).toEqual([runtime]);
+        expect(await findExistingRuntime(root, role)).toEqual(runtime);
+        await expect(acquireRuntime(root, role)).rejects.toMatchObject({
+          code: 'WORKTREE_RUNTIME_ACTIVE',
+          runtime,
+        });
+
+        const released = once(child, 'message');
+        child.send('release');
+        await released;
+        expect(child.exitCode).toBeNull();
+        expect(await listExistingRuntimes(root, role)).toEqual([]);
+        expect(await findExistingRuntime(root, role)).toBeNull();
+        releases.push(await acquireRuntime(root, role));
+      } finally {
+        process.env.PATH = previousPath;
+      }
+    },
+    15_000,
+  );
 
   it('refuses an ambiguous lease instead of admitting a second holder', async () => {
     const root = await worktree();

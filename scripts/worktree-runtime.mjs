@@ -49,7 +49,7 @@ async function snapshot() {
   } catch {
     // Minimal CI images/Windows still get the kernel-owned cooperative lease.
     // Legacy listener attribution needs the optional POSIX inspection tools.
-    return { commands: new Map(), parents: new Map(), listeners: [] };
+    return { commands: new Map(), parents: new Map(), listeners: [], inspectionAvailable: false };
   }
   const commands = new Map(),
     parents = new Map();
@@ -67,7 +67,7 @@ async function snapshot() {
     if (address && pid)
       listeners.push({ pid, port: Number(address[2]), host: address[1].replace(/^\[|\]$/g, '') });
   }
-  return { commands, parents, listeners };
+  return { commands, parents, listeners, inspectionAvailable: true };
 }
 
 function handshake(port) {
@@ -102,9 +102,12 @@ async function guardsFor(target, state) {
       return lockPorts({ key });
     }),
   );
-  const ports = [...new Set(state.listeners.map(({ port }) => port))].filter((port) =>
-    candidates.has(port),
-  );
+  // A colliding guard can displace this lease beyond the first slot, even if
+  // that earlier guard has since exited. Probe every candidate when inspection
+  // is unavailable; a verified guard supplies its PID, never an inferred app port.
+  const ports = state.inspectionAvailable
+    ? [...new Set(state.listeners.map(({ port }) => port))].filter((port) => candidates.has(port))
+    : lockPorts(target);
   return (await Promise.all(ports.map(handshake))).filter(Boolean);
 }
 
