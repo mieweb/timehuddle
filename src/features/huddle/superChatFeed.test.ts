@@ -11,7 +11,19 @@ import {
   shownBody,
   keptAttachments,
   withTodayConversation,
+  conversationThreadId,
+  toConversationTopics,
+  topicIdOfThread,
+  topicTitle,
+  withTopicConversations,
+  postDestination,
+  reasonsPostWontShow,
+  type SendView,
+  topicAcceptsPosts,
+  isThreadLocked,
+  postableTopics,
 } from './superChatFeed';
+import type { HuddleConversation } from '@lib/api';
 
 /** Build an epoch ms from local calendar components, so fixtures and their
  *  expected "HH:MM" / weekday output stay identical regardless of the test
@@ -128,6 +140,19 @@ describe('postsToConversations', () => {
       ]);
       expect(conversation.thread.at(-1)?.id).toBe('evt-1:still-in');
       expect(conversation.thread.some((m) => m.id === 'evt-1:clock-out')).toBe(false);
+    });
+
+    it("shows a shift's clock lines only in the workday it started in", () => {
+      const session = { startTime: SEP_29_0858, endTime: null, conversationId: 'day-1' };
+      const systemLines = (conversationId: string) =>
+        postsToConversations(
+          [makePost({ id: 'p', clockEventId: 'evt-1', conversationId, session })],
+          'person',
+          VIEWER_MEMBER,
+          NOW,
+        )[0].thread.filter((m) => m.type === 'system');
+      expect(systemLines('day-1')).toHaveLength(2);
+      expect(systemLines('day-2')).toHaveLength(0);
     });
 
     it('says "is still clocked in" with the name for someone else', () => {
@@ -1075,5 +1100,324 @@ describe('the All grouping', () => {
     expect(starterConversation({ userId: 'user-aisha', name: 'Aisha' }, 'team', NOW).id).toBe(
       'starter',
     );
+  });
+});
+
+describe('Conversation grouping (#866)', () => {
+  const WED = 'a1a1a1a1a1a1a1a1a1a1a1a1';
+  const THU = 'b2b2b2b2b2b2b2b2b2b2b2b2';
+  const DM = 'c3c3c3c3c3c3c3c3c3c3c3c3';
+  const GROUP = 'd4d4d4d4d4d4d4d4d4d4d4d4';
+  const topic = (overrides: Partial<HuddleConversation> & { id: string }): HuddleConversation => ({
+    teamId: 'team-1',
+    kind: 'workday',
+    displayLabel: null,
+    myLabel: null,
+    ...overrides,
+  });
+  const list = [
+    topic({ id: WED, dateKey: '2026-11-11', closedAt: '2026-11-12T14:00:00.000Z' }),
+    topic({ id: THU, dateKey: '2026-11-12', closedAt: null }),
+    topic({ id: DM, kind: 'direct', displayLabel: 'Bob', memberIds: ['user-aisha', 'user-bob'] }),
+    topic({ id: GROUP, kind: 'group', displayLabel: 'Release 4.2', label: 'Release 4.2' }),
+  ];
+  const topics = toConversationTopics(list);
+  const me = { userId: 'user-aisha', name: 'Aisha Khan' };
+
+  it('finds the open workday', () => {
+    expect(topics.openWorkdayId).toBe(THU);
+  });
+
+  it('names a topic by what the reader sees, else its workday date', () => {
+    expect(topicTitle(list[2])).toBe('Bob');
+    expect(topicTitle(list[0])).toBe('Wed, Nov 11');
+  });
+
+  it('round-trips a thread id and ignores other groupings', () => {
+    expect(topicIdOfThread(conversationThreadId(DM))).toBe(DM);
+    expect(topicIdOfThread('day:2026-11-11')).toBeNull();
+    expect(topicIdOfThread(undefined)).toBeNull();
+  });
+
+  it('groups posts by their conversation, titled by the topic', () => {
+    const posts = [
+      // A 2 AM post that still belongs to Wednesday's workday.
+      makePost({
+        id: 'p1',
+        conversationId: WED,
+        createdAt: new Date(localMs(2026, 11, 12, 2)).toISOString(),
+      }),
+      makePost({ id: 'p2', conversationId: WED }),
+      makePost({ id: 'p3', conversationId: DM }),
+    ];
+    const convs = postsToConversations(
+      posts,
+      'conversation',
+      VIEWER_MEMBER,
+      Date.now(),
+      posts,
+      topics,
+    );
+    const byId = new Map(convs.map((c) => [c.id, c]));
+    expect(byId.get(conversationThreadId(WED))?.title).toBe('Wed, Nov 11');
+    expect(byId.get(conversationThreadId(DM))?.title).toBe('Bob');
+    expect(
+      byId.get(conversationThreadId(WED))?.thread.filter((m) => m.type !== 'system'),
+    ).toHaveLength(2);
+  });
+
+  it('shows a scheduled post with no conversation yet in the open workday', () => {
+    const posts = [makePost({ id: 'p1', deliverAt: new Date(Date.now() + 3600e3).toISOString() })];
+    const convs = postsToConversations(
+      posts,
+      'conversation',
+      VIEWER_MEMBER,
+      Date.now(),
+      posts,
+      topics,
+    );
+    expect(convs.map((c) => c.id)).toEqual([conversationThreadId(THU)]);
+  });
+
+  it('adds empty threads for open topics with no posts, never for a closed workday', () => {
+    const posts = [makePost({ id: 'p1', conversationId: DM })];
+    const grouped = postsToConversations(
+      posts,
+      'conversation',
+      VIEWER_MEMBER,
+      Date.now(),
+      posts,
+      topics,
+    );
+    const ids = withTopicConversations(grouped, 'conversation', topics, me).map((c) => c.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        conversationThreadId(THU),
+        conversationThreadId(GROUP),
+        conversationThreadId(DM),
+      ]),
+    );
+    expect(ids).not.toContain(conversationThreadId(WED));
+    expect(ids.filter((id) => id === conversationThreadId(DM))).toHaveLength(1);
+  });
+
+  it('leaves other groupings alone', () => {
+    expect(withTopicConversations([], 'day', topics, me)).toEqual([]);
+  });
+
+  it('opens the open workday by default', () => {
+    const convs = withTopicConversations([], 'conversation', topics, me);
+    expect(defaultConversation(convs, 'conversation', Date.now(), topics.openWorkdayId)?.id).toBe(
+      conversationThreadId(THU),
+    );
+  });
+});
+
+describe('topicAcceptsPosts', () => {
+  const closed = (closedAt: string | null) =>
+    ({
+      id: 'a'.repeat(24),
+      teamId: 't',
+      kind: 'workday',
+      displayLabel: null,
+      myLabel: null,
+      closedAt,
+    }) as HuddleConversation;
+  const now = Date.parse('2026-12-02T12:00:00Z');
+
+  it('takes posts while open, and until the window after it closed', () => {
+    expect(topicAcceptsPosts(closed(null), 48, now)).toBe(true);
+    expect(topicAcceptsPosts(closed('2026-11-30T12:00:00Z'), 48, now)).toBe(true);
+    expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 48, now)).toBe(false);
+    expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 168, now)).toBe(true);
+  });
+});
+
+describe('where a post can go (the destination menu)', () => {
+  const hex = (c: string) => c.repeat(24);
+  const base = { teamId: 'team-1', displayLabel: null, myLabel: null } as const;
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const topics = toConversationTopics(
+    [
+      {
+        ...base,
+        id: hex('1'),
+        kind: 'workday',
+        dateKey: '2026-11-20',
+        closedAt: hoursAgo(24 * 30),
+      },
+      { ...base, id: hex('2'), kind: 'workday', dateKey: '2026-11-30', closedAt: hoursAgo(30) },
+      { ...base, id: hex('3'), kind: 'workday', dateKey: '2026-12-01', closedAt: null },
+      { ...base, id: hex('4'), kind: 'group', displayLabel: 'Release planning' },
+      { ...base, id: hex('5'), kind: 'direct', displayLabel: 'Bob' },
+      { ...base, id: hex('6'), kind: 'group', displayLabel: 'Alpha' },
+    ],
+    168,
+  );
+
+  it("follows the writer's running shift to its workday unless a thread of its own is open", () => {
+    // The shift's workday ended up closed (hex 2), the open one is hex 3. Reading
+    // the open workday still posts to the shift; a conversation or DM doesn't.
+    expect(postDestination('person:bob', topics, null, hex('2'))?.id).toBe(hex('2'));
+    expect(postDestination(conversationThreadId(hex('3')), topics, null, hex('2'))?.id).toBe(
+      hex('2'),
+    );
+    expect(postDestination(conversationThreadId(hex('5')), topics, null, hex('2'))?.id).toBe(
+      hex('5'),
+    );
+    expect(postDestination('person:bob', topics, hex('4'), hex('2'))?.id).toBe(hex('4'));
+    expect(postDestination('person:bob', topics, null, null)?.id).toBe(hex('3'));
+  });
+
+  it('lists what takes posts: open workday, recent ones, then conversations and direct messages', () => {
+    expect(postableTopics(topics).map((t) => t.id)).toEqual([
+      hex('3'),
+      hex('2'),
+      hex('6'),
+      hex('4'),
+      hex('5'),
+    ]);
+  });
+
+  it('goes where the writer picked, if it still takes posts, whatever thread is open', () => {
+    const thread = conversationThreadId(hex('2'));
+    expect(postDestination(thread, topics, hex('5'))?.id).toBe(hex('5'));
+    // A workday past the window can't be picked: the default applies.
+    expect(postDestination(thread, topics, hex('1'))?.id).toBe(hex('2'));
+  });
+
+  it('locks a thread that is a workday past the window, and no other', () => {
+    expect(isThreadLocked(conversationThreadId(hex('1')), topics)).toBe(true);
+    expect(isThreadLocked(conversationThreadId(hex('2')), topics)).toBe(false);
+    expect(isThreadLocked(conversationThreadId(hex('3')), topics)).toBe(false);
+    expect(isThreadLocked(conversationThreadId(hex('4')), topics)).toBe(false);
+    expect(isThreadLocked('person:bob', topics)).toBe(false);
+  });
+});
+
+describe('where a post goes, and whether it shows here (#866 M5)', () => {
+  const OPEN = 'e5e5e5e5e5e5e5e5e5e5e5e5';
+  const CLOSED = 'f6f6f6f6f6f6f6f6f6f6f6f6';
+  const DM = '0a0a0a0a0a0a0a0a0a0a0a0a';
+  const base = { teamId: 'team-1', displayLabel: null, myLabel: null } as const;
+  const topics = toConversationTopics([
+    { ...base, id: OPEN, kind: 'workday', dateKey: '2026-11-12', closedAt: null },
+    {
+      ...base,
+      id: CLOSED,
+      kind: 'workday',
+      dateKey: '2026-11-11',
+      closedAt: '2026-11-12T14:00:00Z',
+    },
+    { ...base, id: DM, kind: 'direct', displayLabel: 'Bob' },
+  ]);
+  const view = (overrides: Partial<SendView> = {}): SendView => ({
+    threadBy: 'conversation',
+    openThreadId: conversationThreadId(OPEN),
+    openThreadTitle: 'Thu, Nov 12',
+    searchQuery: '',
+    text: 'Deploy finished',
+    viewer: { userId: 'user-aisha', name: 'Aisha Khan' },
+    ticketIds: [],
+    ...overrides,
+  });
+
+  it('goes to the open thread when it can take posts, else the open workday', () => {
+    expect(postDestination(conversationThreadId(DM), topics)?.id).toBe(DM);
+    expect(postDestination(conversationThreadId(CLOSED), topics)?.id).toBe(OPEN);
+    expect(postDestination('day:2026-11-11', topics)?.id).toBe(OPEN);
+    expect(postDestination(null, toConversationTopics([]))).toBeNull();
+  });
+
+  it("goes to a closed workday that is still inside the team's window (the setting)", () => {
+    const closedYesterday = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    const recent = (hours: number) =>
+      toConversationTopics(
+        [
+          { ...base, id: OPEN, kind: 'workday', dateKey: '2026-11-12', closedAt: null },
+          {
+            ...base,
+            id: CLOSED,
+            kind: 'workday',
+            dateKey: '2026-11-11',
+            closedAt: closedYesterday,
+          },
+        ],
+        hours,
+      );
+    const inside = recent(48);
+    expect(postDestination(conversationThreadId(CLOSED), inside)?.id).toBe(CLOSED);
+    // Nothing to warn about: the post shows in the thread being read.
+    const dest = postDestination(conversationThreadId(CLOSED), inside);
+    expect(
+      reasonsPostWontShow(dest, inside, view({ openThreadId: conversationThreadId(CLOSED) })),
+    ).toEqual([]);
+    // Past the window it goes to the open workday, as before.
+    expect(postDestination(conversationThreadId(CLOSED), recent(12))?.id).toBe(OPEN);
+  });
+
+  it('shows here when sent from the thread it goes to', () => {
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, view())).toEqual([]);
+  });
+
+  it('warns from a closed workday (row 8)', () => {
+    const dest = postDestination(conversationThreadId(CLOSED), topics);
+    const reasons = reasonsPostWontShow(
+      dest,
+      topics,
+      view({ openThreadId: conversationThreadId(CLOSED) }),
+    );
+    expect(reasons).toEqual([expect.stringContaining('no longer takes new posts')]);
+  });
+
+  it("warns when a search wouldn't match the post, in All, where posts are filtered one by one (row 32)", () => {
+    const all = (overrides: Partial<SendView>) =>
+      view({ threadBy: 'all', openThreadId: 'all:feed', ...overrides });
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'migration' }))).toEqual([
+      expect.stringContaining('“migration”'),
+    ]);
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'deploy' }))).toEqual([]);
+    // The author's own name matches too.
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'aisha' }))).toEqual([]);
+    // A link's target isn't searched, as in the feed's own search.
+    expect(
+      reasonsPostWontShow(
+        dest,
+        topics,
+        all({ searchQuery: 'migration', text: '[Runbook](https://docs.example/migration)' }),
+      ),
+    ).toEqual([expect.stringContaining('“migration”')]);
+  });
+
+  it('a search keeps the whole thread being read, so a post there needs no search warning', () => {
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, view({ searchQuery: 'migration' }))).toEqual([]);
+  });
+
+  it('warns from another person or ticket; Day and Session open the landing thread instead (row 33)', () => {
+    const dest = postDestination(null, topics);
+    const reasonsFor = (overrides: Partial<SendView>) =>
+      reasonsPostWontShow(dest, topics, view(overrides));
+    expect(
+      reasonsFor({ threadBy: 'person', openThreadId: 'person:user-bob', openThreadTitle: 'Bob' }),
+    ).toEqual([expect.stringContaining("Bob's posts")]);
+    expect(reasonsFor({ threadBy: 'person', openThreadId: 'person:user-aisha' })).toEqual([]);
+    // It says the post goes to the whole team, not to the person whose thread it is.
+    expect(
+      reasonsFor({ threadBy: 'person', openThreadId: 'person:user-bob', openThreadTitle: 'Bob' }),
+    ).toEqual([expect.stringContaining('whole team')]);
+    expect(reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1' })).toHaveLength(1);
+    expect(
+      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1', ticketIds: ['t1'] }),
+    ).toEqual([]);
+    // A post threads under its first ticket only.
+    expect(
+      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t2', ticketIds: ['t1', 't2'] }),
+    ).toHaveLength(1);
+    expect(reasonsFor({ threadBy: 'day', openThreadId: 'day:2026-11-11' })).toEqual([]);
+    expect(reasonsFor({ threadBy: 'session', openThreadId: 'session:s1' })).toEqual([]);
+    expect(reasonsFor({ threadBy: 'all', openThreadId: 'all:feed' })).toEqual([]);
   });
 });
