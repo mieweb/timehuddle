@@ -33,7 +33,7 @@ import {
   DropdownSeparator,
   Tooltip,
 } from '@mieweb/ui';
-import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff, Timer } from 'lucide-react';
+import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react';
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
@@ -305,7 +305,6 @@ export const TicketRow: React.FC<TicketRowProps> = ({
           className="ticket-row-logged font-mono tabular-nums text-muted-foreground"
           aria-label={timeLogText.totalBadgeLabel(logged)}
         >
-          <Timer className="me-1 h-3 w-3 shrink-0" aria-hidden="true" />
           {logged}
         </Badge>
       )}
