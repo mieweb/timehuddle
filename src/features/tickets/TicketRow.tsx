@@ -33,7 +33,7 @@ import {
   DropdownSeparator,
   Tooltip,
 } from '@mieweb/ui';
-import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react';
+import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff, Timer } from 'lucide-react';
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
@@ -83,7 +83,7 @@ export interface TicketRowProps {
   pinned?: boolean;
   /** Offered on My Board only: puts the ticket in Pinned, or back in the rest (#884). */
   onTogglePin?: (ticket: UnifiedTicket) => void;
-  /** The viewer's own time already on the ticket, in seconds: its timer resumes it (#916). */
+  /** The viewer's own time already on the ticket, in seconds: shown as a chip, and its timer resumes it (#916). */
   loggedSeconds?: number;
   onEditRequest: (ticket: UnifiedTicket) => void;
   onDeleteRequest: (ticket: UnifiedTicket) => void;
@@ -296,6 +296,17 @@ export const TicketRow: React.FC<TicketRowProps> = ({
       {ticket.priority && (
         <Badge variant={priorityVariant(ticket.priority.rank)} size="sm">
           {ticket.priority.native}
+        </Badge>
+      )}
+      {logged && (
+        <Badge
+          variant="outline"
+          size="sm"
+          className="ticket-row-logged font-mono tabular-nums text-muted-foreground"
+          aria-label={timeLogText.totalBadgeLabel(logged)}
+        >
+          <Timer className="me-1 h-3 w-3 shrink-0" aria-hidden="true" />
+          {logged}
         </Badge>
       )}
       {ticket.sharedWithTimeharbor && (

@@ -598,32 +598,68 @@ Meteor.methods({
   },
 
   /**
-   * The caller's own total closed seconds on each of several TimeHuddle
-   * tickets, for the Tickets list's timer buttons: `{ totals: { [ticketId]: seconds } }`,
+   * The caller's own total closed seconds on each of several tickets, of any
+   * source, for the Tickets list's rows: `{ totals: { [source:ticketId]: seconds } }`,
    * with tickets that have none left out. The same time `getTicketTotal` counts
-   * for one ticket.
+   * for one ticket: a Redmine issue's includes time on TimeHuddle tickets while
+   * they were linked to it. A source with no timers has nothing to add.
    */
-  async 'timers.getTicketTotals'({ ticketIds } = {}) {
+  async 'timers.getTicketTotals'({ tickets } = {}) {
     const { userId } = await requireIdentity(this);
-    if (!Array.isArray(ticketIds) || ticketIds.length > TICKET_TOTALS_LIMIT) {
-      throw new Meteor.Error('bad-request', `Up to ${TICKET_TOTALS_LIMIT} ticket ids are required`);
+    if (!Array.isArray(tickets) || tickets.length > TICKET_TOTALS_LIMIT) {
+      throw new Meteor.Error('bad-request', `Up to ${TICKET_TOTALS_LIMIT} tickets are required`);
     }
-    const ids = [...new Set(ticketIds.filter((id) => typeof id === 'string' && id))];
-    if (!ids.length) return { totals: {} };
+    const idsBySource = new Map();
+    for (const ticket of tickets) {
+      const { source, ticketId } = ticket ?? {};
+      if (typeof ticketId !== 'string' || !ticketId || ![HUDDLE, REDMINE].includes(source)) continue;
+      idsBySource.set(source, [...(idsBySource.get(source) ?? []), ticketId]);
+    }
+    if (!idsBySource.size) return { totals: {} };
+
     const items = await WorkItems.find(
-      { userId, ticketId: { $in: ids }, ...sourceSelector(HUDDLE) },
-      { fields: { ticketId: 1 } }
+      {
+        userId,
+        $or: [...idsBySource].map(([source, ids]) => ({
+          ticketId: { $in: ids },
+          ...sourceSelector(source),
+        })),
+      },
+      { fields: { ticketId: 1, source: 1 } }
     ).fetchAsync();
-    if (!items.length) return { totals: {} };
-    const ticketByItem = new Map(items.map((e) => [e._id.toHexString(), e.ticketId]));
-    const perItem = await rawDb().collection('timers').aggregate([
-      { $match: { userId, workItemId: { $in: [...ticketByItem.keys()] }, endTime: { $ne: null } } },
-      { $group: { _id: '$workItemId', total: { $sum: '$durationSeconds' } } },
-    ]).toArray();
+    const keyByItem = new Map(
+      items.map((e) => [e._id.toHexString(), refKey(normalizeSource(e.source), e.ticketId)])
+    );
     const totals = {};
-    for (const { _id, total } of perItem) {
-      const id = ticketByItem.get(_id);
-      if (total > 0) totals[id] = (totals[id] ?? 0) + total;
+    const add = (key, seconds) => {
+      if (seconds > 0) totals[key] = (totals[key] ?? 0) + seconds;
+    };
+    const timers = rawDb().collection('timers');
+    if (keyByItem.size) {
+      const perItem = await timers.aggregate([
+        { $match: { userId, workItemId: { $in: [...keyByItem.keys()] }, endTime: { $ne: null } } },
+        { $group: { _id: '$workItemId', total: { $sum: '$durationSeconds' } } },
+      ]).toArray();
+      for (const { _id, total } of perItem) add(keyByItem.get(_id), total);
+    }
+
+    // As `callerSessionSelector`: a link names an issue on the default Redmine.
+    const issueIds = idsBySource.get(REDMINE) ?? [];
+    const account = issueIds.length ? await findRedmineAccount(userId) : null;
+    if (issueIds.length && (!account || onDefaultRedmine(account))) {
+      const issueItems = [...keyByItem].filter(([, key]) => key.startsWith(`${REDMINE}:`));
+      const linked = await timers.aggregate([
+        {
+          $match: {
+            userId,
+            redmineIssueId: { $in: issueIds },
+            workItemId: { $nin: issueItems.map(([id]) => id) },
+            endTime: { $ne: null },
+          },
+        },
+        { $group: { _id: '$redmineIssueId', total: { $sum: '$durationSeconds' } } },
+      ]).toArray();
+      for (const { _id, total } of linked) add(refKey(REDMINE, _id), total);
     }
     return { totals };
   },

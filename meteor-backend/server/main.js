@@ -2156,13 +2156,20 @@ Meteor.startup(async () => {
     },
   });
   Wormhole.expose('timers.getTicketTotals', {
-    description: "The caller's own total closed seconds on each of several TimeHuddle tickets",
+    description: "The caller's own total closed seconds on each of several tickets, of any source",
     inputSchema: {
       type: 'object',
       properties: {
-        ticketIds: { type: 'array', items: { type: 'string' } },
+        tickets: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { source: { type: 'string' }, ticketId: { type: 'string' } },
+            required: ['source', 'ticketId'],
+          },
+        },
       },
-      required: ['ticketIds'],
+      required: ['tickets'],
     },
   });
   Wormhole.expose('timers.createEntry', {

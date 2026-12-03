@@ -375,7 +375,7 @@ export const TicketList: React.FC<TicketListProps> = ({
             hideBoardButton={hideBoardButton}
             pinned={pinnedRowKeys.has(ticket.key)}
             onTogglePin={onTogglePin}
-            loggedSeconds={ticket.sourceId === 'huddle' ? loggedSeconds[ticket.id] : undefined}
+            loggedSeconds={loggedSeconds[ticket.key]}
             onEditRequest={onEditRequest}
             onDeleteRequest={onDeleteRequest}
             onChangeStatusRequest={onChangeStatusRequest}

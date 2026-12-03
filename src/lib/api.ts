@@ -2440,11 +2440,11 @@ export const timerApi = {
     ),
 
   /**
-   * The caller's own closed seconds on each of several TimeHuddle tickets, by
-   * ticket id; tickets with none are left out.
+   * The caller's own closed seconds on each of several tickets of any source,
+   * keyed `source:ticketId`; tickets with none are left out.
    */
-  getTicketTotals: (ticketIds: string[]) =>
-    wormholeCall<{ totals: Record<string, number> }>('timers.getTicketTotals', { ticketIds }).then(
+  getTicketTotals: (tickets: { source: string; ticketId: string }[]) =>
+    wormholeCall<{ totals: Record<string, number> }>('timers.getTicketTotals', { tickets }).then(
       (r) => r.totals,
     ),
 
