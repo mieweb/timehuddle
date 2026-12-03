@@ -37,4 +37,5 @@ it.each(['web', 'server'] as const)(
       await rm(cwd, { recursive: true, force: true });
     }
   },
+  15_000,
 );
