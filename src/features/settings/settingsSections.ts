@@ -9,12 +9,13 @@ import {
   LinkIcon,
   PaletteIcon,
   ShieldIcon,
-  TimerIcon,
   WrenchIcon,
   UserIcon,
   UsersIcon,
   type LucideIcon,
 } from '@mieweb/ui';
+// @mieweb/ui has no ticket icon; Lucide's own, the same set it uses.
+import { Ticket as TicketIcon } from 'lucide-react';
 
 export type SettingsSectionId =
   | 'profile'
@@ -62,7 +63,7 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
     id: 'tickets',
     label: 'Ticket preferences',
     description: 'How ticket timers start for you.',
-    icon: TimerIcon,
+    icon: TicketIcon,
   },
   {
     id: 'api',
