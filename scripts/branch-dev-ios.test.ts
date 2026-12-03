@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -15,7 +15,11 @@ it('stages working-tree native edits and new inputs without ignored/private file
     await mkdir(join(root, 'node_modules'));
     await writeFile(join(root, '.gitignore'), '*.mobileprovision\n');
     await writeFile(join(root, 'ios/App/Existing.swift'), 'indexed');
+    await writeFile(join(root, 'ios/App/Removed.swift'), 'removed source');
+    await writeFile(join(root, 'ios/App/OldName.swift'), 'renamed source');
     execFileSync('git', ['-C', root, 'add', '.']);
+    await rm(join(root, 'ios/App/Removed.swift'));
+    await rename(join(root, 'ios/App/OldName.swift'), join(root, 'ios/App/Renamed.swift'));
     await writeFile(join(root, 'ios/App/Existing.swift'), 'working tree');
     await writeFile(join(root, 'ios/App/New.swift'), 'new native source');
     await writeFile(join(root, 'ios/App/private.mobileprovision'), 'private');
@@ -24,6 +28,12 @@ it('stages working-tree native edits and new inputs without ignored/private file
     await stageNativeInputs(root, stage);
     expect(await readFile(join(stage, 'ios/App/Existing.swift'), 'utf8')).toBe('working tree');
     expect(await readFile(join(stage, 'ios/App/New.swift'), 'utf8')).toBe('new native source');
+    expect(await readFile(join(stage, 'ios/App/Renamed.swift'), 'utf8')).toBe('renamed source');
+    for (const name of ['Removed.swift', 'OldName.swift']) {
+      await expect(readFile(join(stage, 'ios/App', name))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    }
     await expect(readFile(join(stage, 'ios/App/private.mobileprovision'))).rejects.toThrow();
     await expect(
       readFile(join(stage, 'ios/App/xcuserdata/personal.xcuserstate')),

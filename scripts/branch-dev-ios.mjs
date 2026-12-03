@@ -132,7 +132,16 @@ export async function stageNativeInputs(root, stageRoot) {
   for (const relative of new Set(stdout.split('\0').filter(Boolean))) {
     if (/(?:^|\/)xcuserdata\/|\.(?:mobileprovision|p12|pfx|pem|key)$/i.test(relative)) continue;
     const source = path.join(root, relative);
-    if (!(await lstat(source)).isFile()) {
+    let sourceStat;
+    try {
+      sourceStat = await lstat(source);
+    } catch (error) {
+      // Cached entries include unstaged deletions and the old path of a
+      // rename. Stage only what is still present in the working tree.
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (!sourceStat.isFile()) {
       throw new Error(`Cannot stage non-file native build input: ${relative}`);
     }
     const destination = path.join(stageRoot, relative);
