@@ -2943,10 +2943,16 @@ export interface RedmineTimeEntryRow {
   /** The activities this issue's project allows: the only ones the row may be sent under. */
   activityOptions: { id: number; name: string }[];
   /**
-   * The Billable custom field the entry is sent with, copied from the newest
+   * The default Billable custom field, copied from the newest
    * time entry that has one; null when Redmine has none to copy (#686).
    */
   billable: RedmineBillable | null;
+  /**
+   * The Billable field's choices, for the dropdown it is picked from (#786):
+   * Redmine's own once an administrator's key has let TimeHuddle read them,
+   * until then the statuses on recent entries the member can see; null when neither is known.
+   */
+  billableField?: RedmineBillableField | null;
   /** The minutes `hours` was rounded up to, and the exact hours; null when sent exact. */
   rounding?: { step: number; exactHours: number } | null;
   blockedReason: RedmineBlockedReason | null;
@@ -2957,6 +2963,15 @@ export interface RedmineBillable {
   id: number;
   name: string;
   value: string | string[];
+}
+
+/** The Billable field as Redmine defines it: whether it is required, and its choices. */
+export interface RedmineBillableField {
+  id: number;
+  name: string;
+  required: boolean;
+  multiple: boolean;
+  options: { value: string; label: string }[];
 }
 
 export interface RedmineTimeEntryPreview {
@@ -2975,10 +2990,12 @@ export interface RedmineTimeEntryPushRequest {
   /** The entry's comment. Without one the entry says it was logged by TimeHuddle. */
   comment?: string;
   /**
-   * The Billable value the user was shown, `null` for none. The server sends its
-   * own lookup, and refuses the entry if that no longer matches what was shown.
+   * The original Billable preview, `null` for none. The server refuses the entry
+   * if its lookup no longer matches; explicit edits travel in `billableValue`.
    */
   billable?: RedmineBillable | null;
+  /** An explicit edit to the discovered field's value, validated by Redmine. */
+  billableValue?: RedmineBillable['value'];
   /**
    * The hours the user was shown. The server works them out again, and refuses
    * the entry if its rounding has since changed them.
@@ -3384,7 +3401,7 @@ export const redmineApi = {
      *
      * **Irreversible** — entries cannot be edited or deleted afterwards.
      * Hours are recomputed server-side; only the selection and any activity
-     * override travel from here.
+     * and Billable overrides travel from here.
      */
     push: (entries: RedmineTimeEntryPushRequest[]): Promise<RedmineTimeEntryPushResult> =>
       wormholeCall<RedmineTimeEntryPushResult>('redmine.timeEntries.push', { entries }),
@@ -3404,6 +3421,7 @@ export const redmineApi = {
         comment,
         activityId,
         billable,
+        billableValue,
         hours,
       }: Omit<RedmineTimeEntryPushRequest, 'ticketId' | 'date'> = {},
     ): Promise<RedmineTicketDaySendOutcome> =>
@@ -3413,6 +3431,7 @@ export const redmineApi = {
         comment,
         activityId,
         billable,
+        billableValue,
         hours,
       }),
 
