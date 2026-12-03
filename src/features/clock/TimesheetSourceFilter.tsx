@@ -33,9 +33,14 @@ const SourceChoice: React.FC<{ label: string; on: boolean; onToggle: () => void 
     role="menuitemcheckbox"
     aria-checked={on}
     onClick={onToggle}
+    // The library greys a focused item like a hovered one, so a clicked item
+    // would stay grey: the grey is kept for keyboard focus only.
     className={cn(
       'relative pe-9',
-      on && 'bg-primary-50 text-primary-900 dark:bg-primary-950 dark:text-primary-100',
+      on
+        ? 'bg-primary-50 text-primary-900 focus:bg-primary-50 dark:bg-primary-950 dark:text-primary-100 dark:focus:bg-primary-950'
+        : 'focus:bg-transparent dark:focus:bg-transparent',
+      'focus-visible:bg-neutral-100 dark:focus-visible:bg-neutral-700',
     )}
   >
     {label}
@@ -75,7 +80,7 @@ export const TimesheetSourceFilter: React.FC<Props> = ({ sources, picked, onChan
         <Button
           variant="ghost"
           size="sm"
-          className="timesheet-source-filter ms-auto"
+          className="timesheet-source-filter"
           leftIcon={<Funnel className="h-4 w-4" aria-hidden="true" />}
           aria-label={timeLogText.sourceFilterLabel(labels)}
         >

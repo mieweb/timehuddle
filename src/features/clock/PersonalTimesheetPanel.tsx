@@ -886,24 +886,26 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
             padding="none"
             className={cn('flex flex-col overflow-hidden', fill && 'min-h-0 flex-1')}
           >
-            <CardHeader className="flex flex-row shrink-0 items-center gap-2 px-5 py-3">
-              <CardTitle className="text-sm">Sessions</CardTitle>
-              <Badge variant="secondary" size="sm">
-                {shownSessions.length}
-              </Badge>
-              {pickedLabels && (
-                <Text
-                  size="xs"
-                  variant="muted"
-                  className="timesheet-source-total"
-                  aria-live="polite"
-                >
-                  {timeLogText.sourceTotal(
-                    formatDuration(roundDurationSecondsForDisplay(ticketSeconds(shownSessions))),
-                    pickedLabels,
-                  )}
-                </Text>
-              )}
+            <CardHeader className="flex flex-row shrink-0 items-center justify-between gap-2 px-5 py-3">
+              <div className="timesheet-sessions-title flex items-center gap-2">
+                <CardTitle className="text-sm">Sessions</CardTitle>
+                <Badge variant="secondary" size="sm">
+                  {shownSessions.length}
+                </Badge>
+                {pickedLabels && (
+                  <Text
+                    size="xs"
+                    variant="muted"
+                    className="timesheet-source-total"
+                    aria-live="polite"
+                  >
+                    {timeLogText.sourceTotal(
+                      formatDuration(roundDurationSecondsForDisplay(ticketSeconds(shownSessions))),
+                      pickedLabels,
+                    )}
+                  </Text>
+                )}
+              </div>
               {sources.length > 1 && (
                 <TimesheetSourceFilter
                   sources={sources}
