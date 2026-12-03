@@ -30,9 +30,10 @@ export const timeLogText = {
     `Sent ${hours} h to Redmine, ${waiting} not sent yet`,
   waiting: (waiting: string) => `${waiting} not sent to Redmine yet`,
   neverSend: 'Marked "Never send" for Redmine',
-  /** A link to one Redmine time entry. */
-  entry: (id: number) => `#${id}`,
-  entryLabel: (id: number) => `Open Redmine time entry ${id} (opens in a new tab)`,
+  /** The link to that day's time in Redmine. */
+  viewInRedmine: 'View in Redmine',
+  viewInRedmineLabel: (date: string) =>
+    `View the time sent on ${date} in Redmine (opens in a new tab)`,
 
   /** The timesheet's disclosure of a shift's tickets. */
   shiftTicketsToggle: (open: boolean, count: number) =>

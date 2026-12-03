@@ -92,7 +92,8 @@ describe('fromSessions', () => {
           redmine: {
             issueId: '42',
             date: '2026-09-21',
-            entries: [{ id: 7, hours: 0.5, url: 'https://rm.example/time_entries/7/edit' }],
+            url: 'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-09-21',
+            entries: [{ id: 7, hours: 0.5 }],
             discarded: false,
             unsentSeconds: 0,
           },
@@ -101,7 +102,9 @@ describe('fromSessions', () => {
       'You',
     );
     expect(entry.receipt).toMatchObject({ state: 'sent', text: 'Sent 0.5 h to Redmine' });
-    expect(entry.receipt?.links[0].href).toBe('https://rm.example/time_entries/7/edit');
+    expect(entry.receipt?.link?.href).toBe(
+      'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-09-21',
+    );
   });
 
   it('gives no receipt to a session whose time does not go to Redmine', () => {

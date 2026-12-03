@@ -23,9 +23,15 @@ export function redmineIssueOfSession(session, workItem, { includeLinked = true 
   return workItem?.source === 'redmine' ? String(workItem.ticketId) : null;
 }
 
-/** A Redmine time entry's own page. Redmine shows one entry only on its edit form. */
-export function timeEntryUrl(baseUrl, entryId) {
-  return `${String(baseUrl).replace(/\/+$/, '')}/time_entries/${entryId}/edit`;
+/**
+ * The issue's spent-time page in Redmine, filtered to one day and to the person
+ * viewing it: every entry sent for that day, read-only. (Redmine shows a single
+ * entry only on its edit form, which needs edit permission.)
+ */
+export function dayLogUrl(baseUrl, issueId, date) {
+  const base = String(baseUrl).replace(/\/+$/, '');
+  const query = new URLSearchParams({ set_filter: '1', user_id: 'me', spent_on: date });
+  return `${base}/issues/${encodeURIComponent(issueId)}/time_entries?${query}`;
 }
 
 /**
@@ -37,8 +43,8 @@ export function timeEntryUrl(baseUrl, entryId) {
  * @param {Array<{ticketId: string, date: string, seconds: number}>} totals
  *   `redmineTicketDaysFor` rows for those days
  * @param {Map} ledger `pushLedgerFor` for those days
- * @param {string} baseUrl the user's Redmine, for entry links
- * @returns {Map<string, {issueId: string, date: string, entries: Array<{id: number, hours: number, url: string}>, discarded: boolean, unsentSeconds: number}>}
+ * @param {string} baseUrl the user's Redmine, for the day's link
+ * @returns {Map<string, {issueId: string, date: string, url: string, entries: Array<{id: number, hours: number}>, discarded: boolean, unsentSeconds: number}>}
  *   keyed by `ticketDayKey`; a day with nothing sent, discarded or waiting is left out
  */
 export function buildReceipts(days, syncRows, totals, ledger, baseUrl) {
@@ -52,15 +58,18 @@ export function buildReceipts(days, syncRows, totals, ledger, baseUrl) {
     const rows = syncRows.filter((row) => ticketDayKey(row.ticketId, row.date) === key);
     const entries = rows
       .filter((row) => typeof row.redmineTimeEntryId === 'number')
-      .map((row) => ({
-        id: row.redmineTimeEntryId,
-        hours: row.syncedHours ?? 0,
-        url: timeEntryUrl(baseUrl, row.redmineTimeEntryId),
-      }));
+      .map((row) => ({ id: row.redmineTimeEntryId, hours: row.syncedHours ?? 0 }));
     const discarded = rows.some((row) => row.redmineTimeEntryId == null && row.discardedAt);
     const unsentSeconds = unsent.get(key) ?? 0;
     if (!entries.length && !discarded && !unsentSeconds) continue;
-    receipts.set(key, { issueId: String(issueId), date, entries, discarded, unsentSeconds });
+    receipts.set(key, {
+      issueId: String(issueId),
+      date,
+      url: dayLogUrl(baseUrl, issueId, date),
+      entries,
+      discarded,
+      unsentSeconds,
+    });
   }
   return receipts;
 }

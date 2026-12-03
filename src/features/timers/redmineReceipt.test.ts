@@ -7,24 +7,24 @@ import { distinctReceipts, receiptLine } from './redmineReceipt';
 const receipt = (over: Partial<RedmineReceipt> = {}): RedmineReceipt => ({
   issueId: '42',
   date: '2026-12-02',
+  url: 'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-12-02',
   entries: [],
   discarded: false,
   unsentSeconds: 0,
   ...over,
 });
-const entry = (id: number, hours: number) => ({
-  id,
-  hours,
-  url: `https://rm.example/time_entries/${id}/edit`,
-});
+const entry = (id: number, hours: number) => ({ id, hours });
 
 describe('receiptLine', () => {
-  it('sums the hours of every entry sent and links each one', () => {
+  it("sums the hours of every entry sent and links the day's time in Redmine", () => {
     const line = receiptLine(receipt({ entries: [entry(1, 1), entry(2, 0.25)] }));
     expect(line.state).toBe('sent');
     expect(line.text).toBe('Sent 1.25 h to Redmine');
-    expect(line.links.map((link) => link.text)).toEqual(['#1', '#2']);
-    expect(line.links[0].label).toContain('new tab');
+    expect(line.link).toEqual({
+      href: 'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-12-02',
+      text: 'View in Redmine',
+      label: 'View the time sent on Dec 2, 2026 in Redmine (opens in a new tab)',
+    });
   });
 
   it('says what is still waiting after a send', () => {
@@ -39,7 +39,7 @@ describe('receiptLine', () => {
     expect(receiptLine(receipt({ unsentSeconds: 600 }))).toMatchObject({
       state: 'waiting',
       text: '10m not sent to Redmine yet',
-      links: [],
+      link: null,
     });
   });
 

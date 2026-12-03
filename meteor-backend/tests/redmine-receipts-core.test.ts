@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildReceipts,
   redmineIssueOfSession,
-  timeEntryUrl,
+  dayLogUrl,
 } from '../server/redmine-receipts-core';
 
 const BASE = 'https://redmine.example.org/';
@@ -42,21 +42,24 @@ describe('redmineIssueOfSession', () => {
   });
 });
 
-describe('timeEntryUrl', () => {
-  it('opens the entry on its edit form, without a doubled slash', () => {
-    expect(timeEntryUrl(BASE, 99)).toBe('https://redmine.example.org/time_entries/99/edit');
+describe('dayLogUrl', () => {
+  it("opens the issue's spent time for that day and that person, without a doubled slash", () => {
+    expect(dayLogUrl(BASE, '42', '2026-12-02')).toBe(
+      'https://redmine.example.org/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-12-02',
+    );
   });
 });
 
 describe('buildReceipts', () => {
-  it('lists every entry sent for the day, with its hours and link', () => {
+  it('lists every entry sent for the day with its hours, and links the day', () => {
     const receipts = buildReceipts([DAY], [sent(1, 0.5), sent(2, 0.25)], [total(2700)], held(2700), BASE);
     expect(receipts.get('42|2026-12-02')).toEqual({
       issueId: '42',
       date: '2026-12-02',
+      url: 'https://redmine.example.org/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-12-02',
       entries: [
-        { id: 1, hours: 0.5, url: 'https://redmine.example.org/time_entries/1/edit' },
-        { id: 2, hours: 0.25, url: 'https://redmine.example.org/time_entries/2/edit' },
+        { id: 1, hours: 0.5 },
+        { id: 2, hours: 0.25 },
       ],
       discarded: false,
       unsentSeconds: 0,

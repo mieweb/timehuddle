@@ -1729,7 +1729,9 @@ export interface RedmineReceipt {
   issueId: string;
   /** `YYYY-MM-DD`, the entries' `spent_on`. */
   date: string;
-  entries: { id: number; hours: number; url: string }[];
+  /** The day's spent time on the issue in Redmine, for this viewer. */
+  url: string;
+  entries: { id: number; hours: number }[];
   discarded: boolean;
   unsentSeconds: number;
 }

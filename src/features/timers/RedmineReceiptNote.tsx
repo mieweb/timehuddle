@@ -1,8 +1,9 @@
 /**
  * RedmineReceiptNote — one line saying what of a day's time reached Redmine,
- * with a link to each entry there (#916). Shared by the ticket page's Activity
+ * with a link to that day's time there (#916). Shared by the ticket page's Activity
  * and the timesheet's ticket rows.
  */
+import { ExternalLink } from 'lucide-react';
 import React from 'react';
 
 import type { ReceiptLine } from './redmineReceipt';
@@ -22,19 +23,20 @@ export const RedmineReceiptNote: React.FC<{ line: ReceiptLine; className?: strin
     data-receipt-state={line.state}
   >
     {line.text}
-    {line.links.map((link) => (
-      <React.Fragment key={link.href}>
-        {' '}
+    {line.link && (
+      <>
+        {' · '}
         <a
-          href={link.href}
+          href={line.link.href}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={link.label}
-          className="redmine-receipt-link font-mono underline hover:text-primary"
+          aria-label={line.link.label}
+          className="redmine-receipt-link inline-flex items-center gap-0.5 underline hover:text-primary"
         >
-          {link.text}
+          {line.link.text}
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
         </a>
-      </React.Fragment>
-    ))}
+      </>
+    )}
   </span>
 );

@@ -14,12 +14,14 @@ import { jsonResult } from '../fixtures/timers';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { TicketsPage } from '../pages/TicketsPage';
 
-const ENTRY_URL = 'https://redmine.example.test/time_entries/7/edit';
 const today = () => new Date().toLocaleDateString('en-CA');
+const dayUrl = () =>
+  `https://redmine.example.test/issues/4242/time_entries?set_filter=1&user_id=me&spent_on=${today()}`;
 const receipt = () => ({
   issueId: '4242',
   date: today(),
-  entries: [{ id: 7, hours: 0.5, url: ENTRY_URL }],
+  url: dayUrl(),
+  entries: [{ id: 7, hours: 0.5 }],
   discarded: false,
   unsentSeconds: 0,
 });
@@ -79,10 +81,9 @@ test.describe('Time worked on a ticket (#916)', () => {
 
     const activity = page.getByRole('list', { name: 'Ticket activity' });
     await expect(activity.getByText('Sent 0.5 h to Redmine')).toBeVisible();
-    await expect(activity.getByRole('link', { name: /Open Redmine time entry 7/ })).toHaveAttribute(
-      'href',
-      ENTRY_URL,
-    );
+    await expect(
+      activity.getByRole('link', { name: /View the time sent on .* in Redmine/ }),
+    ).toHaveAttribute('href', dayUrl());
   });
 
   test('the timesheet lists each shift’s tickets with their time and Redmine status', async ({
@@ -131,9 +132,8 @@ test.describe('Time worked on a ticket (#916)', () => {
     await expect(row.getByText('Timesheet ticket')).toBeVisible();
     await expect(row.locator('.timesheet-ticket-duration')).toHaveText('30m');
     await expect(row.getByText('Sent 0.5 h to Redmine')).toBeVisible();
-    await expect(row.getByRole('link', { name: /Open Redmine time entry 7/ })).toHaveAttribute(
-      'href',
-      ENTRY_URL,
-    );
+    await expect(
+      row.getByRole('link', { name: /View the time sent on .* in Redmine/ }),
+    ).toHaveAttribute('href', dayUrl());
   });
 });

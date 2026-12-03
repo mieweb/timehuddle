@@ -29,6 +29,7 @@ const session = (
 const receipt: RedmineReceipt = {
   issueId: '42',
   date: '2026-12-02',
+  url: 'https://rm.example/issues/42/time_entries',
   entries: [],
   discarded: false,
   unsentSeconds: 3600,

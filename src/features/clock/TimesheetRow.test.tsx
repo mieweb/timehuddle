@@ -260,7 +260,8 @@ describe('TimesheetRow', () => {
     const receipt = {
       issueId: '42',
       date: '2026-05-19',
-      entries: [{ id: 7, hours: 0.5, url: 'https://rm.example/time_entries/7/edit' }],
+      url: 'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-05-19',
+      entries: [{ id: 7, hours: 0.5 }],
       discarded: false,
       unsentSeconds: 0,
     };
@@ -298,8 +299,12 @@ describe('TimesheetRow', () => {
     expect(screen.getAllByText('Fix the thing')).toHaveLength(1);
     expect(document.querySelector('.timesheet-ticket-duration')?.textContent).toBe('30m');
     expect(screen.getByText(/Sent 0.5 h to Redmine/)).toBeTruthy();
-    const entry = screen.getByRole('link', { name: /Open Redmine time entry 7/ });
-    expect(entry.getAttribute('href')).toBe('https://rm.example/time_entries/7/edit');
+    const link = screen.getByRole('link', {
+      name: /View the time sent on May 19, 2026 in Redmine/,
+    });
+    expect(link.getAttribute('href')).toBe(
+      'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-05-19',
+    );
   });
 
   it('rounds duration display to match minute-level timestamps', () => {
