@@ -13,7 +13,8 @@ import type { TicketSourceId } from '../../../lib/api';
 import { useRunningTicket } from '../../../lib/useRunningTicket';
 import { formatDuration } from '../../../lib/timeUtils';
 import { useSession } from '../../../lib/useSession';
-import { TimerControl } from '../../../ui/TimerControl';
+import { TimePill } from '../../../ui/TimePill';
+import { TimerToggleButton } from '../../../ui/TimerToggleButton';
 import { useSessionPlan } from '../../clock/useSessionPlan';
 import { useTicketStart } from '../../timers/TicketStartProvider';
 import { ticketTimerText, timerLabel } from '../../timers/ticketTimerStrings';
@@ -100,16 +101,22 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
         showLabel
         ariaLabel={onBoard ? boardText.removeLabel(label) : boardText.addLabel(label)}
       />
-      <TimerControl
-        isRunning={isTiming}
-        runningSince={runningSince}
-        isLoading={busyKey === key}
-        disabled={boardBusy}
-        onClick={toggleTimer}
-        label={isTiming ? ticketTimerText.stop : startText}
-        ariaLabel={isTiming ? ticketTimerText.stopLabel(label) : startLabel}
-        className="ticket-quick-timer shrink-0"
-      />
+      {/* Running, it reads as a running row on the Tickets list does: a small
+          pause button, then the time ticking in a green pill. */}
+      <span className="ticket-quick-timer inline-flex shrink-0 items-center gap-1">
+        <TimerToggleButton
+          isRunning={isTiming}
+          isLoading={busyKey === key}
+          disabled={boardBusy}
+          onClick={toggleTimer}
+          label={isTiming ? undefined : startText}
+          ariaLabel={isTiming ? ticketTimerText.stopLabel(label) : startLabel}
+          className={isTiming ? 'h-8 w-8 shrink-0' : 'shrink-0'}
+        />
+        {isTiming && runningSince !== null && (
+          <TimePill runningSince={runningSince} label={boardText.timerRunning} />
+        )}
+      </span>
     </ButtonGroup>
   );
 };

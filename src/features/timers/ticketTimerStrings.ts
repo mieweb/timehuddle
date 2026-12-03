@@ -22,7 +22,6 @@ export function timerLabel(source: TicketSourceId, id: string, title?: string | 
 export const ticketTimerText = {
   /** The timer button where it has room for words, and its name for one ticket. */
   start: 'Start timer',
-  stop: 'Stop timer',
   startLabel: (label: string) => `Start a timer on ${label}`,
   stopLabel: (label: string) => `Stop the timer on ${label}`,
   /** The time beside a "Working on …" update in Huddle. */
