@@ -11,6 +11,7 @@
  * the same link, with and without the hints and the way back.
  */
 import { TIMECORE_BASE_URL, type PulseReservation } from '../../lib/api';
+import { openInAppUrl } from '../../lib/appLinks';
 
 /**
  * The page Pulse claims as its link host (@mieweb/pulsevault's
@@ -83,14 +84,8 @@ function isPrivateDevOrigin(url: URL): boolean {
   );
 }
 
-/**
- * The link's `return` param: `url` as the URL parser reads it (`href`), when
- * Pulse may offer it as the way back — https (or plain http in development),
- * no username or password, at most 512 characters. Otherwise none: no "Back to
- * TimeHuddle" beats a link Pulse refuses. (The package's builder throws for
- * these; a page has nobody to throw to.)
- */
-function returnParam(url: string | undefined): string {
+/** Normalize browser return URLs according to the PulseVault web-link contract. */
+function webReturnParam(url: string | undefined): string {
   if (!url?.trim()) return '';
   let parsed: URL;
   try {
@@ -100,7 +95,7 @@ function returnParam(url: string | undefined): string {
   }
   if (parsed.protocol !== 'https:' && !isPrivateDevOrigin(parsed)) return '';
   if (parsed.username !== '' || parsed.password !== '') return '';
-  return parsed.href.length > MAX_RETURN_URL_LENGTH ? '' : parsed.href;
+  return parsed.href;
 }
 
 /**
@@ -126,23 +121,31 @@ export function pulseReturnPath({ pathname, search }: { pathname: string; search
  * recording made from the link is called. Which place it is, Pulse reads from
  * the token (its signed `ref`), so the link stays short enough for a QR.
  *
- * `returnUrl`, the page the person is on, is for a link opened on the phone
- * itself (a tap, or the TimeHuddle app): that link also says who sent it
- * (`app`) and where to go back to once the video is up (`return`). A QR is
- * scanned from another screen, where neither means anything, so it has none.
+ * A phone browser supplies its web URL in the protocol's `return` field.
+ * The native app supplies a route for `nativeReturn`, an optional extension
+ * using the scheme registered by the build that opened Pulse. Older Pulse
+ * clients ignore unknown fields and can still complete the upload.
+ * A QR is scanned from another screen and has no return destination.
  */
-export function buildPulseLink(reservation: PulseReservation, returnUrl?: string): string {
+export function buildPulseLink(
+  reservation: PulseReservation,
+  returnTo?: string | { nativePath: string },
+): string {
   const params = new URLSearchParams({
     v: '1',
     artifactId: reservation.videoid,
     server: pulseServerBase(),
     token: reservation.uploadToken,
   });
+  const [returnKey, returnUrl] =
+    typeof returnTo === 'object'
+      ? ['nativeReturn', openInAppUrl(returnTo.nativePath)]
+      : ['return', webReturnParam(returnTo)];
   const hints = {
     label: displayText(reservation.label, MAX_LABEL_LENGTH),
     name: displayText(reservation.name, MAX_NAME_LENGTH),
-    app: returnUrl === undefined ? '' : displayText(PULSE_LINK_APP, MAX_APP_LENGTH),
-    return: returnParam(returnUrl),
+    app: returnTo === undefined ? '' : displayText(PULSE_LINK_APP, MAX_APP_LENGTH),
+    [returnKey]: returnUrl.length <= MAX_RETURN_URL_LENGTH ? returnUrl : '',
   };
   for (const [key, value] of Object.entries(hints)) if (value) params.set(key, value);
   return `${PULSE_OPEN_URL}#${params.toString()}`;

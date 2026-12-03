@@ -165,7 +165,7 @@ export async function openPostInInbox(
 /** Pick how the inbox groups posts into conversations. */
 export async function groupInboxBy(
   page: Page,
-  option: 'All' | 'Session' | 'Day' | 'Person' | 'Ticket',
+  option: 'All' | 'Conversation' | 'Session' | 'Author' | 'Ticket',
 ): Promise<void> {
   await page.getByRole('button', { name: /^Group by:/ }).click();
   await page.getByRole('menuitem', { name: option }).click();
@@ -285,6 +285,56 @@ export async function insertPost(params: {
     }),
   );
   return insertedId.toHexString();
+}
+
+/**
+ * A closed workday dated `dateKey` (#866) holding one post by `userId`,
+ * straight into the test DB — one conversation thread per call. Pair with
+ * {@link deleteWorkdayPost}.
+ */
+export async function seedWorkdayPost(params: {
+  teamId: string;
+  userId: string;
+  text: string;
+  dateKey: string;
+}): Promise<{ postId: string; workdayId: string }> {
+  const { ObjectId } = await import('mongodb');
+  const workdayId = new ObjectId();
+  const postId = new ObjectId();
+  const createdAt = new Date();
+  await withDb(async (db) => {
+    await db.collection('huddleConversations').insertOne({
+      _id: workdayId,
+      teamId: params.teamId,
+      kind: 'workday',
+      dateKey: params.dateKey,
+      startedAt: null,
+      closedAt: createdAt,
+      createdAt,
+    });
+    await db.collection('huddlePosts').insertOne({
+      _id: postId,
+      teamId: params.teamId,
+      userId: params.userId,
+      content: { text: params.text, mentions: [] },
+      attachments: [],
+      likes: [],
+      commentCount: 0,
+      postDate: params.dateKey,
+      conversationId: workdayId.toHexString(),
+      createdAt,
+      updatedAt: createdAt,
+    });
+  });
+  return { postId: postId.toHexString(), workdayId: workdayId.toHexString() };
+}
+
+export async function deleteWorkdayPost(ids: { postId: string; workdayId: string }): Promise<void> {
+  const { ObjectId } = await import('mongodb');
+  await withDb(async (db) => {
+    await db.collection('huddlePosts').deleteOne({ _id: new ObjectId(ids.postId) });
+    await db.collection('huddleConversations').deleteOne({ _id: new ObjectId(ids.workdayId) });
+  });
 }
 
 export async function deletePost(postId: string): Promise<void> {
@@ -458,25 +508,17 @@ export async function mentionMember(page: Page, memberName: string): Promise<voi
 }
 
 /**
- * Pick a ticket in the Ticket menu, searching by title. The Clock page writes
- * it into the plan as a link; the Huddle message box shows it as a chip.
+ * Pick a ticket with the Ticket button: it types `#` at the caret, and the
+ * `#` list searches what's typed after it — the title's last word, since the
+ * list matches up to the first space. The Clock page and the Huddle message
+ * box both write the pick into the text as a link.
  */
 export async function attachTicket(page: Page, ticketTitle: string): Promise<void> {
   await page.getByRole('button', { name: 'Ticket', exact: true }).click();
-  await page.getByTestId('ticket-picker-menu').waitFor({ state: 'visible', timeout: 10000 });
-  await page.getByPlaceholder('Search tickets...').fill(ticketTitle);
-  await page
-    .getByTestId('ticket-picker-menu')
-    .getByRole('menuitem')
-    .filter({ hasText: ticketTitle })
-    .first()
-    .click();
-  // Named by title, not its database id (#733).
-  await expect(
-    page
-      .getByRole('button', { name: `Remove ticket ${ticketTitle}`, exact: true })
-      .or(composerEditor(page).getByRole('link').filter({ hasText: ticketTitle })),
-  ).toBeVisible();
+  await page.keyboard.type(ticketTitle.split(' ').pop()!, { delay: 10 });
+  const list = page.getByRole('listbox', { name: 'Tickets' });
+  await list.getByRole('option').filter({ hasText: ticketTitle }).first().click();
+  await expect(list).toBeHidden();
 }
 
 /**

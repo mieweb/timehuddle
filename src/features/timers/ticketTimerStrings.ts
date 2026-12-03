@@ -132,3 +132,15 @@ export const ticketTimerText = {
   redmineSentUnverified: (issue: string, reason: string) =>
     `Time on ${issue} went to Redmine, but: ${reason}. Check the entry in Redmine.`,
 };
+
+/** Settings → Ticket preferences (#915). */
+export const ticketPrefsText = {
+  autoStartTitle: 'Auto start first ticket when session starts',
+  autoStartDescription: 'Clocking in with a plan starts the timer on its first ticket.',
+  autoStartSwitchLabel: 'Toggle starting the first ticket in my plan when I clock in',
+  ownChoice: 'Your choice',
+  followingTeam: (team: string) => `Following ${team}'s setting`,
+  followingDefault: 'Default',
+  useTeamSetting: "Use team's setting",
+  saveFailed: 'Could not save your ticket preferences. Try again.',
+};

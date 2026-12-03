@@ -245,14 +245,6 @@ test.describe('Huddle composer — individual actions', () => {
       composerEditor(page).getByRole('link').filter({ hasText: title });
     for (const title of titles) await expect(ticketLink(title)).toBeVisible();
 
-    // A ticket already in the plan is marked in the picker and can't be added again.
-    await page.getByRole('button', { name: 'Ticket', exact: true }).click();
-    await page.getByPlaceholder('Search tickets...').fill(titles[0]);
-    await expect(
-      page.getByTestId('ticket-picker-menu').getByRole('menuitem').filter({ hasText: titles[0] }),
-    ).toBeDisabled();
-    await page.keyboard.press('Escape');
-
     await submitPost(page);
 
     // The wrap-up opens on the plan, its ticket items included; deleting one's

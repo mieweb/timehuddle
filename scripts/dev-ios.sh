@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# dev-ios.sh — Start iOS live-reload dev session.
-#
-# What it does:
-#   1. Detects the machine's LAN IP
-#   2. Ensures timehuddle-backend is running in PM2 (starts if absent)
-#   3. (Re)registers timehuddle-frontend in PM2 pointed at THIS project
-#      with VITE_TIMECORE_URL=http://<ip>:4000 and --host so the device
-#      can reach it — any stale/wrong-project process is replaced cleanly
-#   4. Syncs Capacitor so the native WebView loads from the live server
-#   5. Opens Xcode — build & run on device from there
-#
-# After this script exits both PM2 processes keep running.
-# Use:  pm2 logs timehuddle-frontend   — tail Vite output
-#       pm2 stop all                   — stop everything
+# ios live reload: inspect existing services before any PM2 changes, reuse
+# compatible endpoints, and give new processes names scoped to this folder.
+# Then sync Capacitor and open Xcode; build/run remains a separate action.
 
 set -euo pipefail
 
@@ -41,69 +30,27 @@ echo "⚡  Vite dev URL  : http://$IP:$VITE_PORT"
 echo "🔧  Backend URL   : http://$IP:$BACKEND_PORT"
 echo ""
 
-# ── Helper ────────────────────────────────────────────────────────────────────
-pm2_status() {
-  # Prints the PM2 status of a named process, or "absent" if not found
-  pm2 jlist 2>/dev/null \
-    | node -e "
-        const d = JSON.parse(require('fs').readFileSync('/dev/stdin', 'utf8'));
-        const p = d.find(x => x.name === '$1');
-        console.log(p ? p.pm2_env.status : 'absent');
-      " 2>/dev/null || echo "absent"
-}
+# Inspect both roles before changing PM2. Existing processes in other folders
+# are never replaced; incompatible same-folder services must be stopped explicitly.
+PLAN=$(node "$ROOT_DIR/scripts/legacy-mobile-preflight.mjs" "$ROOT_DIR" "$IP" "$VITE_PORT" "$BACKEND_PORT" ios)
+IFS=$'\t' read -r FRONTEND_NAME FRONTEND_ACTION BACKEND_NAME BACKEND_ACTION FRONTEND_ID BACKEND_ID <<< "$PLAN"
+FRONTEND_TARGET="$FRONTEND_NAME"
+if [[ "$FRONTEND_ID" != "-" ]]; then FRONTEND_TARGET="$FRONTEND_ID"; fi
 
-# ── 2. Backend ────────────────────────────────────────────────────────────────
-# NOTE: Fastify backend disabled — using Meteor backend (timehuddle-meteor) instead.
-# The Meteor backend should be started separately via PM2:
-#   cd meteor-backend && pm2 start ecosystem.config.cjs --only timehuddle-meteor
-# Or it will be started automatically if it's in the PM2 process list.
+# Meteor is started separately; the preflight rejects a conflicting endpoint.
+if [[ "$BACKEND_ACTION" == "reuse" ]]; then
+  echo "✅  Reusing Meteor at http://$IP:$BACKEND_PORT."
+fi
 
-# BACKEND_STATUS=$(pm2_status "timehuddle-backend")
-# 
-# if [[ "$BACKEND_STATUS" == "online" ]]; then
-#   echo "✅  timehuddle-backend is already online — restarting with LAN IP origins..."
-#   pm2 stop timehuddle-backend >/dev/null 2>&1 || true
-# fi
-# 
-# pm2 delete timehuddle-backend >/dev/null 2>&1 || true
-# 
-# TEMP_EC=$(mktemp /tmp/timehuddle-backend-XXXXXX.json)
-# cat > "$TEMP_EC" << ECOSYSTEM
-# [{
-#   "name": "timehuddle-backend",
-#   "script": "npm",
-#   "args": "run start",
-#   "cwd": "$ROOT_DIR/meteor-backend",
-#   "watch": false,
-#   "autorestart": true,
-#   "max_restarts": 5,
-#   "env": {
-#     "NODE_ENV": "development",
-#     "FORCE_COLOR": "1",
-#     "TRUSTED_ORIGINS": "http://localhost:3000,http://$IP:$VITE_PORT",
-#     "BETTER_AUTH_URL": "http://$IP:$VITE_PORT"
-#   }
-# }]
-# ECOSYSTEM
-# 
-# pm2 start "$TEMP_EC" >/dev/null 2>&1
-# rm "$TEMP_EC"
-# echo "✅  timehuddle-backend running (TRUSTED_ORIGINS includes http://$IP:$VITE_PORT)."
-echo ""
-
-# ── 3. Frontend ───────────────────────────────────────────────────────────────
-# Always delete and re-register so:
-#   - the cwd is guaranteed to be THIS project (not a stale entry)
-#   - VITE_TIMECORE_URL reflects the current LAN IP (which may have changed)
-echo "♻️   Registering timehuddle-frontend in PM2..."
-pm2 delete timehuddle-frontend >/dev/null 2>&1 || true
-
+# ── Frontend ──────────────────────────────────────────────────────────────────
+if [[ "$FRONTEND_ACTION" == "start" ]]; then
+  echo "♻️   Registering $FRONTEND_NAME in PM2..."
 TEMP_FE=$(mktemp /tmp/timehuddle-frontend-XXXXXX.json)
 cat > "$TEMP_FE" << ECOSYSTEM
 [{
-  "name": "timehuddle-frontend",
+  "name": "$FRONTEND_NAME",
   "script": "npm",
-  "args": "run dev:mobile",
+  "args": "run dev:mobile -- --strictPort --port $VITE_PORT",
   "cwd": "$ROOT_DIR",
   "watch": false,
   "autorestart": true,
@@ -119,6 +66,12 @@ ECOSYSTEM
 
 pm2 start "$TEMP_FE" >/dev/null 2>&1
 rm "$TEMP_FE"
+elif [[ "$FRONTEND_ACTION" == "restart" ]]; then
+  pm2 restart "$FRONTEND_ID" >/dev/null
+  echo "✅  Restarted $FRONTEND_NAME in this folder."
+else
+  echo "✅  Reusing frontend at http://$IP:$VITE_PORT."
+fi
 
 echo "⏳  Waiting for Vite to be ready at http://$IP:$VITE_PORT ..."
 RETRIES=30
@@ -126,13 +79,17 @@ until curl -sf "http://$IP:$VITE_PORT" >/dev/null 2>&1; do
   RETRIES=$((RETRIES - 1))
   if [[ $RETRIES -le 0 ]]; then
     echo "ERROR: Vite did not start within 30 seconds." >&2
-    echo "       Check logs with: pm2 logs timehuddle-frontend" >&2
+    echo "       Check logs with: pm2 logs $FRONTEND_TARGET" >&2
     exit 1
   fi
   sleep 1
 done
 echo "✅  Vite is ready."
 echo ""
+
+# A successful curl alone could be another checkout. Verify listener ownership
+# after startup/restart, before putting these addresses into a native shell.
+node "$ROOT_DIR/scripts/legacy-mobile-preflight.mjs" --verify "$ROOT_DIR" "$IP" "$VITE_PORT" "$BACKEND_PORT" ios
 
 # ── 4. Sync Capacitor ─────────────────────────────────────────────────────────
 echo "🔄  Syncing Capacitor (live-reload → http://$IP:$VITE_PORT)..."
@@ -146,10 +103,9 @@ npx cap open ios
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  Vite   → http://$IP:$VITE_PORT   (pm2: timehuddle-frontend)"
-echo "  Meteor → http://localhost:3100     (pm2: timehuddle-meteor)"
+echo "  Vite   → http://$IP:$VITE_PORT   (pm2: $FRONTEND_NAME)"
+echo "  Meteor → http://$IP:$BACKEND_PORT ($BACKEND_ACTION)"
 echo ""
-echo "  pm2 logs timehuddle-frontend   tail Vite output"
-echo "  pm2 logs timehuddle-meteor     tail Meteor output"
-echo "  pm2 stop all                   stop all processes"
+echo "  pm2 logs $FRONTEND_TARGET   tail Vite output"
+echo "  pm2 stop $FRONTEND_TARGET       stop this frontend"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

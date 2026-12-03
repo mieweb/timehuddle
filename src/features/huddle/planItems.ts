@@ -16,7 +16,7 @@ import {
 } from '@timehuddle/plan-items';
 import { huddleTicketRef } from '../tickets/sources/huddleSource';
 import { ticketOutsideRefOf } from '../tickets/ticketIds';
-import type { TicketRef } from './useTicketSelection';
+import type { Ticket } from './types';
 
 /** In-app path of a ticket's page (see src/ui/ROUTING.md). */
 export function ticketPath(ticketId: string): string {
@@ -28,6 +28,15 @@ export interface TicketNaming {
   ticketPrefix?: string;
   sourcePrefixes?: readonly SourcePrefix[];
 }
+
+/**
+ * A ticket as a plan names it. `title` is null when it can't be resolved (e.g.
+ * deleted); `number` names it as `TH-12`, and its link, when known, by the
+ * outside ID it goes by.
+ */
+type TicketRef = { id: string; title: string | null; number?: number } & Partial<
+  Pick<Ticket, 'github' | 'linkIsIssue' | 'linkedIssue'>
+>;
 
 /**
  * How a plan names a ticket, by the ID My Board shows it under: its outside
@@ -137,6 +146,21 @@ export function editedTicketIds(
 
 /** Today's plan read out of its text (`@timehuddle/plan-items`, shared with the server). */
 export { planChecklist, planTicketsAsChecklist, withChecks, type PlanItemInput };
+
+/**
+ * The plan's first ticket (#915): its first item that is one of the team's
+ * tickets, with the label its link shows (empty when there is none).
+ */
+export function firstPlanTicket(
+  text: string,
+  isTeamTicket: (ticketId: string) => boolean,
+): { id: string; title: string } | null {
+  const first = planChecklist(text, isTeamTicket).find((item) => 'ticketId' in item);
+  if (!first || !('ticketId' in first)) return null;
+  const link = new RegExp(`\\[((?:\\\\.|[^\\]\\\\])*)\\]\\(${ticketPath(first.ticketId)}\\)`);
+  const label = text.match(link)?.[1] ?? '';
+  return { id: first.ticketId, title: label.replace(/\\(.)/g, '$1') };
+}
 
 /** A plan item with what it needs to be written as a checklist line. */
 export type PlanItemText =

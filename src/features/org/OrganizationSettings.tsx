@@ -17,6 +17,7 @@ import { useRefresh } from '../../lib/RefreshContext';
 import { useTeam } from '../../lib/TeamContext';
 import { NOTIFICATION_DEFAULT_ROWS } from '../notifications/notificationCopy';
 import { DefaultsCard, type DefaultSettingRow } from '../settings/DefaultsCard';
+import { SETTINGS_STRINGS } from '../settings/settingsCopy';
 import { TicketIdsCard } from './TicketIdsCard';
 
 const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
@@ -24,6 +25,13 @@ const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
     key: 'requirePlanForClock',
     title: 'Require a plan for every clock-in/out',
     description: 'Teams without their own choice follow this.',
+    lockable: true,
+  },
+  {
+    key: 'autoStartFirstTicket',
+    title: SETTINGS_STRINGS.teamSettings.autoStartFirstTicket.title,
+    description:
+      'Teams without their own choice follow this. Locked, members can no longer choose for themselves.',
     lockable: true,
   },
   {

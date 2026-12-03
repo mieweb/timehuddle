@@ -13,6 +13,7 @@ import {
 
 import { METEOR_BASE_URL } from './api';
 import type { MobileOS } from './device';
+import { NATIVE_APP_SCHEME, RELEASE_NATIVE_APP_SCHEME } from './nativeAppScheme';
 
 export { APP_STORE_URL, PLAY_STORE_URL };
 
@@ -36,7 +37,7 @@ export function storeUrlFor(os: MobileOS): string {
  * else opens the app on its home page. Both apps register the scheme.
  */
 export function openInAppUrl(path: string): string {
-  return /^\/app(\/|$|\?)/.test(path) ? `timehuddle://open${path}` : 'timehuddle://open/app';
+  return `${NATIVE_APP_SCHEME}://open${/^\/app(\/|$|\?)/.test(path) ? path : '/app'}`;
 }
 
 /**
@@ -45,7 +46,8 @@ export function openInAppUrl(path: string): string {
  * the browser can't tell whether the app is installed, but Android can.
  */
 export function androidAppLink(path: string): string {
-  const deepLink = openInAppUrl(path).slice('timehuddle://'.length);
+  const deepLink = openInAppUrl(path).slice(`${NATIVE_APP_SCHEME}://`.length);
   const fallback = encodeURIComponent(PLAY_STORE_URL);
-  return `intent://${deepLink}#Intent;scheme=timehuddle;package=${ANDROID_PACKAGE};S.browser_fallback_url=${fallback};end`;
+  // Branch identities are currently iOS-only; Android still registers the release scheme.
+  return `intent://${deepLink}#Intent;scheme=${RELEASE_NATIVE_APP_SCHEME};package=${ANDROID_PACKAGE};S.browser_fallback_url=${fallback};end`;
 }

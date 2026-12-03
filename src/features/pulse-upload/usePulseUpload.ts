@@ -278,15 +278,15 @@ export function usePulseUpload(
   /** Make `reservation` the destination's link, waiting for its video. */
   const adopt = useCallback(
     (reservation: Reservation, fromFile: boolean): LiveLink => {
+      let returnTo: string | { nativePath: string } | undefined;
+      if (isNativeApp()) {
+        returnTo = { nativePath: pulseReturnPath(window.location) };
+      } else if (onPhoneBrowser) {
+        returnTo = absoluteAppUrl(pulseReturnPath(window.location));
+      }
       const next: LiveLink = {
         ...reservation,
-        // Opened on this phone, Pulse offers the way back here once a video is up.
-        url: buildPulseLink(
-          reservation,
-          onPhoneBrowser || isNativeApp()
-            ? absoluteAppUrl(pulseReturnPath(window.location))
-            : undefined,
-        ),
+        url: buildPulseLink(reservation, returnTo),
         destinationKey,
         fromFile,
       };

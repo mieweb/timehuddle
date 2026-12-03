@@ -793,6 +793,7 @@ export function ddpDocToClockEvent(doc: DdpDoc): import('./api').ClockEvent {
     accumulatedTime: Number(doc.accumulatedTime ?? 0),
     endTime: typeof doc.endTime === 'number' ? doc.endTime : null,
     ...(typeof doc.planRev === 'number' ? { planRev: doc.planRev } : {}),
+    ...(typeof doc.conversationId === 'string' ? { conversationId: doc.conversationId } : {}),
   };
 }
 

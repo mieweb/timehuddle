@@ -339,6 +339,97 @@ describe('TicketStartProvider', () => {
     expect(mockStart).not.toHaveBeenCalled();
   });
 
+  describe('starting the day (#884, #915)', () => {
+    const pins = [
+      { sourceId: 'huddle' as const, id: 't1' },
+      { sourceId: 'huddle' as const, id: 't2' },
+    ];
+    const firstPin: TicketStartRequest = {
+      kind: 'ticket',
+      ticket: pins[0],
+      label: 'TH-1: First',
+      onBoard: false,
+    };
+    const clockInNow = (rerender: () => void) => {
+      clock.isClockedIn = true;
+      applyMocks();
+      rerender();
+    };
+
+    it('Start session plans the pins and clocks in with no timer running', async () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+
+      act(() => result.current.startSession(pins));
+      expect(navigate).toHaveBeenCalledWith('/app/clock');
+      expect(result.current.pending).toEqual(
+        expect.objectContaining({ request: null, alsoPlanned: pins }),
+      );
+
+      clockInNow(rerender);
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
+      expect(result.current.pending).toBeNull();
+      expect(mockStart).not.toHaveBeenCalled();
+    });
+
+    it('auto-start starts the plan’s first ticket once clocked in, then goes back', async () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+
+      act(() => result.current.startSession(pins));
+      act(() => {
+        result.current.startOnClockIn(firstPin);
+      });
+      expect(result.current.pending).toEqual(
+        expect.objectContaining({ request: firstPin, auto: true, alsoPlanned: pins }),
+      );
+
+      clockInNow(rerender);
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
+      expect(mockStart).toHaveBeenCalledTimes(1);
+      expect(mockStart).toHaveBeenCalledWith(pins[0], expect.anything());
+    });
+
+    it('a start asked for by hand wins over auto-start', async () => {
+      clock.isClockedIn = false;
+      clock.planMissing = true;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+      await act(async () => {
+        await result.current.start(redmineStart);
+      });
+      fireEvent.click(await screen.findByRole('button', { name: "Write today's plan" }));
+
+      act(() => {
+        result.current.startOnClockIn(firstPin);
+      });
+      expect(result.current.pending?.request).toEqual(redmineStart);
+
+      clock.planMissing = false;
+      clockInNow(rerender);
+      await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
+      expect(mockStart).toHaveBeenCalledWith(redmineStart.ticket, expect.anything());
+    });
+
+    it('a clock-in that fails takes the auto-start back', () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result } = renderProvider();
+
+      act(() => result.current.startSession(pins));
+      let undo = () => {};
+      act(() => {
+        undo = result.current.startOnClockIn(firstPin);
+      });
+      act(() => undo());
+      expect(result.current.pending).toEqual(
+        expect.objectContaining({ request: null, alsoPlanned: pins }),
+      );
+    });
+  });
+
   describe('time left to send to Redmine when a timer ends (#688)', () => {
     const sendButton = () => screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
     /**
@@ -501,6 +592,7 @@ describe('TicketStartProvider', () => {
       });
       mockSend.mockResolvedValue({ ticketId: '15', date: UNSENT.date, ok: true });
       await stopIssue();
+      // Without Redmine's choices, the copied value is stated, not picked.
       expect(await screen.findByText('Yes')).toBeTruthy();
 
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -513,6 +605,99 @@ describe('TicketStartProvider', () => {
           hours: 0.52,
         }),
       );
+    });
+
+    // Redmine's definition, as an administrator's key reads it.
+    const billableField = {
+      id: 7,
+      name: 'Billable status',
+      required: true,
+      multiple: false,
+      options: ['Billable', 'Non-billable', 'Internal Meeting'].map((value) => ({
+        value,
+        label: value,
+      })),
+    };
+    const billableSelect = () => screen.findByRole('combobox', { name: /Billable status/ });
+    const pickBillable = async (label: string) => {
+      fireEvent.click(await billableSelect());
+      fireEvent.click(screen.getByRole('option', { name: label }));
+    };
+
+    it('sends the Billable status picked, beside the default it was shown', async () => {
+      const base = previewWith(0.52);
+      const billable = { id: 7, name: 'Billable status', value: 'Internal Meeting' };
+      mockPreview.mockResolvedValue({
+        ...base,
+        rows: [{ ...base.rows[0], billable, billableField }],
+      });
+      mockSend.mockResolvedValue({ ticketId: '15', date: UNSENT.date, ok: true });
+      await stopIssue();
+      expect((await billableSelect()).textContent).toContain('Internal Meeting');
+      await pickBillable('Billable');
+
+      fireEvent.click(sendButton());
+
+      await waitFor(() =>
+        expect(mockSend).toHaveBeenCalledWith('15', UNSENT.date, {
+          comment: undefined,
+          activityId: 9,
+          billable,
+          billableValue: 'Billable',
+          hours: 0.52,
+        }),
+      );
+    });
+
+    it('holds Send until a required Billable status is picked', async () => {
+      const base = previewWith(0.52);
+      mockPreview.mockResolvedValue({
+        ...base,
+        rows: [{ ...base.rows[0], billable: null, billableField }],
+      });
+      await stopIssue({ settled: false });
+      await billableSelect();
+      expect(sendButton().disabled).toBe(true);
+
+      await pickBillable('Non-billable');
+      await waitFor(() => expect(sendButton().disabled).toBe(false));
+    });
+
+    it('keeps the picked status and comment when Redmine refuses it, so it can be corrected', async () => {
+      const base = previewWith(0.52);
+      const billable = { id: 7, name: 'Billable status', value: 'Internal Meeting' };
+      mockPreview.mockResolvedValue({
+        ...base,
+        rows: [{ ...base.rows[0], billable, billableField }],
+      });
+      mockSend
+        .mockResolvedValueOnce({
+          ticketId: '15',
+          date: UNSENT.date,
+          ok: false,
+          reason: 'invalid-billable',
+        })
+        .mockResolvedValueOnce({ ticketId: '15', date: UNSENT.date, ok: true });
+      await stopIssue();
+      await pickBillable('Non-billable');
+      fireEvent.change(comment(), { target: { value: 'Fixed the clock' } });
+      fireEvent.click(sendButton());
+
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect((await billableSelect()).textContent).toContain('Non-billable');
+      expect((comment() as HTMLInputElement).value).toBe('Fixed the clock');
+      expect(toast.error).not.toHaveBeenCalled();
+      await pickBillable('Billable');
+      fireEvent.click(sendButton());
+
+      await waitFor(() => expect(mockSend).toHaveBeenCalledTimes(2));
+      expect(mockSend).toHaveBeenLastCalledWith('15', UNSENT.date, {
+        comment: 'Fixed the clock',
+        activityId: 9,
+        billable,
+        billableValue: 'Billable',
+        hours: 0.52,
+      });
     });
 
     it('says why an entry cannot be sent, and does not offer to send it', async () => {

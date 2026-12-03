@@ -13,9 +13,10 @@ import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { authApi, METEOR_BASE_URL } from '../lib/api';
 import { getDdpClient, type DevRole } from '../lib/ddp';
+import { NATIVE_APP_SCHEME, RELEASE_NATIVE_APP_SCHEME } from '../lib/nativeAppScheme';
 import { getEnabledSocialProviders, type SocialProvider } from '../lib/socialProviders';
 import { useSession } from '../lib/useSession';
-import { Button, Input, Text } from '@mieweb/ui';
+import { Button, ButtonGroup, Input, Text } from '@mieweb/ui';
 import { LEGAL_TEXT, PRIVACY_URL, TERMS_URL } from './legal';
 import { LegalLink } from './LegalLink';
 
@@ -58,6 +59,12 @@ const FEATURES = [
   { icon: faShieldHalved, text: 'Role-based access with admin controls' },
   { icon: faChartLine, text: 'Analytics and reporting across all teams' },
 ] as const;
+
+const DEV_SIGN_IN = {
+  description: 'Development sign-in — one click per role, account created on first use.',
+  groupLabel: 'Development sign-in by role',
+  loading: 'Signing in…',
+} as const;
 
 /** Dev-only one-click sign-ins; the account is provisioned on first use. */
 const DEV_ROLES: ReadonlyArray<{ role: DevRole; label: string }> = [
@@ -368,7 +375,12 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
         ? handleSignup
         : handleLogin;
 
-  const socialProviders = getEnabledSocialProviders();
+  // Shared OAuth callbacks target the released app's scheme. An isolated local
+  // shell signs in directly (password/development role) rather than sending a
+  // login token to another installed app.
+  const nativeOAuthAllowed =
+    !Capacitor.isNativePlatform() || NATIVE_APP_SCHEME === RELEASE_NATIVE_APP_SCHEME;
+  const socialProviders = nativeOAuthAllowed ? getEnabledSocialProviders() : [];
   const [socialLoadingId, setSocialLoadingId] = useState<string | null>(null);
   const [socialError, setSocialError] = useState<string | null>(null);
 
@@ -383,7 +395,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
   }, []);
 
   const handleSocialSignIn = async (provider: SocialProvider) => {
-    if (socialLoadingId) return;
+    if (socialLoadingId || !nativeOAuthAllowed) return;
     setSocialLoadingId(provider.id);
     setSocialError(null);
     try {
@@ -504,6 +516,32 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
               Team Time Tracking & Collaboration
             </p>
           </div>
+
+          {mode === 'login' && showDevSignIn && (
+            <section className="mb-6 space-y-2">
+              <Text as="p" size="sm" weight="medium">
+                {DEV_SIGN_IN.description}
+              </Text>
+              <ButtonGroup
+                role="group"
+                aria-label={DEV_SIGN_IN.groupLabel}
+                className="flex-wrap justify-start"
+              >
+                {DEV_ROLES.map(({ role, label }) => (
+                  <Button
+                    key={role}
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    disabled={loading || devRoleLoading !== null}
+                    onClick={() => void handleDevSignOn(role)}
+                  >
+                    {devRoleLoading === role ? DEV_SIGN_IN.loading : label}
+                  </Button>
+                ))}
+              </ButtonGroup>
+            </section>
+          )}
 
           {/* Heading */}
           <div className="mb-6 space-y-1">
@@ -761,32 +799,6 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
                 {LEGAL_TEXT.and} <LegalLink href={PRIVACY_URL}>{LEGAL_TEXT.privacy}</LegalLink>.
               </Text>
             </>
-          )}
-
-          {mode === 'login' && showDevSignIn && (
-            <div className="mt-5 rounded-xl border border-dashed border-neutral-300 bg-neutral-50 p-4 dark:border-neutral-700 dark:bg-neutral-900/40">
-              <Text as="p" size="sm" className="mb-3 text-neutral-600 dark:text-neutral-400">
-                Development sign-in — one click per role, account created on first use.
-              </Text>
-              <div
-                className="flex flex-wrap gap-2"
-                role="group"
-                aria-label="Development sign-in by role"
-              >
-                {DEV_ROLES.map(({ role, label }) => (
-                  <Button
-                    key={role}
-                    variant="secondary"
-                    size="sm"
-                    type="button"
-                    disabled={loading || devRoleLoading !== null}
-                    onClick={() => void handleDevSignOn(role)}
-                  >
-                    {devRoleLoading === role ? 'Signing in…' : label}
-                  </Button>
-                ))}
-              </div>
-            </div>
           )}
 
           {/* Back to sign in (forgot / reset-confirm) */}

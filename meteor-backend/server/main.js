@@ -42,6 +42,7 @@ import './timers';
 import './timesheet-approvals';
 import './notifications';
 import './notification-prefs';
+import './ticket-prefs';
 import './presence';
 import './activity';
 import './usage';
@@ -62,6 +63,7 @@ import { PULSE_DESTINATION_KINDS } from './pulse-destinations.js';
 // Pulse Cam QR scan interstitial (deep link + app-store fallback)
 import './pulse-link';
 import './huddle';
+import './conversations';
 // M8 — Live collaborative editing relay (Yjs) on /yjs
 import './yjs';
 // M3 — Org & profiles
@@ -321,7 +323,8 @@ WebApp.connectHandlers.use('/health', (req, res) => {
 // branch and the commits main doesn't have. Read once — `meteor run` restarts on a change, prod on deploy.
 // Public like /health: the repository is too. Under /api so the Vite dev proxy
 // forwards it. The About page shows it beside the app's own build.
-const serverBuildInfo = readBuildInfo();
+// Local launchers run the bundle from a cache that can live outside its source worktree.
+const serverBuildInfo = readBuildInfo({ cwd: process.env.TIMEHUDDLE_BUILD_ROOT });
 WebApp.connectHandlers.use('/api/build-info', (req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(serverBuildInfo));
@@ -1639,6 +1642,7 @@ Meteor.startup(async () => {
         teamId: { type: 'string' },
         planPostId: { type: 'string', description: 'Link this plan post to the new session' },
         at: { type: 'number', description: 'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old' },
+        dateKey: { type: 'string', description: "The clocker's local date (YYYY-MM-DD); the first clock-in of a new date starts the team's Huddle workday" },
       },
       required: ['teamId'],
     },
@@ -2001,6 +2005,25 @@ Meteor.startup(async () => {
     },
   };
 
+  // A Huddle conversation topic (#866), as conversations.js toConversationShape returns it.
+  const huddleConversationSchema = {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      teamId: { type: 'string' },
+      kind: { type: 'string', enum: ['workday', 'group', 'direct'] },
+      displayLabel: { type: ['string', 'null'], description: 'The name the caller sees; null for a workday' },
+      myLabel: { type: ['string', 'null'], description: "The caller's own name for it, if set" },
+      label: { type: ['string', 'null'], description: 'Shared name (group only)' },
+      memberIds: { type: 'array', items: { type: 'string' } },
+      createdBy: { type: ['string', 'null'] },
+      dateKey: { type: 'string', description: 'Workday only: the date its huddle started' },
+      startedAt: { type: ['string', 'null'] },
+      startedBy: { type: ['string', 'null'] },
+      closedAt: { type: ['string', 'null'] },
+    },
+  };
+
   const huddlePostContentSchema = {
     type: 'object',
     properties: {
@@ -2037,6 +2060,11 @@ Meteor.startup(async () => {
           description:
             'ISO date to schedule the post for; only the author sees it, and nobody is notified, until then',
         },
+        conversationId: {
+          type: 'string',
+          description:
+            "Conversation to post into (#866). Omitted: the team's open workday. A closed workday is refused with conversation-closed",
+        },
       },
       required: ['teamId', 'content'],
     },
@@ -2044,6 +2072,70 @@ Meteor.startup(async () => {
       type: 'object',
       properties: { id: { type: 'string' } },
     },
+  });
+
+  Wormhole.expose('huddle.startWorkday', {
+    description:
+      "Start the team's huddle (#866): close the open workday and open one for dateKey. Starting again on the same day returns the open workday",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        dateKey: { type: 'string', description: "The starter's local date, YYYY-MM-DD" },
+      },
+      required: ['teamId', 'dateKey'],
+    },
+    outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.conversations.list', {
+    description:
+      'Conversations the caller can see on a team (#866): its workdays, and the team and direct conversations they are in, each with the name they see',
+    inputSchema: {
+      type: 'object',
+      properties: { teamId: { type: 'string' } },
+      required: ['teamId'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { conversations: { type: 'array', items: huddleConversationSchema } },
+    },
+  });
+
+  Wormhole.expose('huddle.conversations.create', {
+    description:
+      'Create a team conversation (kind "group", named, with members) or a direct one (kind "direct", one other person; an existing one is returned)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        kind: { type: 'string', enum: ['group', 'direct'] },
+        label: { type: 'string', description: 'Shared name; required for a group' },
+        memberIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['teamId', 'kind', 'memberIds'],
+    },
+    outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.conversations.rename', {
+    description: "Rename a team conversation for everyone (its creator or a team admin)",
+    inputSchema: {
+      type: 'object',
+      properties: { conversationId: { type: 'string' }, label: { type: 'string' } },
+      required: ['conversationId', 'label'],
+    },
+    outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.conversations.setMyLabel', {
+    description: 'Set the name only the caller sees for a conversation; an empty name clears it',
+    inputSchema: {
+      type: 'object',
+      properties: { conversationId: { type: 'string' }, label: { type: ['string', 'null'] } },
+      required: ['conversationId'],
+    },
+    outputSchema: huddleConversationSchema,
   });
 
   Wormhole.expose('huddle.sendScheduledNow', {
@@ -2407,6 +2499,27 @@ Meteor.startup(async () => {
     },
   });
 
+  // ── Ticket preferences (#915) ───────────────────────────────────────────────
+
+  Wormhole.expose('ticketPrefs.get', {
+    description: "Get the current user's own ticket preferences; null follows their team's setting",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('ticketPrefs.update', {
+    description: "Change the current user's own ticket preferences; returns them",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        autoStartFirstTicket: {
+          type: ['boolean', 'null'],
+          description:
+            "Start the plan's first ticket on clock-in; null goes back to the team's setting",
+        },
+      },
+    },
+  });
+
   // ── Teams ───────────────────────────────────────────────────────────────────
 
   Wormhole.expose('teams.list', {
@@ -2468,7 +2581,12 @@ Meteor.startup(async () => {
       properties: {
         teamId: { type: 'string' },
         requirePlanForClock: { type: ['boolean', 'null'] },
+        autoStartFirstTicket: { type: ['boolean', 'null'] },
         autoAcceptJoins: { type: ['boolean', 'null'] },
+        huddleClosedWorkdayHours: {
+          type: ['number', 'null'],
+          description: 'Hours a closed Huddle workday still takes new posts: 48, 168, 336 or 720 (30 days)',
+        },
       },
       required: ['teamId'],
     },
