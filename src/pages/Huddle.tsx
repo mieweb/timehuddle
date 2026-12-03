@@ -1184,12 +1184,9 @@ export default function Huddle() {
       ? topicTitle(composerDestination)
       : DESTINATION_TEXT.inTeam(destinationTeamName, topicTitle(composerDestination))
     : DESTINATION_TEXT.inTeam(destinationTeamName, DESTINATION_TEXT.newWorkday);
-  // Pulse posts team-wide, into the open workday, so it is only on when that is
-  // where the post goes.
-  const pulseDisabled =
-    threadUnresolved ||
-    composerLocked ||
-    (!!composerDestination && composerDestination.id !== topics.openWorkdayId);
+  // A Pulse video posts to the composer's destination, so it is on wherever a
+  // typed post could go.
+  const pulseDisabled = threadUnresolved || composerLocked;
   // The open thread when it is a workday that no longer takes posts: its header
   // says so. One still inside the window takes posts like any other, so it
   // carries no badge (the destination menu says until when).
@@ -1878,9 +1875,14 @@ export default function Huddle() {
                                   </span>
                                   <PulseButton
                                     key={postingTeamId}
-                                    destination={{ kind: 'huddle', teamId: postingTeamId }}
+                                    destination={{
+                                      kind: 'huddle',
+                                      teamId: postingTeamId,
+                                      ...(composerDestination
+                                        ? { conversationId: composerDestination.id }
+                                        : {}),
+                                    }}
                                     ariaLabel="Post a video with Pulse"
-                                    // A Pulse video posts team-wide, so it can't go to a private conversation.
                                     disabled={pulseDisabled}
                                     onSettled={() => void refreshActiveScope()}
                                   />
