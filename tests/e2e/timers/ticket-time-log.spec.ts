@@ -11,6 +11,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
 import { jsonResult } from '../fixtures/timers';
+import { getTeamIdByCode, selectTeamById } from '../fixtures/team';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { TicketsPage } from '../pages/TicketsPage';
 
@@ -104,6 +105,9 @@ test.describe('Time worked on a ticket (#916)', () => {
       durationSeconds: (to - from) * 60,
       redmine: receipt(),
     });
+    // The sheet shows the selected team's shifts: the stubbed one is on it.
+    const teamId = await getTeamIdByCode('TEST01');
+    expect(teamId).toBeTruthy();
     // Today's sheet, with one shift that ran two sessions on one ticket.
     await page.route('**/api/clock_timesheet', async (route) => {
       const response = await route.fetch();
@@ -112,7 +116,7 @@ test.describe('Time worked on a ticket (#916)', () => {
         {
           id: 'shift-1',
           userId: 'me',
-          teamId: body.result.sessions[0]?.teamId ?? 'team',
+          teamId,
           startTime: at(0),
           endTime: at(120),
           accumulatedTime: 7200,
@@ -124,6 +128,7 @@ test.describe('Time worked on a ticket (#916)', () => {
     });
 
     await page.goto('/app/timesheet');
+    await selectTeamById(page, teamId!);
     await page.getByRole('button', { name: 'Today', exact: true }).click();
     await page.getByRole('button', { name: 'Show 1 ticket for this shift' }).click();
 
