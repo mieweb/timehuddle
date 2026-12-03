@@ -234,6 +234,16 @@ export const TicketRow: React.FC<TicketRowProps> = ({
           {timeAgo(updatedAt)}
         </time>
       )}
+      {logged && (
+        <Badge
+          variant="outline"
+          size="sm"
+          className="ticket-row-logged min-h-5 py-0 font-mono tabular-nums text-muted-foreground"
+          aria-label={timeLogText.totalBadgeLabel(logged)}
+        >
+          {logged}
+        </Badge>
+      )}
     </span>
   );
 
@@ -296,16 +306,6 @@ export const TicketRow: React.FC<TicketRowProps> = ({
       {ticket.priority && (
         <Badge variant={priorityVariant(ticket.priority.rank)} size="sm">
           {ticket.priority.native}
-        </Badge>
-      )}
-      {logged && (
-        <Badge
-          variant="outline"
-          size="sm"
-          className="ticket-row-logged font-mono tabular-nums text-muted-foreground"
-          aria-label={timeLogText.totalBadgeLabel(logged)}
-        >
-          {logged}
         </Badge>
       )}
       {ticket.sharedWithTimeharbor && (
