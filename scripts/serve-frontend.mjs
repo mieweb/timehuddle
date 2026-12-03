@@ -13,6 +13,7 @@
  * (dist/server-config.json, from VITE_TIMECORE_URL and VITE_PUBLIC_APP_URL);
  * TIMECORE_URL and PUBLIC_APP_URL override them.
  */
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -89,7 +90,12 @@ export function createFrontendServer({ root, backendUrl, appUrl = null, serveCon
 
 /** Run as a script: serve `dist/` on PORT (3000) and HOST (all interfaces). */
 async function main() {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+  const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const root = path.join(checkout, 'dist');
+  if (existsSync(path.join(checkout, '.git'))) {
+    const { acquireRuntime } = await import('./worktree-runtime.mjs');
+    await acquireRuntime(checkout, 'web');
+  }
   const built = await readJson(root, 'server-config.json');
   const backendUrl = process.env.TIMECORE_URL || built.backendUrl || 'http://localhost:3100';
   const appUrl = process.env.PUBLIC_APP_URL || built.appUrl || null;

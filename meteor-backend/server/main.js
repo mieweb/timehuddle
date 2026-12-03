@@ -322,7 +322,8 @@ WebApp.connectHandlers.use('/health', (req, res) => {
 // branch and the commits main doesn't have. Read once — `meteor run` restarts on a change, prod on deploy.
 // Public like /health: the repository is too. Under /api so the Vite dev proxy
 // forwards it. The About page shows it beside the app's own build.
-const serverBuildInfo = readBuildInfo();
+// Local launchers run the bundle from a cache that can live outside its source worktree.
+const serverBuildInfo = readBuildInfo({ cwd: process.env.TIMEHUDDLE_BUILD_ROOT });
 WebApp.connectHandlers.use('/api/build-info', (req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(serverBuildInfo));

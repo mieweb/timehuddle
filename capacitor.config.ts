@@ -14,14 +14,15 @@ const OTA_BACKENDS: Record<string, string> = {
   production: 'https://timecore-prod.os.mieweb.org',
 };
 const otaChannel = process.env.OTA_CHANNEL || 'production';
-const otaBackend = process.env.OTA_BACKEND_URL || OTA_BACKENDS[otaChannel];
+const localBuild = otaChannel === 'local';
+const otaBackend = localBuild ? undefined : process.env.OTA_BACKEND_URL || OTA_BACKENDS[otaChannel];
 const otaUpdateUrl = otaBackend
   ? `${otaBackend.replace(/\/+$/, '')}/ota/check?channel=${encodeURIComponent(otaChannel)}`
   : undefined;
 
 const config: CapacitorConfig = {
-  appId: 'com.mieweb.timehuddle',
-  appName: 'TimeHuddle',
+  appId: (localBuild && process.env.CAPACITOR_APP_ID) || 'com.mieweb.timehuddle',
+  appName: (localBuild && process.env.CAPACITOR_APP_NAME) || 'TimeHuddle',
   webDir: 'dist',
 
   server: {

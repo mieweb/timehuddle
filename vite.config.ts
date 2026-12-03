@@ -4,12 +4,14 @@ import path from 'path';
 import { readBuildInfo } from '@timehuddle/build-info';
 import { defineConfig, type Plugin } from 'vite';
 
+import { worktreeRuntimePlugin } from './scripts/dev-entrypoints.mjs';
 import { watchPreview, watchVideoId, withPreview } from './scripts/watch-preview.mjs';
 
 // Serve @kerebron/wasm's assets/ at /kerebron-wasm — RichEditor (Kerebron)
 // fetches tree-sitter grammars and the ODT wasm from there at runtime.
 function kerebronWasmAssets(): Plugin {
   const assetsDir = path.resolve(__dirname, 'node_modules/@kerebron/wasm/assets');
+  let outDir = path.resolve(__dirname, 'dist');
   const contentType = (file: string) =>
     file.endsWith('.wasm')
       ? 'application/wasm'
@@ -18,6 +20,9 @@ function kerebronWasmAssets(): Plugin {
         : 'application/octet-stream';
   return {
     name: 'kerebron-wasm-assets',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
     configureServer(server) {
       server.middlewares.use('/kerebron-wasm', (req, res, next) => {
         const rel = decodeURIComponent((req.url ?? '/').split('?')[0]);
@@ -32,7 +37,7 @@ function kerebronWasmAssets(): Plugin {
     closeBundle() {
       // Production build: ship the assets alongside the bundle (vite preview
       // and static hosting then serve /kerebron-wasm from dist/).
-      const out = path.resolve(__dirname, 'dist/kerebron-wasm');
+      const out = path.join(outDir, 'kerebron-wasm');
       if (fs.existsSync(assetsDir)) fs.cpSync(assetsDir, out, { recursive: true });
     },
   };
@@ -100,7 +105,7 @@ const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 
 };
 
 export default defineConfig({
-  plugins: [react(), kerebronWasmAssets(), watchPreviews()],
+  plugins: [react(), kerebronWasmAssets(), watchPreviews(), worktreeRuntimePlugin()],
   cacheDir: process.env.VITE_CACHE_DIR ?? 'node_modules/.vite',
 
   define: {
