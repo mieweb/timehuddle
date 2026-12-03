@@ -18,9 +18,17 @@ describe('autoStartFirstTicketFor (#915)', () => {
     expect(autoStartFirstTicketFor(locked, { autoStartFirstTicket: true })).toBe(false);
   });
 
-  it('is off with no team, no setting from the server, or prefs not read yet', () => {
-    expect(autoStartFirstTicketFor(null, null)).toBe(false);
-    expect(autoStartFirstTicketFor({ resolvedSettings: {} } as unknown as Team, null)).toBe(false);
+  it('is off with no team or no setting from the server, unless the person chose it', () => {
+    expect(autoStartFirstTicketFor(null, { autoStartFirstTicket: null })).toBe(false);
+    const noSetting = { resolvedSettings: {} } as unknown as Team;
+    expect(autoStartFirstTicketFor(noSetting, { autoStartFirstTicket: null })).toBe(false);
     expect(autoStartFirstTicketFor(null, { autoStartFirstTicket: true })).toBe(true);
+  });
+
+  it('with the preferences unread, only a lock turns it on: the person may have turned it off', () => {
+    const on = teamWith({ value: true, source: 'team', locked: false });
+    expect(autoStartFirstTicketFor(on, null)).toBe(false);
+    const lockedOn = teamWith({ value: true, source: 'org', locked: true });
+    expect(autoStartFirstTicketFor(lockedOn, null)).toBe(true);
   });
 });

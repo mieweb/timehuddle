@@ -77,7 +77,7 @@ import { ComposerError } from '../huddle/ComposerError';
 import type { MediaItem } from '../huddle/types';
 import { useTicketStart } from '../timers/TicketStartProvider';
 import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerStrings';
-import { autoStartFirstTicketFor, useTicketPrefs } from '../timers/ticketPrefs';
+import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
@@ -182,7 +182,6 @@ export const ClockPage: React.FC = () => {
     cancelPending: cancelPendingStart,
     startOnClockIn,
   } = useTicketStart();
-  const { prefs: ticketPrefs } = useTicketPrefs();
   // Today's plan as it stands — items checked off, the ticket running (M4).
   const sessionPlan = useSessionPlan();
   // Once clocked in, the editor the plan was written in shows it as a
@@ -689,8 +688,12 @@ export const ClockPage: React.FC = () => {
   // A ticket started while clocked out (#586) is written into the plan it's
   // waiting for, so clocking in doesn't ask for more than that ticket. Start
   // session (#884) writes in My Board's pins.
+  // An auto-start (#915) is queued only once the plan is posted: it's
+  // already in the plan, and must not write it in again.
   const pendingTicket =
-    pendingStart?.request?.kind === 'ticket' ? [pendingStart.request.ticket] : [];
+    pendingStart?.request?.kind === 'ticket' && !pendingStart.auto
+      ? [pendingStart.request.ticket]
+      : [];
   const pendingTicketIds =
     composerMode === 'plan' && pendingStart
       ? [...pendingTicket, ...(pendingStart.alsoPlanned ?? [])]
@@ -788,9 +791,12 @@ export const ClockPage: React.FC = () => {
       });
       draftGenRef.current += 1;
       // Auto-start (#915): the plan's first ticket starts once clocked in.
-      const first = autoStartFirstTicketFor(gateTeam, ticketPrefs)
-        ? firstPlanTicket(trimmed, (id) => ready.ticketIds.includes(id))
-        : null;
+      // Preferences read now, so a choice saved elsewhere (or still loading) counts.
+      const firstTicket = firstPlanTicket(trimmed, (id) => ready.ticketIds.includes(id));
+      const first =
+        firstTicket && autoStartFirstTicketFor(gateTeam, await readTicketPrefs())
+          ? firstTicket
+          : null;
       if (first) {
         undoAutoStart = startOnClockIn({
           kind: 'ticket',
