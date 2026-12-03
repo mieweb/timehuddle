@@ -62,6 +62,7 @@ import { HuddleTeamLevelSettings } from '../features/notifications/HuddleTeamLev
 import { NotificationEventSettings } from '../features/notifications/NotificationEventSettings';
 import { NOTIFICATION_STRINGS } from '../features/notifications/notificationCopy';
 import { QuietTimeSettings } from '../features/notifications/QuietTimeSettings';
+import { TicketPreferences } from '../features/timers/TicketPreferences';
 import { OrganizationSettings } from '../features/org/OrganizationSettings';
 import { GitHubSourceCard } from '../features/settings/GitHubSourceCard';
 import { GITHUB_SOURCE_STRINGS } from '../features/settings/settingsCopy';
@@ -1320,6 +1321,11 @@ export const SettingsPage: React.FC = () => {
           <QuietTimeSettings />
         </Section>
       </>
+    ),
+    tickets: (
+      <Section>
+        <TicketPreferences />
+      </Section>
     ),
     api: (
       <Section>

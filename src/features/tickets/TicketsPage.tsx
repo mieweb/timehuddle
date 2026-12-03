@@ -590,26 +590,12 @@ export const TicketsPage: React.FC = () => {
     [boardTickets, pinnedKeys, selectedTeamId],
   );
   const beginSession = useCallback(() => {
-    const [first, ...rest] = sessionPins;
-    if (!first) return;
-    startSession(
-      {
-        kind: 'ticket',
-        ticket: first,
-        label: timerLabel(first.sourceId, first.id, first.title),
-        onBoard: true,
-      },
-      rest.map(({ sourceId, id }) => ({ sourceId, id })),
-    );
+    if (sessionPins.length === 0) return;
+    startSession(sessionPins.map(({ sourceId, id }) => ({ sourceId, id })));
   }, [sessionPins, startSession]);
 
   const handleToggleTimer = useCallback(
     (ticket: UnifiedTicket): Promise<TicketTimerOutcome> => {
-      // Clocked out, the first pin's ▶ starts the session, the same as Start session.
-      if (!activeClockEvent && sessionPins[0]?.key === ticket.key) {
-        beginSession();
-        return Promise.resolve('clock-in');
-      }
       const label = timerLabel(ticket.sourceId, ticket.id, ticket.title);
       // A bare issue is timed as the ticket carrying it (#736).
       const carrierKey =
@@ -635,17 +621,7 @@ export const TicketsPage: React.FC = () => {
         onBoard: isOnBoard(ticket, boardKeys),
       });
     },
-    [
-      runningTicket,
-      startTimer,
-      stopTimer,
-      ticketByKey,
-      boardKeys,
-      carrierByIssueId,
-      activeClockEvent,
-      sessionPins,
-      beginSession,
-    ],
+    [runningTicket, startTimer, stopTimer, ticketByKey, boardKeys, carrierByIssueId],
   );
 
   // A suggestion is a Redmine issue, not yet a table row: shape it the way the

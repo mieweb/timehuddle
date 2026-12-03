@@ -13,6 +13,14 @@ export const SETTINGS = {
     personalExempt: true,
     exemptValue: false,
   },
+  // #915: clocking in with a plan starts the timer on its first ticket. Each
+  // person can choose for themselves (ticket-prefs.js) unless a level locks it.
+  autoStartFirstTicket: {
+    type: 'boolean',
+    default: false,
+    levels: ['enterprise', 'org', 'team'],
+    personalExempt: false,
+  },
   autoAcceptJoins: {
     type: 'boolean',
     default: false,

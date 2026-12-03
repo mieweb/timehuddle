@@ -31,7 +31,7 @@ export const SETTINGS_STRINGS = {
   lockForOrgsAndTeams: 'Lock for all organizations and teams',
   failedToSave: 'Failed to update setting',
   teamSettings: {
-    clockGroup: 'Clock',
+    clockGroup: 'Clock and tickets',
     huddleGroup: 'Huddle',
     membershipGroup: 'Membership',
     closedWorkdayHours: {
@@ -51,6 +51,12 @@ export const SETTINGS_STRINGS = {
       description:
         'Members post a plan to start each session, and add a wrap-up to it before clocking out — one Huddle post per session.',
       switchLabel: 'Toggle requiring a plan for every clock-in and out',
+    },
+    autoStartFirstTicket: {
+      title: 'Auto start first ticket when session starts',
+      description:
+        'Clocking in with a plan starts the timer on its first ticket. Each member can change this for themselves in their ticket preferences.',
+      switchLabel: 'Toggle starting the first ticket in the plan when a session starts',
     },
     autoAcceptJoins: {
       title: 'Auto-accept join requests',

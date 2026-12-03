@@ -42,6 +42,7 @@ import './timers';
 import './timesheet-approvals';
 import './notifications';
 import './notification-prefs';
+import './ticket-prefs';
 import './presence';
 import './activity';
 import './usage';
@@ -2481,6 +2482,27 @@ Meteor.startup(async () => {
     },
   });
 
+  // ── Ticket preferences (#915) ───────────────────────────────────────────────
+
+  Wormhole.expose('ticketPrefs.get', {
+    description: "Get the current user's own ticket preferences; null follows their team's setting",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('ticketPrefs.update', {
+    description: "Change the current user's own ticket preferences; returns them",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        autoStartFirstTicket: {
+          type: ['boolean', 'null'],
+          description:
+            "Start the plan's first ticket on clock-in; null goes back to the team's setting",
+        },
+      },
+    },
+  });
+
   // ── Teams ───────────────────────────────────────────────────────────────────
 
   Wormhole.expose('teams.list', {
@@ -2542,6 +2564,7 @@ Meteor.startup(async () => {
       properties: {
         teamId: { type: 'string' },
         requirePlanForClock: { type: ['boolean', 'null'] },
+        autoStartFirstTicket: { type: ['boolean', 'null'] },
         autoAcceptJoins: { type: ['boolean', 'null'] },
         huddleClosedWorkdayHours: {
           type: ['number', 'null'],
