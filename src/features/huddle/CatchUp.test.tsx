@@ -93,7 +93,7 @@ function renderCatchUp(over: Partial<Props> = {}) {
     ...over,
   };
   render(<Harness {...props} />);
-  fireEvent.click(screen.getByRole('button', { name: /catch up, 3 unread/i }));
+  fireEvent.click(screen.getByRole('button', { name: /^catch up, \d+ unread/i }));
   return props;
 }
 const shownCard = () => screen.getByRole('region').getAttribute('aria-label');
@@ -134,6 +134,14 @@ describe('CatchUp', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('counts the picked team on its button, and everything in Personal', () => {
+    const { unmount } = render(<CatchUpButton teamId="t2" onClick={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Catch up, 1 unread' })).toBeTruthy();
+    unmount();
+    render(<CatchUpButton teamId={null} onClick={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Catch up, 3 unread' })).toBeTruthy();
   });
 
   it('shows one card at a time, mentions first, and re-sorts on Recent', () => {
