@@ -1,9 +1,10 @@
+import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Notification } from '@lib/api';
 
-import { CatchUp, sortCards, UNDO_WINDOW_MS } from './CatchUp';
+import { CatchUp, CatchUpButton, sortCards, UNDO_WINDOW_MS } from './CatchUp';
 import type { CatchUpCard } from './useNotificationTopics';
 
 const inbox = vi.hoisted(() => ({
@@ -60,16 +61,30 @@ const teams = [
   { id: 't2', name: 'Beta' },
 ];
 
-function renderCatchUp(over: Partial<React.ComponentProps<typeof CatchUp>> = {}) {
+type Props = Omit<React.ComponentProps<typeof CatchUp>, 'open' | 'onOpenChange'>;
+
+// The page owns whether the dialog is open, as Huddle does.
+function Harness(props: Props) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <>
+      <CatchUpButton onClick={() => setOpen(true)} />
+      <CatchUp {...props} open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
+function renderCatchUp(over: Partial<Props> = {}) {
   const props = {
     cards,
     teams,
     teamId: 't1',
     onTeamChange: vi.fn(),
     onOpenConversation: vi.fn(),
+    onOpenNotifications: vi.fn(),
     ...over,
   };
-  render(<CatchUp {...props} />);
+  render(<Harness {...props} />);
   fireEvent.click(screen.getByRole('button', { name: /catch up, 3 unread/i }));
   return props;
 }
@@ -83,10 +98,23 @@ describe('sortCards', () => {
   });
 });
 
+describe('sortCards with the notifications card', () => {
+  it('keeps the card for what is in no conversation last, whatever the sort', () => {
+    const other = card('other', {
+      page: true,
+      mention: true,
+      newestAt: '2026-11-02T23:00:00.000Z',
+    });
+    expect(sortCards([other, ...cards], 'mentions').at(-1)?.id).toBe('other');
+    expect(sortCards([other, ...cards], 'recent').at(-1)?.id).toBe('other');
+  });
+});
+
 describe('CatchUp', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     inbox.markRead.mockReset().mockResolvedValue(undefined);
+    inbox.unread = { total: 3, byTeam: { t1: 2, t2: 1 } };
   });
   afterEach(() => {
     cleanup();
@@ -155,15 +183,33 @@ describe('CatchUp', () => {
     cleanup();
     inbox.unread = { total: 0, byTeam: {} };
     render(
-      <CatchUp
+      <Harness
         cards={[]}
         teams={teams}
         teamId="t1"
         onTeamChange={vi.fn()}
         onOpenConversation={vi.fn()}
+        onOpenNotifications={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /catch up/i }));
     expect(screen.getByText('You’re all caught up')).toBeTruthy();
+  });
+
+  it('opens the Notifications page for the card of unread that is in no conversation', () => {
+    const { onOpenConversation, onOpenNotifications } = renderCatchUp({
+      cards: [card('other', { title: 'Other notifications', page: true })],
+    });
+    press(/open notifications/i);
+    expect(onOpenNotifications).toHaveBeenCalledOnce();
+    expect(onOpenConversation).not.toHaveBeenCalled();
+  });
+
+  it('points to the Notifications page, never "all caught up", for unread that names no team', () => {
+    inbox.unread = { total: 3, byTeam: { t1: 2 } };
+    const { onOpenNotifications } = renderCatchUp({ cards: [], teams: [teams[0]] });
+    expect(screen.getByText('1 unread notification not tied to a team')).toBeTruthy();
+    press(/open notifications/i);
+    expect(onOpenNotifications).toHaveBeenCalledOnce();
   });
 });

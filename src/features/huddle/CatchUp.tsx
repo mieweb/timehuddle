@@ -37,9 +37,13 @@ export const CATCH_UP_TEXT = {
   more: (n: number) => `and ${n} more`,
   markRead: 'Mark read',
   open: 'Open conversation',
+  openNotifications: 'Open notifications',
+  elsewhere: (n: number) =>
+    `${n} unread ${n === 1 ? 'notification' : 'notifications'} not tied to a team`,
   undo: 'Undo',
   markedRead: (title: string) => `${title} marked read`,
   restored: (title: string) => `${title} is back`,
+  pickTeam: 'Choose a team to catch up on',
   teamCaughtUp: (team: string) => `${team} is all caught up`,
   next: (team: string, n: number) => `Next: ${team} (${n})`,
   allCaughtUp: 'You’re all caught up',
@@ -49,30 +53,39 @@ export const CATCH_UP_TEXT = {
 type SortBy = 'mentions' | 'recent';
 
 interface Props {
+  /** Owned by the page: the controls the button sits in move when the feed loads, and the dialog must not close with them. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   /** The picked team's conversations with something unread. */
   cards: CatchUpCard[];
   teams: { id: string; name: string }[];
   teamId: string | null;
   onTeamChange: (teamId: string) => void;
   onOpenConversation: (conversationId: string) => void;
+  onOpenNotifications: () => void;
 }
 
+/** Conversations first, as the sort says; the card for what isn't in a conversation comes last. */
 export function sortCards(cards: CatchUpCard[], by: SortBy): CatchUpCard[] {
   const newest = (a: CatchUpCard, b: CatchUpCard) => b.newestAt.localeCompare(a.newestAt);
-  return [...cards].sort((a, b) =>
-    by === 'mentions' ? Number(b.mention) - Number(a.mention) || newest(a, b) : newest(a, b),
+  return [...cards].sort(
+    (a, b) =>
+      Number(!!a.page) - Number(!!b.page) ||
+      (by === 'mentions' ? Number(b.mention) - Number(a.mention) || newest(a, b) : newest(a, b)),
   );
 }
 
 export const CatchUp: React.FC<Props> = ({
+  open,
+  onOpenChange,
   cards,
   teams,
   teamId,
   onTeamChange,
   onOpenConversation,
+  onOpenNotifications,
 }) => {
   const { unread, markRead } = useNotificationInbox();
-  const [open, setOpen] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>('mentions');
   // Cards marked read whose request has not gone out yet, by card id.
   const held = useRef(new Map<string, { ids: string[]; title: string; timer: number }>());
@@ -98,7 +111,7 @@ export const CatchUp: React.FC<Props> = ({
 
   const close = () => {
     flushAll();
-    setOpen(false);
+    onOpenChange(false);
   };
 
   const visible = useMemo(
@@ -129,9 +142,10 @@ export const CatchUp: React.FC<Props> = ({
   };
   const openConversation = (c: CatchUpCard) => {
     markRead(c.unread.map((n) => n.id)).catch((e) => console.error('[CatchUp] mark read:', e));
-    setOpen(false);
+    onOpenChange(false);
     flushAll();
-    onOpenConversation(c.id);
+    if (c.page) onOpenNotifications();
+    else onOpenConversation(c.id);
   };
   const switchTeam = (id: string) => {
     flushAll();
@@ -140,25 +154,13 @@ export const CatchUp: React.FC<Props> = ({
 
   const countOf = (id: string) => unread.byTeam[id] ?? 0;
   const teamName = teams.find((t) => t.id === teamId)?.name ?? '';
+  // Unread notifications that name no team at all, so no team's cards hold them.
+  const noTeamCount = unread.total - Object.values(unread.byTeam).reduce((sum, n) => sum + n, 0);
   const nextTeam = teams.find((t) => t.id !== teamId && countOf(t.id) > 0);
   const shownTeams = teams.filter((t) => t.id === teamId || countOf(t.id) > 0);
 
   return (
     <>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => setOpen(true)}
-        aria-label={CATCH_UP_TEXT.buttonLabel(unread.total)}
-      >
-        {CATCH_UP_TEXT.button}
-        {unread.total > 0 && (
-          <Badge variant="warning" size="sm" className="ms-1.5">
-            {unread.total}
-          </Badge>
-        )}
-      </Button>
-
       <AppModal
         open={open}
         onOpenChange={(next) => !next && close()}
@@ -225,27 +227,49 @@ export const CatchUp: React.FC<Props> = ({
                   {CATCH_UP_TEXT.markRead}
                 </Button>
                 <Button variant="outline" onClick={() => openConversation(card)}>
-                  {CATCH_UP_TEXT.open}
+                  {card.page ? CATCH_UP_TEXT.openNotifications : CATCH_UP_TEXT.open}
                 </Button>
               </ButtonGroup>
             </section>
           ) : (
             <div className="catch-up-empty space-y-3">
               <Text>
-                {nextTeam ? CATCH_UP_TEXT.teamCaughtUp(teamName) : CATCH_UP_TEXT.allCaughtUp}
+                {nextTeam
+                  ? teamId
+                    ? CATCH_UP_TEXT.teamCaughtUp(teamName)
+                    : CATCH_UP_TEXT.pickTeam
+                  : noTeamCount > 0
+                    ? CATCH_UP_TEXT.elsewhere(noTeamCount)
+                    : CATCH_UP_TEXT.allCaughtUp}
               </Text>
               {nextTeam && (
                 <Button variant="primary" onClick={() => switchTeam(nextTeam.id)}>
                   {CATCH_UP_TEXT.next(nextTeam.name, countOf(nextTeam.id))}
                 </Button>
               )}
+              {!nextTeam && noTeamCount > 0 && (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenNotifications();
+                  }}
+                >
+                  {CATCH_UP_TEXT.openNotifications}
+                </Button>
+              )}
             </div>
           )}
 
           {lastHeld && (
-            <Button variant="ghost" size="sm" onClick={undo}>
-              {CATCH_UP_TEXT.undo}
-            </Button>
+            <div className="catch-up-undo flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+              <Text size="sm" variant="muted" className="min-w-0 truncate">
+                {CATCH_UP_TEXT.markedRead(held.current.get(lastHeld)?.title ?? '')}
+              </Text>
+              <Button variant="link" size="sm" onClick={undo}>
+                {CATCH_UP_TEXT.undo}
+              </Button>
+            </div>
           )}
           <div className="sr-only" role="status" aria-live="polite">
             {announcement}
@@ -253,5 +277,26 @@ export const CatchUp: React.FC<Props> = ({
         </ModalBody>
       </AppModal>
     </>
+  );
+};
+
+/** The button that opens Catch up, with the unread total. */
+export const CatchUpButton: React.FC<{ onClick: () => void }> = ({ onClick }) => {
+  const { unread } = useNotificationInbox();
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      fullWidth
+      onClick={onClick}
+      aria-label={CATCH_UP_TEXT.buttonLabel(unread.total)}
+    >
+      {CATCH_UP_TEXT.button}
+      {unread.total > 0 && (
+        <Badge variant="warning" size="sm" className="ms-1.5">
+          {unread.total}
+        </Badge>
+      )}
+    </Button>
   );
 };

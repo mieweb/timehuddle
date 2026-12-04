@@ -82,7 +82,7 @@ import {
   topicTitle,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
-import { CatchUp } from '../features/huddle/CatchUp';
+import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
 import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
 import {
@@ -828,6 +828,7 @@ export default function Huddle() {
     }
     return searchConversations(allConversations, activePosts, searchQuery);
   }, [allConversations, activePosts, searchQuery, user, scope, threadBy, viewer, nowMinute]);
+  const [catchUpOpen, setCatchUpOpen] = useState(false);
   // The team's notifications join the list as topics of their own, and count as
   // unread on the conversations whose posts they are about (#914).
   const {
@@ -1060,13 +1061,6 @@ export default function Huddle() {
             className="ps-8"
           />
         </div>
-        <CatchUp
-          cards={catchUpCards}
-          teams={teamOptions}
-          teamId={scope === 'team' ? selectedTeamId : null}
-          onTeamChange={selectTeamView}
-          onOpenConversation={(id) => openConversation(id)}
-        />
         {scope === 'team' && postingTeamId && user && (
           <NewConversationButton
             teamId={postingTeamId}
@@ -1109,6 +1103,7 @@ export default function Huddle() {
         </div>
         {groupByDropdown}
       </ButtonGroup>
+      <CatchUpButton onClick={() => setCatchUpOpen(true)} />
       {searchQuery.trim() && conversations.length === 0 && (
         <Text as="p" variant="muted" size="xs" role="status">
           No matching posts
@@ -1631,6 +1626,16 @@ export default function Huddle() {
           dragged horizontally; clip creates no scroll container, so vertical
           scrolling is unchanged. */}
       <div ref={huddleRootRef} className="huddle flex h-full min-h-0 gap-0 max-md:overflow-x-clip">
+        <CatchUp
+          open={catchUpOpen}
+          onOpenChange={setCatchUpOpen}
+          cards={catchUpCards}
+          teams={teamOptions}
+          teamId={scope === 'team' ? selectedTeamId : null}
+          onTeamChange={selectTeamView}
+          onOpenConversation={(id) => openConversation(id)}
+          onOpenNotifications={() => navigate('/app/notifications')}
+        />
         {/* The filters live in the inbox's list header; until the inbox is on
             screen (loading, error, no team) they sit in a column the size of
             that list, so they don't jump when it appears. Phones open on the

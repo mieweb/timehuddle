@@ -134,4 +134,19 @@ describe('useNotificationTopics', () => {
     result.current.markConversationRead('nothing-unread');
     expect(inbox.markRead).not.toHaveBeenCalled();
   });
+
+  it('puts unread that is in no conversation on one more card, so none is left uncounted', () => {
+    const inConversation = note({ type: 'huddle-post', postId: 'p1' });
+    const unresolved = note({ type: 'huddle-post', postId: 'not-loaded' });
+    const noTopic = note({ type: 'team-join-request-declined' });
+    const elsewhere = note({ type: 'huddle-post', postId: 'p1', teamId: 't2' });
+    inbox.notifications = [inConversation, unresolved, noTopic, elsewhere];
+    const { result } = render({ conversations: [workday('a', ['p1'])] });
+    const [conversationCard, otherCard, ...rest] = result.current.cards;
+    expect(rest).toEqual([]);
+    expect(conversationCard.id).toBe('a');
+    expect(conversationCard.page).toBeUndefined();
+    expect(otherCard).toMatchObject({ page: true });
+    expect(otherCard.unread.map((n) => n.id).sort()).toEqual([unresolved.id, noTopic.id].sort());
+  });
 });

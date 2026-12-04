@@ -18,12 +18,14 @@ export const NOTICE_TEXT = {
   requests: 'Requests',
   reminders: 'Clock reminders',
   ticket: 'Ticket',
+  other: 'Other notifications',
   open: 'Open',
   sender: 'Notifications',
   noReplies: 'Notifications can’t be replied to',
 } as const;
 
 const NOTICE_PREFIX = 'notice:';
+const OTHER_CARD_ID = 'other-notifications';
 const TICKET_KEY_PREFIX = 'ticket:';
 
 /** Whether a conversation id is one of a team's notification topics, which no one can post into. */
@@ -113,6 +115,8 @@ export interface CatchUpCard {
   /** Whether one of them mentions the reader. */
   mention: boolean;
   newestAt: string;
+  /** Opens the Notifications page rather than a conversation. */
+  page?: boolean;
 }
 
 const isMention = (n: Notification, teamId: string | null) => {
@@ -206,27 +210,45 @@ export function useNotificationTopics({ teamId, naming, conversations, posts, qu
   );
 
   // One card per conversation with something unread, for Catch up.
-  const cards = useMemo(
-    () =>
-      listed.flatMap<CatchUpCard>((c) => {
-        const unread = unreadBy.get(c.id);
-        if (!unread?.length) return [];
-        const mention = (n: Notification) => Number(isMention(n, teamId));
-        const items = [...unread].sort(
-          (a, b) => mention(b) - mention(a) || b.createdAt.localeCompare(a.createdAt),
-        );
-        return [
+  // What the team has unread that belongs to no conversation here (a post not loaded, or a
+  // type with no topic) is one more card, so Catch up never says "all caught up" over an
+  // unread count.
+  const cards = useMemo(() => {
+    const mention = (n: Notification) => Number(isMention(n, teamId));
+    const conversationCards = listed.flatMap<CatchUpCard>((c) => {
+      const unread = unreadBy.get(c.id);
+      if (!unread?.length) return [];
+      const items = [...unread].sort(
+        (a, b) => mention(b) - mention(a) || b.createdAt.localeCompare(a.createdAt),
+      );
+      return [
+        {
+          id: c.id,
+          title: c.title,
+          unread: items,
+          mention: items.some((n) => mention(n) === 1),
+          newestAt: items.map((n) => n.createdAt).sort()[items.length - 1],
+        },
+      ];
+    });
+    const shown = new Set(conversationCards.flatMap((c) => c.unread.map((n) => n.id)));
+    const rest = notifications
+      .filter((n) => !n.read && !shown.has(n.id) && teamId && n.data?.teamId === teamId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return rest.length
+      ? [
+          ...conversationCards,
           {
-            id: c.id,
-            title: c.title,
-            unread: items,
-            mention: items.some((n) => mention(n) === 1),
-            newestAt: items.map((n) => n.createdAt).sort()[items.length - 1],
+            id: OTHER_CARD_ID,
+            title: NOTICE_TEXT.other,
+            unread: rest,
+            mention: false,
+            newestAt: rest[0].createdAt,
+            page: true,
           },
-        ];
-      }),
-    [listed, unreadBy, teamId],
-  );
+        ]
+      : conversationCards;
+  }, [listed, unreadBy, notifications, teamId]);
 
   return { conversations: listed, markConversationRead, cards };
 }
