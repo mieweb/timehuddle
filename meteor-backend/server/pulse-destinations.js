@@ -12,7 +12,8 @@
  *              composer attaches itself; its media item is embedded
  *   ticket   → an attachment on a Huddle ticket
  *   clock    → an attachment on the uploader's own clock session
- *   huddle   → a new Huddle post in that team, with the Pulse draft's name as its text
+ *   huddle   → a new Huddle post in that team, with the Pulse draft's name as its text,
+ *              in the conversation it names (else the team's open workday)
  *   clock-plan   → a new plan post in that team, then clock in to it
  *   clock-wrapup → the video and a wrap-up line on the session's post, then clock out
  *   timesheet-request → the walkthrough on the uploader's own pending timesheet change
@@ -29,6 +30,8 @@ import { MongoInternals } from 'meteor/mongo';
 
 import { createAttachment } from './attachments.js';
 import { isObjectIdHex, rawDb } from './collections.js';
+import { canSee } from './conversations-core.js';
+import { conversationsCollection } from './conversations.js';
 import { appendWrapUp, createHuddlePost, POST_DATE_RE, requireTeamMember } from './huddle.js';
 import { CANONICAL_ITEM, cleanVideoName, isDuplicateKey } from './video-names.js';
 import { requireTeamMembership } from './permissions.js';
@@ -192,14 +195,35 @@ function postAttachment(mediaId, video) {
 }
 
 /** A new Huddle post carrying the video, with the Pulse draft's name as its text. */
-async function postVideo(userId, video, { teamId, postDate }) {
+async function postVideo(userId, video, { teamId, postDate, conversationId }) {
   const mediaId = await addToLibrary(userId, video, { embedded: true });
   return createHuddlePost(userId, {
     teamId,
     content: { text: video.name ?? '', mentions: [] },
     attachments: [postAttachment(mediaId, video)],
     ...(postDate ? { postDate } : {}),
+    // As a typed post: the uploader's running shift keeps its workday past
+    // the window, and any other conversation closed while it uploaded
+    // redirects to the open workday. Named only from Huddle's message box;
+    // with none, the video goes to the open workday.
+    ...(conversationId ? { conversationId, joinOpenSession: true } : {}),
   });
+}
+
+/**
+ * The conversation a Pulse post names, checked when its link is made: one in
+ * this team the uploader can see. Whether it still takes posts is decided at
+ * delivery (createHuddlePost), since it may close while the video records.
+ */
+async function requirePostableConversation(userId, team, conversationId) {
+  if (typeof conversationId !== 'string' || !isObjectIdHex(conversationId)) {
+    throw new Meteor.Error('bad-request', 'Invalid conversation id');
+  }
+  const conversation = await conversationsCollection().findOne({ _id: new ObjectId(conversationId) });
+  if (!conversation || String(conversation.teamId) !== String(team._id) || !canSee(conversation, userId, team)) {
+    throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
+  }
+  return conversationId.toLowerCase();
 }
 
 /** This uploader's post in this team carrying the video, if any. */
@@ -302,9 +326,11 @@ const DESTINATIONS = {
   walkthrough: attachedLater(WALKTHROUGH_FILE_NOTE),
 
   huddle: {
-    async check(userId, { teamId }) {
+    async check(userId, { teamId, conversationId }) {
       requireId(teamId, 'team');
-      return teamPlace(await requireTeamMember(userId, teamId));
+      const team = await requireTeamMember(userId, teamId);
+      if (conversationId == null) return teamPlace(team);
+      return { ...teamPlace(team), conversationId: await requirePostableConversation(userId, team, conversationId) };
     },
     // This uploader's post in this team: a post elsewhere carrying the same
     // video (huddle.createPost takes attachment URLs) isn't this delivery.
@@ -314,8 +340,8 @@ const DESTINATIONS = {
         .findOne({ teamId, userId, 'attachments.url': video.url }, { projection: { _id: 1 } });
       return post ? HUDDLE_NOTE : null;
     },
-    async deliver(userId, { teamId }, video) {
-      await postVideo(userId, video, { teamId });
+    async deliver(userId, { teamId, conversationId }, video) {
+      await postVideo(userId, video, { teamId, conversationId });
       return HUDDLE_NOTE;
     },
   },
