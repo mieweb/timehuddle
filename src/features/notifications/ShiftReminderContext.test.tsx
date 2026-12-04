@@ -5,13 +5,15 @@ import { clockApi, notificationApi, type Notification } from '../../lib/api';
 import { ShiftReminderProvider } from './ShiftReminderContext';
 
 const team = vi.hoisted(() => ({
-  activeClockEvent: { id: 'event-1' } as { id: string } | null,
+  activeClockEvent: { id: 'event-1' } as { id: string; shiftReminderResponse?: string } | null,
   clockReady: true,
 }));
+const inbox = vi.hoisted(() => ({ notifications: [] as unknown[], loading: false }));
 const live = vi.hoisted(() => ({ push: null as ((n: Notification) => void) | null }));
 
 vi.mock('../../lib/useSession', () => ({ useSession: () => ({ user: { id: 'user-1' } }) }));
 vi.mock('../../lib/TeamContext', () => ({ useTeam: () => team }));
+vi.mock('./NotificationInboxContext', () => ({ useNotificationInbox: () => inbox }));
 vi.mock('../../lib/ddp', () => ({
   subscribeNewNotifications: (onNew: (n: Notification) => void) => {
     live.push = onNew;
@@ -65,6 +67,7 @@ describe('ShiftReminderProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     team.activeClockEvent = { id: 'event-1' };
+    inbox.notifications = [];
   });
   afterEach(cleanup);
 
@@ -72,6 +75,19 @@ describe('ShiftReminderProvider', () => {
     renderProvider();
     act(() => live.push?.(reminder));
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('brings back a reminder that was read but never answered', () => {
+    inbox.notifications = [{ ...reminder, read: true }];
+    renderProvider();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('does not bring back a reminder the shift already answered', () => {
+    inbox.notifications = [{ ...reminder, read: false }];
+    team.activeClockEvent = { id: 'event-1', shiftReminderResponse: 'agreed' };
+    renderProvider();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   function endSessionInClockState() {

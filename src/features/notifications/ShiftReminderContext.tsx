@@ -5,9 +5,11 @@
  * The modal is triggered in two ways:
  *  1. Live SSE: a `shift-end-reminder` notification arrives on the WebSocket
  *     stream while the user's tab is open.
- *  2. Missed: on app load, we check the notification inbox for any unread
- *     `shift-end-reminder` notifications (i.e. the user was offline when the
- *     job fired). If found the modal pops up so they can still respond.
+ *  2. Missed: on app load, we check the notification inbox for a
+ *     `shift-end-reminder` of the open clock event that is still unanswered
+ *     (`shiftReminderResponse` is empty), whether or not it was read (i.e. the
+ *     user was offline when the job fired). If found the modal pops up so they
+ *     can still respond.
  *     If the 8-hour window has already elapsed, the server's `shift-missed-clockout`
  *     job will have auto-clocked them out, so no modal is shown in that case.
  *
@@ -38,6 +40,7 @@ import { ApiError, clockApi, notificationApi, type Notification } from '../../li
 import { subscribeNewNotifications } from '../../lib/ddp';
 import { useTeam } from '../../lib/TeamContext';
 import { useSession } from '../../lib/useSession';
+import { useNotificationInbox } from './NotificationInboxContext';
 
 // ─── Context ──────────────────────────────────────────────────────────────────
 
@@ -62,6 +65,7 @@ export function useShiftReminder(): ShiftReminderCtx {
 export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useSession();
   const { activeClockEvent, clockReady } = useTeam();
+  const { notifications, loading: inboxLoading } = useNotificationInbox();
   const [pendingNotif, setPendingNotif] = useState<Notification | null>(null);
   const [respondingTo, setRespondingTo] = useState<'agree' | 'disagree' | null>(null);
   const [respondError, setRespondError] = useState<string | null>(null);
@@ -77,41 +81,26 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
     shownIds.current = new Set();
   }, [user?.id]);
 
-  // On mount (and whenever clock state is ready), check the notification inbox
-  // for any unread shift-end-reminder that was persisted while the tab was
-  // closed. This surfaces the "missed notification" modal on return.
+  // Once the inbox and clock state are ready, bring back a shift-end reminder the user
+  // never answered (it arrived while the tab was closed). Whether it is still pending
+  // is the clock event's own answer, not the notification's `read`: opening the
+  // notification, or Mark all read, must not hide it.
   //
-  // Guard: only show the modal if the user is *still clocked in* for that
-  // event. If the clock event is already closed (shift-missed-clockout fired
-  // while they were offline), the modal is meaningless and skipped.
+  // Guard: only for the event the user is *still clocked in* to. If it is already
+  // closed (shift-missed-clockout fired while they were offline), the modal is
+  // meaningless and skipped.
   useEffect(() => {
-    if (!user || !clockReady) return;
-    let cancelled = false;
-    notificationApi
-      .getInbox()
-      .then((notifications: Notification[]) => {
-        if (cancelled) return;
-        const missed = notifications.find(
-          (n: Notification) => !n.read && n.data?.type === 'shift-end-reminder',
-        );
-        if (!missed) return;
-        const clockEventId = missed.data?.clockEventId as string | undefined;
-        // Skip if the clock event is already closed — auto-clockout already ran
-        if (!activeClockEvent || activeClockEvent.id !== clockEventId) return;
-        const dedupeKey = clockEventId ?? missed.id;
-        if (shownIds.current.has(dedupeKey)) return;
-        shownIds.current.add(dedupeKey);
-        setPendingNotif(missed);
-        setRespondError(null);
-      })
-      .catch(() => {
-        /* silently ignore — the inbox may not be available yet */
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Re-run once clockReady flips to true so we have the authoritative clock state
-  }, [user?.id, clockReady]);
+    if (!user || !clockReady || inboxLoading || !activeClockEvent) return;
+    if (activeClockEvent.shiftReminderResponse) return;
+    const missed = notifications.find(
+      (n) => n.data?.type === 'shift-end-reminder' && n.data?.clockEventId === activeClockEvent.id,
+    );
+    if (!missed || shownIds.current.has(activeClockEvent.id)) return;
+    shownIds.current.add(activeClockEvent.id);
+    setPendingNotif(missed);
+    setRespondError(null);
+    // Re-run once the inbox and the authoritative clock state are both ready
+  }, [user?.id, clockReady, inboxLoading]);
 
   useEffect(() => {
     if (!user) return;

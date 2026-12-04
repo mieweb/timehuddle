@@ -1828,6 +1828,8 @@ export interface ClockEvent {
   /** @deprecated No longer set by the API — use breaks[].endTime === null to find active break. */
   pausedAt?: number | null;
   endTime: number | null;
+  /** The member's answer to the shift-end reminder; null until they answer it. */
+  shiftReminderResponse?: 'agreed' | 'disagreed' | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
   /**

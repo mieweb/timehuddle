@@ -176,10 +176,10 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** `src/features/notifications/ShiftReminderContext.tsx` (+ test), `notificationEvents.ts` (+ test), the frontend clock event type.
 
-- [ ] Add `shiftReminderResponse: 'agreed' | 'disagreed' | null` to the frontend clock event type. The server already sends it (`meteor-backend/server/clock-core.js` ~230).
-- [ ] In `ShiftReminderContext.tsx` (~line 95), bring the popup back when there is a `shift-end-reminder` for the **open** clock event **and** that event's `shiftReminderResponse` is empty. Stop checking `n.read`.
-- [ ] In `notificationEvents.ts`, remove the `shift-end-reminder` skip in `markTappedNotificationRead`. Tapping the reminder now marks it read like any other.
-- [ ] Tests: a read but unanswered reminder still brings the popup back; an answered one doesn't.
+- [x] Add `shiftReminderResponse: 'agreed' | 'disagreed' | null` to the frontend clock event type. The server already sends it (`meteor-backend/server/clock-core.js` ~230).
+- [x] In `ShiftReminderContext.tsx` (~line 95), which now reads the shared inbox instead of fetching its own copy, bring the popup back when there is a `shift-end-reminder` for the **open** clock event **and** that event's `shiftReminderResponse` is empty. Stop checking `n.read`.
+- [x] In `notificationEvents.ts`, remove the `shift-end-reminder` skip in `markTappedNotificationRead`. Tapping the reminder now marks it read like any other.
+- [x] Tests: a read but unanswered reminder still brings the popup back; an answered one doesn't.
 - [ ] Manual check: get a shift reminder, press **Mark all read** on the Notifications page, reload, and the popup still appears.
 
 ---
