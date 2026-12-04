@@ -98,16 +98,28 @@ function webReturnParam(url: string | undefined): string {
   return parsed.href;
 }
 
+/** A Huddle conversation thread (`conversation:<id>`, see superChatFeed.ts): where a Huddle Pulse posts. */
+const HUDDLE_CONVERSATION_RE = /^conversation:[a-f0-9]{24}$/i;
+
 /**
  * The page a link opened on this phone says to come back to: where the person
- * is, and the team it is scoped to (`?team=`, see src/ui/ROUTING.md). Every
- * other query param is view state (a search, a filter) and stays here: the
- * link travels in clear.
+ * is, the team it is scoped to (`?team=`, see src/ui/ROUTING.md), and in
+ * Huddle the conversation the video posts to, so coming back opens it again.
+ * Every other query param is view state (a search, a filter) and stays here:
+ * the link travels in clear.
  */
 export function pulseReturnPath({ pathname, search }: { pathname: string; search: string }) {
-  const team = new URLSearchParams(search).get('team');
+  const params = new URLSearchParams(search);
+  const kept = new URLSearchParams();
+  const team = params.get('team');
+  if (team) kept.set('team', team);
+  const conversation = params.get('conversation');
+  if (conversation && HUDDLE_CONVERSATION_RE.test(conversation)) {
+    kept.set('conversation', conversation);
+  }
+  const query = kept.toString();
   // One leading slash: `//host/…` would name another site once made absolute.
-  return `${pathname.replace(/^\/+/, '/')}${team ? `?${new URLSearchParams({ team })}` : ''}`;
+  return `${pathname.replace(/^\/+/, '/')}${query ? `?${query}` : ''}`;
 }
 
 /**

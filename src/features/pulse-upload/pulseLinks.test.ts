@@ -196,6 +196,20 @@ describe('pulseReturnPath', () => {
     expect(pulseReturnPath({ pathname: '/app/clock', search: '' })).toBe('/app/clock');
   });
 
+  it("keeps Huddle's conversation, so coming back opens it again", () => {
+    const id = 'a'.repeat(24);
+    expect(
+      pulseReturnPath({
+        pathname: '/app/huddle',
+        search: `?team=t1&conversation=conversation%3A${id}&q=x`,
+      }),
+    ).toBe(`/app/huddle?team=t1&conversation=conversation%3A${id}`);
+    // Another grouping's thread (a person, a ticket) is view state.
+    expect(
+      pulseReturnPath({ pathname: '/app/huddle', search: '?team=t1&conversation=person%3Au1' }),
+    ).toBe('/app/huddle?team=t1');
+  });
+
   it('never names another site', () => {
     expect(pulseReturnPath({ pathname: '//evil.example/app', search: '' })).toBe(
       '/evil.example/app',
