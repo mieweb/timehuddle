@@ -37,7 +37,7 @@ import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
-import { formatDuration } from '../../lib/timeUtils';
+import { formatLoggedTime } from '../../lib/timeUtils';
 import { useCopyLink } from '../../lib/useCopyLink';
 import { useRouter } from '../../ui/router';
 import { RowListItem } from '../../ui/RowList';
@@ -165,7 +165,7 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   // Starting a timer puts the ticket on My Board, so off the board the button
   // says it will: in its name, and in its tooltip.
   const addsToBoard = boardKnown && !onBoard && !isTimerRunning;
-  const logged = loggedSeconds > 0 ? formatDuration(loggedSeconds) : null;
+  const logged = formatLoggedTime(loggedSeconds);
   const leading = (
     <>
       {selecting && (

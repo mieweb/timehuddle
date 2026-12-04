@@ -44,7 +44,7 @@ import { useSession } from '../../../lib/useSession';
 import { useTeam } from '../../../lib/TeamContext';
 import { useRefresh } from '../../../lib/RefreshContext';
 import { useCopyLink } from '../../../lib/useCopyLink';
-import { formatDuration } from '../../../lib/timeUtils';
+import { formatLoggedTime } from '../../../lib/timeUtils';
 import { AppPage } from '../../../ui/AppPage';
 import { MarkdownContent } from '../../../ui/MarkdownContent';
 import { NoAccessState, type NoAccessKind } from '../../../ui/NoAccessState';
@@ -147,6 +147,7 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
   const [sessions, setSessions] = useState<TicketSession[]>([]);
   // The viewer's own closed time on the ticket, all of it (sessions stop at 100).
   const [totalSeconds, setTotalSeconds] = useState(0);
+  const loggedTotal = formatLoggedTime(totalSeconds);
   const [idCopied, setIdCopied] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -706,14 +707,14 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
               )}
             </>
           )}
-          {totalSeconds > 0 && (
+          {loggedTotal && (
             <Badge
               variant="outline"
               size="sm"
               className="ticket-time-total"
-              aria-label={timeLogText.totalBadgeLabel(formatDuration(totalSeconds))}
+              aria-label={timeLogText.totalBadgeLabel(loggedTotal)}
             >
-              {timeLogText.totalBadge(formatDuration(totalSeconds))}
+              {timeLogText.totalBadge(loggedTotal)}
             </Badge>
           )}
           <span className="text-xs text-neutral-400">

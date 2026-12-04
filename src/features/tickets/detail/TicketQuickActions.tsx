@@ -11,7 +11,7 @@ import React, { useState } from 'react';
 
 import type { TicketSourceId } from '../../../lib/api';
 import { useRunningTicket } from '../../../lib/useRunningTicket';
-import { formatDuration } from '../../../lib/timeUtils';
+import { formatLoggedTime } from '../../../lib/timeUtils';
 import { useSession } from '../../../lib/useSession';
 import { TimePill } from '../../../ui/TimePill';
 import { TimerToggleButton } from '../../../ui/TimerToggleButton';
@@ -72,7 +72,7 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
     );
   };
 
-  const logged = loggedSeconds > 0 ? formatDuration(loggedSeconds) : null;
+  const logged = formatLoggedTime(loggedSeconds);
   const [startText, startLabel] = logged
     ? addsToBoard
       ? [timeLogText.addAndResume(logged), timeLogText.addAndResumeLabel(label, logged)]
