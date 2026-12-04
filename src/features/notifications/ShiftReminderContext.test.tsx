@@ -113,6 +113,20 @@ describe('ShiftReminderProvider', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
+  it('closes the reminder when the same session is answered on another device', () => {
+    const { rerender } = renderProvider();
+    act(() => live.push?.(reminder));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    team.activeClockEvent = { id: 'event-1', shiftReminderResponse: 'disagreed' };
+    rerender(
+      <ShiftReminderProvider>
+        <p>page</p>
+      </ShiftReminderProvider>,
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   function endSessionInClockState() {
     team.activeClockEvent = null;
     return screen.queryByRole('dialog');

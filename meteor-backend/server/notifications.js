@@ -78,9 +78,28 @@ Meteor.methods({
       .sort({ createdAt: -1 })
       .limit(INBOX_LIMIT)
       .toArray();
+    // A shift's unanswered reminder is wanted however old or read: the pop-up and the Clock
+    // reminders topic are built from it while the shift is open.
+    const openShifts = withUnread
+      ? await rawDb()
+          .collection('clockevents')
+          .find({ userId, endTime: null, shiftReminderResponse: null, autoClockoutAgreed: { $ne: true } })
+          .project({ _id: 1 })
+          .toArray()
+      : [];
     const docs = withUnread
       ? await notifications
-          .find({ userId, $or: [{ _id: { $in: newest.map((n) => n._id) } }, { read: { $ne: true } }] })
+          .find({
+            userId,
+            $or: [
+              { _id: { $in: newest.map((n) => n._id) } },
+              { read: { $ne: true } },
+              {
+                'data.type': 'shift-end-reminder',
+                'data.clockEventId': { $in: openShifts.map((e) => String(e._id)) },
+              },
+            ],
+          })
           .sort({ createdAt: -1 })
           .limit(UNREAD_LIMIT)
           .toArray()

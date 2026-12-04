@@ -182,7 +182,11 @@ export const CatchUp: React.FC<Props> = ({
     setHandled((n) => Math.max(0, n - 1));
   };
   const openConversation = (c: CatchUpCard) => {
-    markRead(c.unread.map((n) => n.id)).catch((e) => console.error('[CatchUp] mark read:', e));
+    // A conversation is read by opening it; the Notifications page card shows only three
+    // summaries, so it leaves its rows unread and Mark read is the way to clear them.
+    if (!c.page) {
+      markRead(c.unread.map((n) => n.id)).catch((e) => console.error('[CatchUp] mark read:', e));
+    }
     onOpenChange(false);
     flushAll();
     setHandled(0);

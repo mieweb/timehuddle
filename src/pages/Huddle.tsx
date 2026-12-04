@@ -119,6 +119,7 @@ import {
   findConversationHeader,
   findListHeader,
   useInboxSlot,
+  useIsShown,
 } from '../features/huddle/useInboxSlot';
 import { LoadOlderSentinel } from '../features/huddle/LoadOlderSentinel';
 import { useFeedWindow } from '../features/huddle/useFeedWindow';
@@ -981,6 +982,7 @@ export default function Huddle() {
   const feedRef = useRef<HTMLDivElement>(null);
   const listHeaderEl = useInboxSlot(feedRef, findListHeader);
   const conversationHeaderEl = useInboxSlot(feedRef, findConversationHeader);
+  const conversationShown = useIsShown(conversationHeaderEl);
   // Pushes about this team are skipped while it's on screen (#784).
   useHuddleViewing(scope === 'team' ? selectedTeamId : null);
 
@@ -1146,12 +1148,20 @@ export default function Huddle() {
   const activeConversationId = activeConversation?.id;
   const pageVisible = usePageVisible();
   useEffect(() => {
-    // Not while Catch up is open (its cards are what is being read, one at a time), and not in
-    // a tab nobody is looking at; it reads what it holds when the tab comes back.
-    if (onScreen && pageVisible && !catchUpOpen && activeConversationId) {
+    // Not while Catch up is open (its cards are what is being read, one at a time), not in a
+    // tab nobody is looking at, and not while a phone shows the list with the conversation
+    // still open behind it; it reads what it holds when the conversation is on screen again.
+    if (onScreen && pageVisible && conversationShown && !catchUpOpen && activeConversationId) {
       markConversationRead(activeConversationId);
     }
-  }, [onScreen, pageVisible, catchUpOpen, activeConversationId, markConversationRead]);
+  }, [
+    onScreen,
+    pageVisible,
+    conversationShown,
+    catchUpOpen,
+    activeConversationId,
+    markConversationRead,
+  ]);
   const noticeOpen = isNoticeConversationId(activeConversationId);
   // The topic behind the open thread, when it is one (Conversation grouping).
   const activeTopicId = topicIdOfThread(activeConversation?.id);

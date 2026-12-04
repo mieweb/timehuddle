@@ -109,6 +109,40 @@ describe('NotificationInboxProvider', () => {
     expect(notificationApi.getInbox).toHaveBeenCalledTimes(3);
   });
 
+  it('ignores a count that answers after a newer one', async () => {
+    let answerFirst: (v: { total: number; byTeam: Record<string, number> }) => void = () => {};
+    vi.mocked(notificationApi.unreadCount)
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValue({ total: 3, byTeam: {} });
+    render(
+      <NotificationInboxProvider>
+        <Probe />
+      </NotificationInboxProvider>,
+    );
+    await waitFor(() => expect(notificationApi.unreadCount).toHaveBeenCalledTimes(1));
+    // A row arrives while the first count is still out, and asks again.
+    act(() => live.push?.(row('c')));
+    await screen.findByText('3 unread rows, total 3');
+    await act(async () => answerFirst({ total: 1, byTeam: {} }));
+    expect(screen.getByText('3 unread rows, total 3')).toBeTruthy();
+  });
+
+  it('loads the inbox again when the app comes back to the foreground', async () => {
+    render(
+      <NotificationInboxProvider>
+        <Probe />
+      </NotificationInboxProvider>,
+    );
+    await screen.findByText('2 unread rows, total 2');
+    const loads = vi.mocked(notificationApi.getInbox).mock.calls.length;
+    // A request another admin answered was deleted: the count is the same, the row is gone.
+    vi.mocked(notificationApi.getInbox).mockResolvedValue([row('a'), row('z', true)]);
+    act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() =>
+      expect(vi.mocked(notificationApi.getInbox).mock.calls.length).toBeGreaterThan(loads),
+    );
+  });
+
   it('shows the stored read time of each row, not one time for the batch', async () => {
     vi.mocked(notificationApi.markManyRead).mockResolvedValue({
       ok: true,

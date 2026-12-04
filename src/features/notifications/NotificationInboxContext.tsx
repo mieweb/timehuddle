@@ -109,24 +109,38 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
     };
   }, [userId, reload]);
 
+  // Each request to count is numbered, so a slow answer to an older one never overwrites a newer
+  // total (or the rows it was counted for).
+  const countRequest = useRef(0);
   useEffect(() => {
     if (!userId) return;
-    const refreshUnread = () =>
-      notificationApi
+    const refreshUnread = () => {
+      const request = ++countRequest.current;
+      void notificationApi
         .unreadCount()
         .then((count) => {
+          if (request !== countRequest.current) return;
           countedRows.current = notifications;
           setUnread(count);
         })
         .catch(() => {});
+    };
     const timer = window.setTimeout(refreshUnread, UNREAD_DEBOUNCE_MS);
-    const onVisible = () => document.visibilityState === 'visible' && void refreshUnread();
+    // Coming back to the foreground loads the inbox itself, not only the count: a row another
+    // admin answered and deleted leaves the count unchanged but must leave the list.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      void reload();
+      refreshUnread();
+    };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      // A count asked for by this run of the effect is no longer wanted.
+      countRequest.current++;
     };
-  }, [userId, notifications]);
+  }, [userId, notifications, reload]);
 
   const markRead = useCallback(async (ids: string[]) => {
     for (let i = 0; i < ids.length; i += MARK_READ_BATCH) {

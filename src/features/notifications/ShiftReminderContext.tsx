@@ -180,6 +180,17 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [pendingClockEventId, pendingTeamId, activeClockEvent?.id, clockReady, closeModal]);
 
+  // Answered on another device while this pop-up is open: its buttons would only overwrite that answer.
+  useEffect(() => {
+    if (
+      pendingClockEventId &&
+      activeClockEvent?.id === pendingClockEventId &&
+      shiftReminderAnswerOf(activeClockEvent)
+    ) {
+      closeModal();
+    }
+  }, [pendingClockEventId, activeClockEvent, closeModal]);
+
   const handleAction = useCallback(
     async (action: 'agree' | 'disagree') => {
       if (!pendingNotif) return;

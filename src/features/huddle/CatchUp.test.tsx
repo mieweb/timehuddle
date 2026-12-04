@@ -244,6 +244,8 @@ describe('CatchUp', () => {
     press(/open notifications/i);
     expect(onOpenNotifications).toHaveBeenCalledOnce();
     expect(onOpenConversation).not.toHaveBeenCalled();
+    // Only three summaries were shown and nothing was opened, so nothing is read.
+    expect(inbox.markRead).not.toHaveBeenCalled();
   });
 
   it('points to the Notifications page, never "all caught up", for unread that names no team', () => {

@@ -300,4 +300,32 @@ describe('notifications.markManyRead and unreadCount', () => {
     expect(withUnread).toHaveLength(201);
     expect(withUnread).toContain('old unread');
   });
+
+  it('withUnread also brings the unanswered reminder of an open shift, however old or read', async () => {
+    const db = await getDb();
+    await db.collection('notifications').deleteMany({ userId });
+    await db.collection('clockevents').deleteMany({ userId, teamId: 'many-test-team' });
+    const { insertedId } = await db.collection('clockevents').insertOne({
+      userId, teamId: 'many-test-team', startTime: Date.now() - 9 * 3600 * 1000, accumulatedTime: 0, endTime: null,
+    });
+    const reminder = {
+      _id: new ObjectId(), userId, title: 'reminder', body: '', read: true,
+      data: { type: 'shift-end-reminder', clockEventId: String(insertedId) },
+      createdAt: new Date(Date.now() - 30 * 24 * 3600 * 1000),
+    };
+    const newer = Array.from({ length: 205 }, (_, i) => ({
+      _id: new ObjectId(), userId, title: 'new', body: '', read: true,
+      data: { type: 'many-test' }, createdAt: new Date(Date.now() - i * 1000),
+    }));
+    await db.collection('notifications').insertMany([...newer, reminder]);
+    const titles = async () =>
+      (await wormhole<{ notifications: { title: string }[] }>('notifications.getInbox', { withUnread: true }, userJwt))
+        .result.notifications.map((n) => n.title);
+    expect(await titles()).toContain('reminder');
+
+    // Answered: it is just an old read row again.
+    await db.collection('clockevents').updateOne({ _id: insertedId }, { $set: { shiftReminderResponse: 'agreed' } });
+    expect(await titles()).not.toContain('reminder');
+    await db.collection('clockevents').deleteMany({ userId, teamId: 'many-test-team' });
+  });
 });
