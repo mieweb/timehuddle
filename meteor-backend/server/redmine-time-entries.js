@@ -56,6 +56,23 @@ export function roundUpMinutes(minutes, step) {
 }
 
 /**
+ * A ticket-day's whole minutes owed to Redmine: its time less what was marked
+ * "Never send", rounded up to the organization's step. A send's target.
+ */
+export function owedMinutes(seconds, discardedSeconds, step) {
+  return roundUpMinutes(wholeMinutes(seconds - discardedSeconds), step);
+}
+
+/**
+ * The same day's time in seconds, as a ticket's logged time shows it (#916):
+ * what Redmine gets, or without a step, the time kept to send as it is.
+ */
+export function owedDaySeconds(seconds, discardedSeconds, step) {
+  if (step) return owedMinutes(seconds, discardedSeconds, step) * 60;
+  return Math.max(0, seconds - discardedSeconds);
+}
+
+/**
  * The hours to send for one unsent total (see `unsentTotals`): its `minutes`,
  * or without them its seconds rounded as they stand.
  */
@@ -130,7 +147,7 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
       const held = ledgerByKey.get(key) ?? NOTHING_HANDLED;
       const step = stepByKey.get(key);
       // Discarded time is never owed to Redmine, so it is left out of the target.
-      const owedMinutes = wholeMinutes(total.seconds - held.discardedSeconds);
+      const owed = owedMinutes(total.seconds, held.discardedSeconds, step);
       const seconds = Math.max(0, total.seconds - held.seconds);
       // The time worked since the last send. Not owed minutes less what was
       // sent: an earlier entry rounded up would make the new work look shorter.
@@ -140,7 +157,7 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
         date: total.date,
         seconds,
         alreadySentSeconds: held.seconds,
-        minutes: Math.max(0, roundUpMinutes(owedMinutes, step) - held.minutes),
+        minutes: Math.max(0, owed - held.minutes),
         ...(step ? { rounding: { step, exactMinutes } } : {}),
         runSeconds: unsentRuns(total.runSeconds, seconds),
       };

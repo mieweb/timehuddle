@@ -74,8 +74,7 @@ import {
   PUSH_COMMENT,
   sendableForTicketDay,
   unsentTotals,
-  roundUpMinutes,
-  wholeMinutes,
+  owedDaySeconds,
 } from './redmine-time-entries';
 import {
   flagEntry,
@@ -346,9 +345,10 @@ async function roundingStepsFor(totals, account) {
 
 /**
  * Each Redmine issue's logged time as it goes to Redmine, in seconds by issue
- * id: every day's total, linked time included, rounded up to the step its
- * organization set for the user's server, as a send rounds it. A day with no
- * rounding counts as it is. Only issues in `issueIds` are returned.
+ * id: every day's total, linked time included, less what was marked "Never
+ * send", rounded up to the step its organization set for the user's server, as
+ * a send rounds it. A day with no rounding counts as it is. Only issues in
+ * `issueIds` are returned.
  */
 export async function roundedIssueSeconds(userId, issueIds) {
   const account = await findRedmineAccount(userId);
@@ -357,23 +357,29 @@ export async function roundedIssueSeconds(userId, issueIds) {
   const totals = (
     await redmineTicketDaysFor(userId, { includeLinked: onDefaultRedmine(account) })
   ).filter((total) => wanted.has(String(total.ticketId)));
-  const steps = await roundingStepsFor(totals, account);
+  const [steps, ledger] = await Promise.all([
+    roundingStepsFor(totals, account),
+    pushLedgerFor(userId),
+  ]);
   const byIssue = new Map();
   for (const total of totals) {
-    const step = steps.get(ticketDayKey(total.ticketId, total.date));
-    const seconds = step ? roundUpMinutes(wholeMinutes(total.seconds), step) * 60 : total.seconds;
+    const key = ticketDayKey(total.ticketId, total.date);
+    const discarded = ledger.get(key)?.discardedSeconds ?? 0;
+    const seconds = owedDaySeconds(total.seconds, discarded, steps.get(key));
     byIssue.set(String(total.ticketId), (byIssue.get(String(total.ticketId)) ?? 0) + seconds);
   }
   return byIssue;
 }
 
 /**
- * The time rounding adds to TimeHuddle tickets' logged time, in seconds by
- * ticket id: the part of each day that went to a linked Redmine issue,
- * rounded up to the step its organization set, as a send rounds it. Nothing
- * for a ticket with no linked time, or a server with no rounding.
+ * How much a send changes TimeHuddle tickets' logged time, in seconds by ticket
+ * id: the part of each day that went to a linked Redmine issue counts as that
+ * issue gets it, less what was marked "Never send" and rounded up to the step
+ * its organization set (#916). Added to the ticket's exact time, so it is
+ * negative when time was kept from Redmine. Nothing for a ticket with no
+ * linked time.
  */
-export async function linkedRoundingSeconds(userId, ticketIds) {
+export async function linkedSendAdjustment(userId, ticketIds) {
   const account = await findRedmineAccount(userId);
   // As the send: a link names an issue on the default Redmine only.
   if (!account || !onDefaultRedmine(account) || !ticketIds.length) return new Map();
@@ -400,7 +406,7 @@ export async function linkedRoundingSeconds(userId, ticketIds) {
       { $sort: { endTime: 1 } },
       {
         $group: {
-          _id: { workItemId: '$workItemId', date: '$date' },
+          _id: { workItemId: '$workItemId', date: '$date', issueId: '$redmineIssueId' },
           seconds: { $sum: '$durationSeconds' },
           clockEventId: { $last: '$clockEventId' },
         },
@@ -409,19 +415,31 @@ export async function linkedRoundingSeconds(userId, ticketIds) {
     .toArray();
   const totals = days.map((day) => ({
     ticketId: ticketByItem.get(day._id.workItemId),
+    issueId: day._id.issueId,
     date: day._id.date,
     seconds: day.seconds,
     clockEventId: day.clockEventId,
   }));
-  const steps = await roundingStepsFor(totals, account);
-  const extra = new Map();
+  const [steps, ledger] = await Promise.all([
+    roundingStepsFor(totals, account),
+    pushLedgerFor(userId),
+  ]);
+  // "Never send" is kept per issue-day; tickets sharing that issue-day share it.
+  const discardLeft = new Map();
+  const adjustment = new Map();
   for (const total of totals) {
+    if (!(total.seconds > 0)) continue;
+    const issueDay = ticketDayKey(total.issueId, total.date);
+    if (!discardLeft.has(issueDay)) {
+      discardLeft.set(issueDay, ledger.get(issueDay)?.discardedSeconds ?? 0);
+    }
+    const discarded = Math.min(total.seconds, discardLeft.get(issueDay));
+    discardLeft.set(issueDay, discardLeft.get(issueDay) - discarded);
     const step = steps.get(ticketDayKey(total.ticketId, total.date));
-    if (!step || !(total.seconds > 0)) continue;
-    const added = roundUpMinutes(wholeMinutes(total.seconds), step) * 60 - total.seconds;
-    extra.set(total.ticketId, (extra.get(total.ticketId) ?? 0) + added);
+    const added = owedDaySeconds(total.seconds, discarded, step) - total.seconds;
+    if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
   }
-  return extra;
+  return adjustment;
 }
 
 // The caller's own newest entries read for "logged in Redmine only": 5 pages of

@@ -25,7 +25,7 @@ import {
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
 import {
-  linkedRoundingSeconds,
+  linkedSendAdjustment,
   ownRedmineOnlyByIssue,
   ownRedmineOnlySeconds,
   roundedIssueSeconds,
@@ -451,7 +451,7 @@ async function trackedTicketSeconds(userId, ticketId, source) {
   ]).toArray();
   const total = agg[0]?.total ?? 0;
   if (!total || normalizeSource(source) !== HUDDLE) return total;
-  const extra = await linkedRoundingSeconds(userId, [String(ticketId)]);
+  const extra = await linkedSendAdjustment(userId, [String(ticketId)]);
   return total + (extra.get(String(ticketId)) ?? 0);
 }
 
@@ -706,11 +706,13 @@ Meteor.methods({
     }
     // Rounded as a send rounds each day, so the row shows what goes to Redmine.
     for (const [issueId, seconds] of await roundedIssueSeconds(userId, issueIds)) {
-      if (seconds > 0) totals[refKey(REDMINE, issueId)] = seconds;
+      totals[refKey(REDMINE, issueId)] = seconds;
     }
     const huddleIds = (idsBySource.get(HUDDLE) ?? []).filter((id) => totals[refKey(HUDDLE, id)]);
-    for (const [ticketId, seconds] of await linkedRoundingSeconds(userId, huddleIds)) {
-      add(refKey(HUDDLE, ticketId), seconds);
+    // Negative where time was marked "Never send", so applied as it is.
+    for (const [ticketId, seconds] of await linkedSendAdjustment(userId, huddleIds)) {
+      const key = refKey(HUDDLE, ticketId);
+      totals[key] = Math.max(0, totals[key] + seconds);
     }
 
     // Your own time in Redmine that this TimeHuddle didn't send, on each issue
@@ -734,7 +736,8 @@ Meteor.methods({
         add(refKey(HUDDLE, ticket._id.toHexString()), own.byIssue.get(String(id)) ?? 0);
       }
     }
-    return { totals };
+    // A ticket whose time was all kept from Redmine has none to show.
+    return { totals: Object.fromEntries(Object.entries(totals).filter(([, s]) => s > 0)) };
   },
 
   /**

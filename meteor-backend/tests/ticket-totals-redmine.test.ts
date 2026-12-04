@@ -34,6 +34,8 @@ const MINUTE = 60 * 1000;
 const ROUNDED_ISSUE = '97001';
 const LINKED_ISSUE = '97002';
 const REDMINE_ONLY_ISSUE = '97003';
+const KEPT_ISSUE = '97004';
+const KEPT_LINKED_ISSUE = '97005';
 /** An entry this TimeHuddle sent: in the ledger, so never counted from Redmine. */
 const SENT_ENTRY = 50_002;
 
@@ -46,6 +48,7 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
   let shiftId: ObjectId;
   let linkedTicketId: string;
   let redmineOnlyTicketId: string;
+  let keptTicketId: string;
 
   /** The caller's own entries, as `/time_entries.json?user_id=me` lists them. */
   const OWN_ENTRIES = [
@@ -152,6 +155,7 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
     const tickets = db.collection('tickets');
     linkedTicketId = new ObjectId().toHexString();
     redmineOnlyTicketId = new ObjectId().toHexString();
+    keptTicketId = new ObjectId().toHexString();
     await tickets.insertMany([
       {
         _id: new ObjectId(linkedTicketId),
@@ -165,6 +169,12 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
         teamId: teamId.toHexString(),
         linkedIssue: { source: 'redmine', id: REDMINE_ONLY_ISSUE },
       },
+      {
+        _id: new ObjectId(keptTicketId),
+        title: 'Kept from Redmine',
+        teamId: teamId.toHexString(),
+        linkedIssue: { source: 'redmine', id: KEPT_LINKED_ISSUE },
+      },
     ]);
 
     // 7 minutes on the Redmine issue itself.
@@ -172,6 +182,25 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
     // On the linked ticket: 7 minutes that went to its issue, 3 before it was linked.
     await loggedTime(linkedTicketId, 7, { redmineIssueId: LINKED_ISSUE });
     await loggedTime(linkedTicketId, 3);
+    // Time marked "Never send": 7 minutes on a Redmine issue, and 7 of a linked
+    // ticket's 10 (3 before it was linked).
+    await loggedTime(KEPT_ISSUE, 7, { source: 'redmine' });
+    await loggedTime(keptTicketId, 7, { redmineIssueId: KEPT_LINKED_ISSUE });
+    await loggedTime(keptTicketId, 3);
+    const neverSend = (ticketId: string) => ({
+      _id: new ObjectId(),
+      userId,
+      ticketId,
+      date: today,
+      source: 'redmine',
+      redmineTimeEntryId: null,
+      syncedSeconds: 7 * 60,
+      syncedHours: 0,
+      discardedAt: new Date(),
+    });
+    await db
+      .collection('redmine_time_syncs')
+      .insertMany([neverSend(KEPT_ISSUE), neverSend(KEPT_LINKED_ISSUE)]);
     await db.collection('redmine_time_syncs').insertOne({
       _id: new ObjectId(),
       userId,
@@ -195,11 +224,11 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
     ]) {
       await db.collection(name).deleteMany({ userId });
     }
-    await db
-      .collection('tickets')
-      .deleteMany({
-        _id: { $in: [linkedTicketId, redmineOnlyTicketId].map((id) => new ObjectId(id)) },
-      });
+    await db.collection('tickets').deleteMany({
+      _id: {
+        $in: [linkedTicketId, redmineOnlyTicketId, keptTicketId].map((id) => new ObjectId(id)),
+      },
+    });
     await db.collection('teams').deleteOne({ _id: teamId });
     await db.collection('organizations').deleteOne({ _id: orgId });
     await purgeUser(USER.email);
@@ -222,6 +251,20 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
       // No TimeHuddle time: only the 15m logged on its issue in Redmine.
       [`huddle:${redmineOnlyTicketId}`]: 15 * 60,
     });
+  });
+
+  it('leaves out time marked "Never send", as Redmine never gets it', async () => {
+    const res = await totals([
+      { source: 'redmine', ticketId: KEPT_ISSUE },
+      { source: 'huddle', ticketId: keptTicketId },
+    ]);
+    expect(res.ok && res.result.totals).toEqual({
+      // All of the issue's time was kept back: no total at all.
+      // Only the 3m before the link, which never goes to Redmine, is left.
+      [`huddle:${keptTicketId}`]: 3 * 60,
+    });
+    expect((await total(KEPT_ISSUE, 'redmine')).result).toEqual({ totalSeconds: 0 });
+    expect((await total(keptTicketId, 'huddle')).result).toEqual({ totalSeconds: 3 * 60 });
   });
 
   it("gives a ticket's page the same total as its row", async () => {
