@@ -22,6 +22,7 @@ import {
   Text,
 } from '@mieweb/ui';
 import { AppModal } from '@ui/AppModal';
+import { ListChecks } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { NoticeActions, noticeActionsMedia } from '../notifications/NoticeActions';
@@ -382,10 +383,13 @@ export const CatchUpButton: React.FC<{
       size="sm"
       onClick={onClick}
       aria-label={CATCH_UP_TEXT.buttonLabel(unread.total)}
+      className="max-sm:gap-1 max-sm:px-2"
     >
-      {CATCH_UP_TEXT.button}
+      <ListChecks className="h-4 w-4" aria-hidden="true" />
+      {/* Phones keep just the icon and the count, so the conversation title still fits. */}
+      <span className="max-sm:sr-only">{CATCH_UP_TEXT.button}</span>
       {unread.total > 0 && (
-        <Badge variant="warning" size="sm" className="ms-1.5">
+        <Badge variant="warning" size="sm" className="sm:ms-1.5">
           {unread.total}
         </Badge>
       )}
