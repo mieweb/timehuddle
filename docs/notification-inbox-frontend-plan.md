@@ -118,7 +118,7 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 ## Milestone 0 — Set up (no PR)
 
-- [ ] `nvm use && npm install`, start the backend and frontend, and log in at `http://localhost:3000`.
+- [x] `nvm use && npm install`, start the backend and frontend, and log in at `http://localhost:3000`.
 - [ ] Open the [prototype](https://claude.ai/artifact/Edq28kMx7c9YFEbR3CtruG) and press Play on the Web board. Use the **Demo** bar: "TH-142" joins the existing topic, while "TH-150" and "Shift-end reminder" create new ones. In this plan that happens in the browser, not the database.
 - [ ] Read `meteor-backend/server/notifications.js` (`markRead`, `liveForUser`, the methods) and `docs/notification-read-time-804-plan.md` ("first read wins").
 - [ ] Read `src/features/notifications/` (`liveInbox.ts`, `notificationEvents.ts`, `ShiftReminderContext.tsx`) and how `src/pages/Huddle.tsx` builds `conversations` for `SuperChatInbox` (`useConversationTopics`).
@@ -130,8 +130,8 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Why:** tapping a clock-out alert sometimes opens the profile Work tab instead of Huddle. `clockOutUrl` in `meteor-backend/server/notify-core.js` falls back to `/app/profile/<userId>?tab=work` when there's no session post.
 
-- [ ] Change the fallback to open Huddle on that team: `/app/huddle?team=<teamId>`. Check `src/ui/ROUTING.md` for the param names Huddle reads.
-- [ ] Unit test both branches (with and without `sessionPost`).
+- [x] Change the fallback to open Huddle on that team: `/app/huddle?team=<teamId>`. Check `src/ui/ROUTING.md` for the param names Huddle reads. (One `huddleUrl` helper in `huddle-url-core.js` now serves clock-in, clock-out and the 8h auto clock-out notices; clock-in had the same Work-tab fallback.)
+- [x] Unit test both branches (with and without `sessionPost`).
 - [ ] Manual check: clock out with no session post, tap the notification, and it lands in Huddle.
 - [ ] PR title: `fix(notifications): clock-out alerts always open Huddle (#914)`.
 

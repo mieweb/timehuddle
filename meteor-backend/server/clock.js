@@ -54,6 +54,7 @@ import { carryOverPins } from './carry-over';
 import { movePlanToShiftWorkday, startWorkdayOnClockIn } from './conversations';
 import { endSnoozeUntilClockIn } from './notification-prefs';
 import { emitActivity, ActivityType } from './activity-core';
+import { huddleUrl } from './huddle-url-core';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
 import {
   scheduleClockJobs,
@@ -952,10 +953,8 @@ export async function clockStart(
   const userName = await userDisplayName(userId);
   const notifyAdmins = (team.admins ?? []).filter((id) => id !== userId);
   // With a plan attached, send admins to that Huddle post (it shows the plan);
-  // otherwise fall back to the clocked-in member's Work tab.
-  const clockInUrl = planPost
-    ? `/app/huddle?postId=${planPostId}&teamId=${teamId}`
-    : `/app/profile/${userId}?tab=work`;
+  // otherwise fall back to the team's Huddle.
+  const clockInUrl = huddleUrl({ teamId, postId: planPost ? planPostId : undefined });
   await Promise.all(
     notifyAdmins.map((adminId) =>
       createNotification({
