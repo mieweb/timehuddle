@@ -76,7 +76,7 @@ function Harness(props: Props) {
   const [open, setOpen] = React.useState(false);
   return (
     <>
-      <CatchUpButton onClick={() => setOpen(true)} />
+      <CatchUpButton teamId={props.teamId} onClick={() => setOpen(true)} />
       <CatchUp {...props} open={open} onOpenChange={setOpen} />
     </>
   );

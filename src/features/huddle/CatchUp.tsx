@@ -356,9 +356,13 @@ export const CatchUp: React.FC<Props> = ({
   );
 };
 
-/** The button that opens Catch up, with the unread total. */
-export const CatchUpButton: React.FC<{ onClick: () => void }> = ({ onClick }) => {
-  const { unread } = useNotificationInbox();
+/** The button that opens Catch up, with the picked team's unread (the total in Personal). */
+export const CatchUpButton: React.FC<{ onClick: () => void; teamId: string | null }> = ({
+  onClick,
+  teamId,
+}) => {
+  const { unread: all } = useNotificationInbox();
+  const unread = { total: teamId ? (all.byTeam[teamId] ?? 0) : all.total };
   return (
     <Button
       variant="outline"

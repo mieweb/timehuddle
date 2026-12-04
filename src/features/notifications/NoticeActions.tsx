@@ -94,7 +94,7 @@ interface BarProps {
 }
 
 const ActionBar: React.FC<BarProps> = ({ pending, outcome, actions, busy, error, children }) => (
-  <div className="notice-actions mt-2 space-y-2">
+  <div className="notice-actions mt-2 space-y-2 p-1">
     {pending === false && (
       <Text size="sm" variant="muted" role="status">
         {outcome}

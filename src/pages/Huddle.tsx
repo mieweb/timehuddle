@@ -1949,7 +1949,10 @@ export default function Huddle() {
                 selectedTeamId &&
                 createPortal(
                   <div className="huddle-conversation-actions flex items-center gap-1">
-                    <CatchUpButton onClick={() => setCatchUpOpen(true)} />
+                    <CatchUpButton
+                      teamId={scope === 'team' ? selectedTeamId : null}
+                      onClick={() => setCatchUpOpen(true)}
+                    />
                     {lockedWorkday && (
                       <Badge
                         variant="secondary"
