@@ -26,6 +26,7 @@ function toId(id) {
 }
 
 const INBOX_LIMIT = 200;
+const UNREAD_LIMIT = 1000;
 const MARK_MANY_LIMIT = 200;
 
 // Serves the unread count, which asks for one user's unread rows.
@@ -66,14 +67,24 @@ Meteor.publish('notifications.liveForUser', function () {
 // ─── Meteor Methods ───────────────────────────────────────────────────────────
 
 Meteor.methods({
-  async 'notifications.getInbox'() {
+  // The newest INBOX_LIMIT, and with `withUnread` also every older one still unread (up to
+  // UNREAD_LIMIT in all), so Catch up can show what the unread count counts.
+  async 'notifications.getInbox'({ withUnread } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const docs = await rawDb().collection('notifications')
+    const notifications = rawDb().collection('notifications');
+    const newest = await notifications
       .find({ userId })
       .sort({ createdAt: -1 })
-      .limit(200)
+      .limit(INBOX_LIMIT)
       .toArray();
+    const docs = withUnread
+      ? await notifications
+          .find({ userId, $or: [{ _id: { $in: newest.map((n) => n._id) } }, { read: { $ne: true } }] })
+          .sort({ createdAt: -1 })
+          .limit(UNREAD_LIMIT)
+          .toArray()
+      : newest;
     return {
       notifications: docs.map((n) => ({
         id: n._id.toHexString ? n._id.toHexString() : String(n._id),

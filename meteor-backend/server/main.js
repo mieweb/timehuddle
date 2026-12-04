@@ -2373,7 +2373,15 @@ Meteor.startup(async () => {
 
   Wormhole.expose('notifications.getInbox', {
     description: "Get the current user's notification inbox",
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        withUnread: {
+          type: 'boolean',
+          description: 'Also include every older notification that is still unread (up to 1000)',
+        },
+      },
+    },
   });
 
   Wormhole.expose('notifications.markOneRead', {

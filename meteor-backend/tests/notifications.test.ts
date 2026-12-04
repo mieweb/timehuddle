@@ -264,4 +264,26 @@ describe('notifications.markManyRead and unreadCount', () => {
     const res = await wormhole<{ total: number; byTeam: Record<string, number> }>('notifications.unreadCount', {}, userJwt);
     expect(res.result).toEqual({ total: 4, byTeam: { t1: 2, t2: 1 } });
   });
+
+  it('getInbox returns the newest 200, and with withUnread the older unread ones too', async () => {
+    const db = await getDb();
+    await db.collection('notifications').deleteMany({ userId });
+    const day = 24 * 3600 * 1000;
+    const read = Array.from({ length: 205 }, (_, i) => ({
+      _id: new ObjectId(), userId, title: 'new', body: '', read: true,
+      data: { type: 'many-test' }, createdAt: new Date(Date.now() - i * 1000),
+    }));
+    const oldUnread = { ...read[0], _id: new ObjectId(), title: 'old unread', read: false, createdAt: new Date(Date.now() - 30 * day) };
+    await db.collection('notifications').insertMany([...read, oldUnread]);
+
+    const titles = async (params: object) =>
+      (await wormhole<{ notifications: { title: string }[] }>('notifications.getInbox', params, userJwt))
+        .result.notifications.map((n) => n.title);
+    const plain = await titles({});
+    expect(plain).toHaveLength(200);
+    expect(plain).not.toContain('old unread');
+    const withUnread = await titles({ withUnread: true });
+    expect(withUnread).toHaveLength(201);
+    expect(withUnread).toContain('old unread');
+  });
 });

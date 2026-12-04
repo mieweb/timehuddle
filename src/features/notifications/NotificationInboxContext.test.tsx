@@ -50,6 +50,8 @@ describe('NotificationInboxProvider', () => {
     expect(syncAppBadge).not.toHaveBeenCalled();
     await screen.findByText('2 unread rows, total 2');
     expect(syncAppBadge).toHaveBeenCalledWith(2);
+    // Older unread rows come too, so the inbox holds what the unread count counts.
+    expect(notificationApi.getInbox).toHaveBeenCalledWith({ withUnread: true });
   });
 
   it('asks for the count again when a row is read elsewhere or a new one arrives', async () => {

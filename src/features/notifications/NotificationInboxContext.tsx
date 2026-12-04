@@ -72,7 +72,7 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
   const reload = useCallback(async () => {
     if (!userId) return;
     await notificationApi
-      .getInbox()
+      .getInbox({ withUnread: true })
       .then(setNotifications)
       .catch(() => {});
   }, [userId]);

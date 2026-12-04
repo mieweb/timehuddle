@@ -149,4 +149,14 @@ describe('useNotificationTopics', () => {
     expect(otherCard).toMatchObject({ page: true });
     expect(otherCard.unread.map((n) => n.id).sort()).toEqual([unresolved.id, noTopic.id].sort());
   });
+
+  it('puts unread that names no team on its own card, in any team view', () => {
+    const noTeam = note({ type: 'brand-new-type' }, { data: { type: 'brand-new-type' } });
+    inbox.notifications = [noTeam];
+    for (const teamId of ['t1', null]) {
+      const { cards } = render({ teamId }).result.current;
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ page: true, unread: [noTeam] });
+    }
+  });
 });

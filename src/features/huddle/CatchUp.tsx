@@ -71,7 +71,12 @@ export function sortCards(cards: CatchUpCard[], by: SortBy): CatchUpCard[] {
   return [...cards].sort(
     (a, b) =>
       Number(!!a.page) - Number(!!b.page) ||
-      (by === 'mentions' ? Number(b.mention) - Number(a.mention) || newest(a, b) : newest(a, b)),
+      // Those cards keep the order they came in: the team's first, then the ones with no team.
+      (a.page
+        ? 0
+        : by === 'mentions'
+          ? Number(b.mention) - Number(a.mention) || newest(a, b)
+          : newest(a, b)),
   );
 }
 

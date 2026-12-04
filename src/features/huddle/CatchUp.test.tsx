@@ -107,6 +107,13 @@ describe('sortCards with the notifications card', () => {
     });
     expect(sortCards([other, ...cards], 'mentions').at(-1)?.id).toBe('other');
     expect(sortCards([other, ...cards], 'recent').at(-1)?.id).toBe('other');
+    // Two such cards keep their given order, whatever their times.
+    const older = card('older', { page: true, newestAt: '2026-11-02T01:00:00.000Z' });
+    expect(
+      sortCards([older, other], 'recent')
+        .slice(-2)
+        .map((c) => c.id),
+    ).toEqual(['older', 'other']);
   });
 });
 

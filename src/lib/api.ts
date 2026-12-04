@@ -2112,9 +2112,9 @@ export type TeamInvitePreview = {
 };
 
 export const notificationApi = {
-  /** Fetch the user's notification inbox. */
-  getInbox: () =>
-    wormholeCall<{ notifications: Notification[] }>('notifications.getInbox', {}).then(
+  /** Fetch the user's notification inbox: the newest 200, and with `withUnread` every older unread one too. */
+  getInbox: (options: { withUnread?: boolean } = {}) =>
+    wormholeCall<{ notifications: Notification[] }>('notifications.getInbox', options).then(
       (r) => r.notifications,
     ),
 

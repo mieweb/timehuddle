@@ -19,6 +19,7 @@ export const NOTICE_TEXT = {
   reminders: 'Clock reminders',
   ticket: 'Ticket',
   other: 'Other notifications',
+  noTeam: 'Not tied to a team',
   open: 'Open',
   sender: 'Notifications',
   noReplies: 'Notifications can’t be replied to',
@@ -26,6 +27,7 @@ export const NOTICE_TEXT = {
 
 const NOTICE_PREFIX = 'notice:';
 const OTHER_CARD_ID = 'other-notifications';
+const NO_TEAM_CARD_ID = 'no-team-notifications';
 const TICKET_KEY_PREFIX = 'ticket:';
 
 /** Whether a conversation id is one of a team's notification topics, which no one can post into. */
@@ -232,22 +234,26 @@ export function useNotificationTopics({ teamId, naming, conversations, posts, qu
       ];
     });
     const shown = new Set(conversationCards.flatMap((c) => c.unread.map((n) => n.id)));
-    const rest = notifications
-      .filter((n) => !n.read && !shown.has(n.id) && teamId && n.data?.teamId === teamId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return rest.length
-      ? [
-          ...conversationCards,
-          {
-            id: OTHER_CARD_ID,
-            title: NOTICE_TEXT.other,
-            unread: rest,
-            mention: false,
-            newestAt: rest[0].createdAt,
-            page: true,
-          },
-        ]
-      : conversationCards;
+    const newestFirst = (a: Notification, b: Notification) =>
+      b.createdAt.localeCompare(a.createdAt);
+    const pageCard = (id: string, title: string, items: Notification[]): CatchUpCard[] =>
+      items.length
+        ? [{ id, title, unread: items, mention: false, newestAt: items[0].createdAt, page: true }]
+        : [];
+    const unreadOnly = notifications.filter((n) => !n.read && !shown.has(n.id)).sort(newestFirst);
+    return [
+      ...conversationCards,
+      ...pageCard(
+        OTHER_CARD_ID,
+        NOTICE_TEXT.other,
+        unreadOnly.filter((n) => teamId && textOf(n.data?.teamId) === teamId),
+      ),
+      ...pageCard(
+        NO_TEAM_CARD_ID,
+        NOTICE_TEXT.noTeam,
+        unreadOnly.filter((n) => !textOf(n.data?.teamId)),
+      ),
+    ];
   }, [listed, unreadBy, notifications, teamId]);
 
   return { conversations: listed, markConversationRead, cards };
