@@ -287,7 +287,6 @@ export const CatchUpButton: React.FC<{ onClick: () => void }> = ({ onClick }) =>
     <Button
       variant="outline"
       size="sm"
-      fullWidth
       onClick={onClick}
       aria-label={CATCH_UP_TEXT.buttonLabel(unread.total)}
     >

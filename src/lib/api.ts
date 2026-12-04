@@ -1533,10 +1533,6 @@ export const huddleApi = {
   listConversations: (teamId: string) =>
     wormholeCall<{ conversations: HuddleConversation[] }>('huddle.conversations.list', { teamId }),
 
-  /** Start the team's huddle: close the open workday and open one for `dateKey` (my local date). */
-  startWorkday: (teamId: string, dateKey: string) =>
-    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
-
   /** Create a team conversation, or open (creating if needed) a direct one. */
   createConversation: (params: {
     teamId: string;

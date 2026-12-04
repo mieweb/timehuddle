@@ -94,7 +94,6 @@ import {
   ConversationMenu,
   MessageDirectlyButton,
   NewConversationButton,
-  StartHuddleButton,
 } from '../features/huddle/ConversationControls';
 import type { MediaItem } from '../features/huddle/types';
 import { ScheduleDialog, ScheduledPostsButton } from '../features/huddle/ScheduleSend';
@@ -748,7 +747,6 @@ export default function Huddle() {
       await Promise.all([refreshActiveScope(), refreshTopics()]);
     }, [refreshActiveScope, refreshTopics]),
   );
-  const openWorkday = topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
   const myScheduledPosts = useMemo(
     () => activePosts.filter((p) => p.userId === user?.id && isAwaitingDelivery(p)),
     [activePosts, user?.id],
@@ -1103,7 +1101,6 @@ export default function Huddle() {
         </div>
         {groupByDropdown}
       </ButtonGroup>
-      <CatchUpButton onClick={() => setCatchUpOpen(true)} />
       {searchQuery.trim() && conversations.length === 0 && (
         <Text as="p" variant="muted" size="xs" role="status">
           No matching posts
@@ -1949,14 +1946,7 @@ export default function Huddle() {
                 selectedTeamId &&
                 createPortal(
                   <div className="huddle-conversation-actions flex items-center gap-1">
-                    {threadBy === 'conversation' &&
-                      (!activeTopic || activeTopic.kind === 'workday') && (
-                        <StartHuddleButton
-                          teamId={selectedTeamId}
-                          openWorkday={openWorkday}
-                          onStarted={(workday) => void openTopic(workday.id)}
-                        />
-                      )}
+                    <CatchUpButton onClick={() => setCatchUpOpen(true)} />
                     {lockedWorkday && (
                       <Badge
                         variant="secondary"

@@ -255,7 +255,7 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 ---
 
-> Catch up reads from the same conversation list as the inbox (`useNotificationTopics` returns its `cards`), so a card for a real conversation needs that team's feed loaded: switching team on the card selects the team in Huddle. The button sits in the Huddle search row, beside New conversation.
+> Catch up reads from the same conversation list as the inbox (`useNotificationTopics` returns its `cards`), so a card for a real conversation needs that team's feed loaded: switching team on the card selects the team in Huddle. The button sits in the conversation header, where the Start huddle button used to be (that button, its strings and `huddleApi.startWorkday` are removed).
 
 ## Milestone 9 — Wrap up
 
