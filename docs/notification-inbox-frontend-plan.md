@@ -188,14 +188,14 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** new `src/features/notifications/notificationTopics.ts` (+ `notificationTopics.test.ts`).
 
-- [ ] `topicFor(notification, myTeamIds)` returns one of:
+- [x] `topicFor(notification, myTeamIds)` returns one of:
   - `{ kind: 'post', teamId, postId, mention: boolean }` for Huddle post, mention and comment types;
   - `{ kind: 'workday', teamId }` for clock-in / clock-out;
   - `{ kind: 'virtual', teamId, key }` where `key` is `ticket:<ticketId>`, `requests` or `reminders`;
   - `null` for everything else, and for any `teamId` not in `myTeamIds` (D11).
-- [ ] `groupVirtualTopics(notifications, teamId)` returns one entry per key: key, label inputs, notifications newest first, unread count, newest time.
-- [ ] Follow the table in "Where every notification goes" exactly. A type not in it returns `null`.
-- [ ] Tests for every row of the table, including two TH-142 notifications giving **one** topic, and the same ticket id in two teams giving two.
+- [x] `groupVirtualTopics(notifications, teamId)` returns one entry per key: key, label inputs, notifications newest first, unread count, newest time.
+- [x] Follow the table in "Where every notification goes" exactly. A type not in it returns `null`.
+- [x] Tests for every row of the table, including two TH-142 notifications giving **one** topic, and the same ticket id in two teams giving two.
 
 ---
 
