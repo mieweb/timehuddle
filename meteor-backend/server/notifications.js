@@ -260,6 +260,8 @@ Meteor.methods({
         { $push: { tokens: { token, platform, addedAt: new Date() } } }
       );
       console.log(`[push] registered ${platform} token for user ${userId}`);
+      // A new phone shows the right number at once, not only after the next push or read.
+      if (platform === 'ios') syncBadge(userId);
     } else if (type === 'webpush') {
       if (!endpoint || !keys) throw new Meteor.Error('bad-request', 'endpoint and keys required');
       // Upsert by endpoint to avoid duplicates

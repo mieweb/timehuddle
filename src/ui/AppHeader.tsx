@@ -19,9 +19,10 @@
  */
 import { faBell, faClock, faMugHot, faPlay } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Button } from '@mieweb/ui';
+import { Badge, Button } from '@mieweb/ui';
 import React from 'react';
 
+import { useNotificationInbox } from '../features/notifications/NotificationInboxContext';
 import { useTeam } from '../lib/TeamContext';
 import { useClockBreak } from '../lib/useClockBreak';
 import { ClockInHeaderTimer } from './ClockInHeaderTimer';
@@ -32,6 +33,7 @@ import { UserDropdown } from './UserDropdown';
 export const AppHeader: React.FC = () => {
   const { navigate, pathname } = useRouter();
   const { activeClockEvent } = useTeam();
+  const { unread } = useNotificationInbox();
   const { isPaused, toggleBreak, clockPauseLoading } = useClockBreak();
   const onClockPage = pathname.startsWith('/app/clock');
   const isClockedIn = !!activeClockEvent;
@@ -89,15 +91,29 @@ export const AppHeader: React.FC = () => {
               </Button>
             ))}
 
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => navigate('/app/notifications')}
-            aria-label="Notifications"
-            title="Notifications"
-          >
-            <FontAwesomeIcon icon={faBell} />
-          </Button>
+          <span className="app-header-bell relative inline-flex">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => navigate('/app/notifications')}
+              aria-label={
+                unread.total > 0 ? `Notifications, ${unread.total} unread` : 'Notifications'
+              }
+              title="Notifications"
+            >
+              <FontAwesomeIcon icon={faBell} />
+            </Button>
+            {unread.total > 0 && (
+              <Badge
+                variant="danger"
+                size="sm"
+                aria-hidden="true"
+                className="pointer-events-none absolute -end-1 -top-1 min-w-5 justify-center px-1"
+              >
+                {unread.total > 99 ? '99+' : unread.total}
+              </Badge>
+            )}
+          </span>
           <UserDropdown />
         </div>
       </div>
