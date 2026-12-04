@@ -32,10 +32,18 @@ vi.mock('@mieweb/ui', () => {
       <button {...props}>{children}</button>
     ),
     ButtonGroup: Slot,
+    Card: ({ children, ...props }: React.ComponentProps<'section'>) => (
+      <section {...props}>{children}</section>
+    ),
+    CardContent: Slot,
+    CardHeader: Slot,
+    CheckIcon: () => null,
     ModalBody: Slot,
     ModalClose: () => null,
+    ModalFooter: Slot,
     ModalHeader: Slot,
     ModalTitle: Slot,
+    Progress: () => null,
     Text: Slot,
   };
 });

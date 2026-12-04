@@ -9,16 +9,23 @@ import {
   Badge,
   Button,
   ButtonGroup,
+  Card,
+  CardContent,
+  CardHeader,
+  CheckIcon,
   ModalBody,
   ModalClose,
+  ModalFooter,
   ModalHeader,
   ModalTitle,
+  Progress,
   Text,
 } from '@mieweb/ui';
 import { AppModal } from '@ui/AppModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { NoticeActions, noticeActionsMedia } from '../notifications/NoticeActions';
+import { formatReceivedTime } from '../notifications/notificationTimes';
 import { useNotificationInbox } from '../notifications/NotificationInboxContext';
 import type { CatchUpCard } from './useNotificationTopics';
 
@@ -34,6 +41,8 @@ export const CATCH_UP_TEXT = {
   recent: 'Recent',
   teamsLabel: 'Team',
   unread: (n: number) => `${n} unread`,
+  position: (n: number, of: number) => `${n} of ${of}`,
+  progress: 'Catch up progress',
   more: (n: number) => `and ${n} more`,
   markRead: 'Mark read',
   open: 'Open conversation',
@@ -97,6 +106,8 @@ export const CatchUp: React.FC<Props> = ({
   const [heldIds, setHeldIds] = useState<string[]>([]);
   const [lastHeld, setLastHeld] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
+  // Cards dealt with this sitting, so the header can say "3 of 12".
+  const [handled, setHandled] = useState(0);
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
 
@@ -116,6 +127,7 @@ export const CatchUp: React.FC<Props> = ({
 
   const close = () => {
     flushAll();
+    setHandled(0);
     onOpenChange(false);
   };
 
@@ -136,6 +148,7 @@ export const CatchUp: React.FC<Props> = ({
     }, UNDO_WINDOW_MS);
     held.current.set(c.id, { ids: c.unread.map((n) => n.id), title: c.title, timer });
     setHeldIds([...held.current.keys()]);
+    setHandled((n) => n + 1);
     setLastHeld(c.id);
     setAnnouncement(CATCH_UP_TEXT.markedRead(c.title));
   };
@@ -144,16 +157,19 @@ export const CatchUp: React.FC<Props> = ({
     setAnnouncement(CATCH_UP_TEXT.restored(held.current.get(lastHeld)?.title ?? ''));
     release(lastHeld, false);
     setLastHeld(null);
+    setHandled((n) => Math.max(0, n - 1));
   };
   const openConversation = (c: CatchUpCard) => {
     markRead(c.unread.map((n) => n.id)).catch((e) => console.error('[CatchUp] mark read:', e));
     onOpenChange(false);
     flushAll();
+    setHandled(0);
     if (c.page) onOpenNotifications();
     else onOpenConversation(c.id);
   };
   const switchTeam = (id: string) => {
     flushAll();
+    setHandled(0);
     onTeamChange(id);
   };
 
@@ -164,39 +180,70 @@ export const CatchUp: React.FC<Props> = ({
   const nextTeam = teams.find((t) => t.id !== teamId && countOf(t.id) > 0);
   const shownTeams = teams.filter((t) => t.id === teamId || countOf(t.id) > 0);
 
+  const total = handled + visible.length;
+
   return (
-    <>
-      <AppModal
-        open={open}
-        onOpenChange={(next) => !next && close()}
-        size="lg"
-        className="max-sm:mx-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top,0px)] max-sm:pb-[env(safe-area-inset-bottom,0px)]"
-      >
-        <ModalHeader>
-          <ModalTitle>{CATCH_UP_TEXT.title}</ModalTitle>
-          <ModalClose />
-        </ModalHeader>
-        <ModalBody className="catch-up space-y-4">
-          <div className="catch-up-controls flex flex-wrap items-center gap-2">
-            <ButtonGroup aria-label={CATCH_UP_TEXT.teamsLabel} className="flex-wrap justify-start">
-              {shownTeams.map((t) => (
-                <Button
-                  key={t.id}
+    <AppModal
+      open={open}
+      onOpenChange={(next) => !next && close()}
+      size="lg"
+      className="catch-up-modal max-sm:mx-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top,0px)] max-sm:pb-[env(safe-area-inset-bottom,0px)]"
+    >
+      <ModalHeader>
+        <ModalTitle>{CATCH_UP_TEXT.title}</ModalTitle>
+        {card && (
+          <Text size="sm" variant="muted" className="ms-auto me-2 tabular-nums">
+            {CATCH_UP_TEXT.position(handled + 1, total)}
+          </Text>
+        )}
+        <ModalClose />
+      </ModalHeader>
+      {card && (
+        <Progress
+          value={handled}
+          max={total}
+          size="sm"
+          srLabel={CATCH_UP_TEXT.progress}
+          className="catch-up-progress"
+        />
+      )}
+      <ModalBody className="catch-up flex min-h-0 flex-1 flex-col gap-4">
+        <div className="catch-up-controls -mx-1 space-y-3">
+          <div
+            role="group"
+            aria-label={CATCH_UP_TEXT.teamsLabel}
+            className="catch-up-teams flex snap-x gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none]"
+          >
+            {shownTeams.map((t) => (
+              <Button
+                key={t.id}
+                size="sm"
+                variant={t.id === teamId ? 'primary' : 'outline'}
+                aria-pressed={t.id === teamId}
+                onClick={() => switchTeam(t.id)}
+                className="shrink-0 snap-start rounded-full"
+              >
+                {t.name}
+                <Badge
+                  variant={t.id === teamId ? 'secondary' : 'warning'}
                   size="sm"
-                  variant={t.id === teamId ? 'primary' : 'outline'}
-                  aria-pressed={t.id === teamId}
-                  onClick={() => switchTeam(t.id)}
+                  className="ms-1.5"
                 >
-                  {t.name} ({countOf(t.id)})
-                </Button>
-              ))}
-            </ButtonGroup>
-            <ButtonGroup aria-label={CATCH_UP_TEXT.sortLabel} className="flex-wrap justify-start">
+                  {countOf(t.id)}
+                </Badge>
+              </Button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 px-1">
+            <Text size="xs" variant="muted">
+              {CATCH_UP_TEXT.sortLabel}
+            </Text>
+            <ButtonGroup aria-label={CATCH_UP_TEXT.sortLabel} className="justify-start">
               {(['mentions', 'recent'] as const).map((by) => (
                 <Button
                   key={by}
                   size="sm"
-                  variant={sortBy === by ? 'primary' : 'outline'}
+                  variant={sortBy === by ? 'secondary' : 'ghost'}
                   aria-pressed={sortBy === by}
                   onClick={() => setSortBy(by)}
                 >
@@ -205,83 +252,107 @@ export const CatchUp: React.FC<Props> = ({
               ))}
             </ButtonGroup>
           </div>
+        </div>
 
-          {card ? (
-            <section className="catch-up-card space-y-3" aria-label={card.title}>
-              <div className="flex items-center justify-between gap-2">
-                <Text weight="semibold">{card.title}</Text>
-                <Badge variant="warning" size="sm">
-                  {CATCH_UP_TEXT.unread(card.unread.length)}
-                </Badge>
-              </div>
-              <ul className="catch-up-items space-y-3">
+        {card ? (
+          <Card
+            as="section"
+            aria-label={card.title}
+            className="catch-up-card min-h-0 overflow-y-auto"
+          >
+            <CardHeader className="flex flex-row items-center justify-between gap-3 pb-2">
+              <Text weight="semibold" size="lg" className="min-w-0 truncate">
+                {card.title}
+              </Text>
+              <Badge variant="warning" size="sm" className="shrink-0">
+                {CATCH_UP_TEXT.unread(card.unread.length)}
+              </Badge>
+            </CardHeader>
+            <CardContent>
+              <ul className="catch-up-items divide-y divide-border">
                 {card.unread.slice(0, ITEMS_PER_CARD).map((n) => (
-                  <li key={n.id} className="catch-up-item">
-                    <Text size="sm">{n.body || n.title}</Text>
-                    {noticeActionsMedia(n) && <NoticeActions notificationId={n.id} />}
+                  <li key={n.id} className="catch-up-item flex gap-3 py-3 first:pt-0">
+                    <span
+                      aria-hidden="true"
+                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary-600"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <Text size="sm">{n.body || n.title}</Text>
+                      <Text size="xs" variant="muted">
+                        {formatReceivedTime(n.createdAt)}
+                      </Text>
+                      {noticeActionsMedia(n) && <NoticeActions notificationId={n.id} />}
+                    </div>
                   </li>
                 ))}
               </ul>
               {card.unread.length > ITEMS_PER_CARD && (
-                <Text size="xs" variant="muted">
+                <Text size="xs" variant="muted" className="pt-2">
                   {CATCH_UP_TEXT.more(card.unread.length - ITEMS_PER_CARD)}
                 </Text>
               )}
-              <ButtonGroup>
-                <Button variant="primary" onClick={() => hold(card)}>
-                  {CATCH_UP_TEXT.markRead}
-                </Button>
-                <Button variant="outline" onClick={() => openConversation(card)}>
-                  {card.page ? CATCH_UP_TEXT.openNotifications : CATCH_UP_TEXT.open}
-                </Button>
-              </ButtonGroup>
-            </section>
-          ) : (
-            <div className="catch-up-empty space-y-3">
-              <Text>
-                {nextTeam
-                  ? teamId
-                    ? CATCH_UP_TEXT.teamCaughtUp(teamName)
-                    : CATCH_UP_TEXT.pickTeam
-                  : noTeamCount > 0
-                    ? CATCH_UP_TEXT.elsewhere(noTeamCount)
-                    : CATCH_UP_TEXT.allCaughtUp}
-              </Text>
-              {nextTeam && (
-                <Button variant="primary" onClick={() => switchTeam(nextTeam.id)}>
-                  {CATCH_UP_TEXT.next(nextTeam.name, countOf(nextTeam.id))}
-                </Button>
-              )}
-              {!nextTeam && noTeamCount > 0 && (
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenNotifications();
-                  }}
-                >
-                  {CATCH_UP_TEXT.openNotifications}
-                </Button>
-              )}
-            </div>
-          )}
-
-          {lastHeld && (
-            <div className="catch-up-undo flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
-              <Text size="sm" variant="muted" className="min-w-0 truncate">
-                {CATCH_UP_TEXT.markedRead(held.current.get(lastHeld)?.title ?? '')}
-              </Text>
-              <Button variant="link" size="sm" onClick={undo}>
-                {CATCH_UP_TEXT.undo}
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="catch-up-empty flex flex-1 flex-col items-center justify-center gap-4 text-center">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-success-100 text-success-700 dark:bg-success-900/40 dark:text-success-300">
+              <CheckIcon className="h-7 w-7" aria-hidden="true" />
+            </span>
+            <Text weight="semibold" size="lg">
+              {nextTeam
+                ? teamId
+                  ? CATCH_UP_TEXT.teamCaughtUp(teamName)
+                  : CATCH_UP_TEXT.pickTeam
+                : noTeamCount > 0
+                  ? CATCH_UP_TEXT.elsewhere(noTeamCount)
+                  : CATCH_UP_TEXT.allCaughtUp}
+            </Text>
+            {nextTeam && (
+              <Button variant="primary" onClick={() => switchTeam(nextTeam.id)}>
+                {CATCH_UP_TEXT.next(nextTeam.name, countOf(nextTeam.id))}
               </Button>
-            </div>
-          )}
-          <div className="sr-only" role="status" aria-live="polite">
-            {announcement}
+            )}
+            {!nextTeam && noTeamCount > 0 && (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenNotifications();
+                }}
+              >
+                {CATCH_UP_TEXT.openNotifications}
+              </Button>
+            )}
           </div>
-        </ModalBody>
-      </AppModal>
-    </>
+        )}
+
+        {lastHeld && (
+          <div className="catch-up-undo flex items-center justify-between gap-3 rounded-lg bg-neutral-100 px-3 py-2 dark:bg-neutral-800">
+            <Text size="sm" className="min-w-0 truncate">
+              {CATCH_UP_TEXT.markedRead(held.current.get(lastHeld)?.title ?? '')}
+            </Text>
+            <Button variant="link" size="sm" onClick={undo}>
+              {CATCH_UP_TEXT.undo}
+            </Button>
+          </div>
+        )}
+        <div className="sr-only" role="status" aria-live="polite">
+          {announcement}
+        </div>
+      </ModalBody>
+      {card && (
+        <ModalFooter className="catch-up-actions">
+          <ButtonGroup orientation="vertical" className="w-full">
+            <Button variant="primary" size="lg" fullWidth onClick={() => hold(card)}>
+              {CATCH_UP_TEXT.markRead}
+            </Button>
+            <Button variant="outline" size="lg" fullWidth onClick={() => openConversation(card)}>
+              {card.page ? CATCH_UP_TEXT.openNotifications : CATCH_UP_TEXT.open}
+            </Button>
+          </ButtonGroup>
+        </ModalFooter>
+      )}
+    </AppModal>
   );
 };
 
