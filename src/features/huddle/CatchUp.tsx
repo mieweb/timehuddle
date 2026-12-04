@@ -170,7 +170,7 @@ export const CatchUp: React.FC<Props> = ({
         open={open}
         onOpenChange={(next) => !next && close()}
         size="lg"
-        className="max-sm:mx-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:rounded-none"
+        className="max-sm:mx-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:w-full max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top,0px)] max-sm:pb-[env(safe-area-inset-bottom,0px)]"
       >
         <ModalHeader>
           <ModalTitle>{CATCH_UP_TEXT.title}</ModalTitle>
@@ -178,7 +178,7 @@ export const CatchUp: React.FC<Props> = ({
         </ModalHeader>
         <ModalBody className="catch-up space-y-4">
           <div className="catch-up-controls flex flex-wrap items-center gap-2">
-            <ButtonGroup aria-label={CATCH_UP_TEXT.teamsLabel}>
+            <ButtonGroup aria-label={CATCH_UP_TEXT.teamsLabel} className="flex-wrap justify-start">
               {shownTeams.map((t) => (
                 <Button
                   key={t.id}
@@ -191,7 +191,7 @@ export const CatchUp: React.FC<Props> = ({
                 </Button>
               ))}
             </ButtonGroup>
-            <ButtonGroup aria-label={CATCH_UP_TEXT.sortLabel}>
+            <ButtonGroup aria-label={CATCH_UP_TEXT.sortLabel} className="flex-wrap justify-start">
               {(['mentions', 'recent'] as const).map((by) => (
                 <Button
                   key={by}

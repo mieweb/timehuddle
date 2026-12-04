@@ -107,6 +107,22 @@ describe('NoticeActions', () => {
     expect(notificationApi.respondToJoinRequest).toHaveBeenLastCalledWith('n1', 'decline');
   });
 
+  it('calls a join request answered only when it is gone, not when the lookup merely failed', async () => {
+    vi.mocked(notificationApi.getJoinRequestPreview).mockRejectedValueOnce(
+      new Error('Request not found'),
+    );
+    const gone = show(note({ type: 'team-join-request' }));
+    await screen.findByText('Already answered');
+    gone.unmount();
+
+    vi.mocked(notificationApi.getJoinRequestPreview).mockRejectedValueOnce(
+      new Error('Internal server error'),
+    );
+    show(note({ type: 'team-join-request' }));
+    await screen.findByRole('button', { name: /approve/i });
+    expect(screen.queryByText('Already answered')).toBeNull();
+  });
+
   it('offers a shift reminder’s buttons while its shift is open and unanswered', async () => {
     team.activeClockEvent = { id: 'e1', shiftReminderResponse: null };
     show(note({ type: 'shift-end-reminder', clockEventId: 'e1' }));

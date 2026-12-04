@@ -1138,8 +1138,11 @@ export default function Huddle() {
   // while it is open. A notification topic takes no posts: it is only read.
   const activeConversationId = activeConversation?.id;
   useEffect(() => {
-    if (onScreen && activeConversationId) markConversationRead(activeConversationId);
-  }, [onScreen, activeConversationId, markConversationRead]);
+    // Not while Catch up is open: its cards are what is being read, one at a time.
+    if (onScreen && !catchUpOpen && activeConversationId) {
+      markConversationRead(activeConversationId);
+    }
+  }, [onScreen, catchUpOpen, activeConversationId, markConversationRead]);
   const noticeOpen = isNoticeConversationId(activeConversationId);
   // The topic behind the open thread, when it is one (Conversation grouping).
   const activeTopicId = topicIdOfThread(activeConversation?.id);

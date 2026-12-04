@@ -102,7 +102,7 @@ const ActionBar: React.FC<BarProps> = ({ pending, outcome, actions, busy, error,
     )}
     {pending &&
       (children ?? (
-        <ButtonGroup aria-label={ACTION_TEXT.group}>
+        <ButtonGroup aria-label={ACTION_TEXT.group} className="justify-start">
           {actions.map(({ label, variant, onClick }) => (
             <Button key={label} size="sm" variant={variant} onClick={onClick} disabled={busy}>
               {label}
@@ -162,7 +162,7 @@ const TimesheetRequestActions: React.FC<{ requestId: string }> = ({ requestId })
         disabled={busy}
         onChange={(e) => setNote(e.target.value)}
       />
-      <ButtonGroup aria-label={ACTION_TEXT.group}>
+      <ButtonGroup aria-label={ACTION_TEXT.group} className="justify-start">
         <Button size="sm" variant="outline" onClick={() => setDeclining(false)} disabled={busy}>
           {ACTION_TEXT.cancel}
         </Button>
@@ -193,7 +193,9 @@ const JoinRequestActions: React.FC<{ notificationId: string }> = ({ notification
     notificationApi
       .getJoinRequestPreview(notificationId)
       .then((preview) => setProcessed(preview.alreadyProcessed))
-      .catch(() => setProcessed(true));
+      // Gone (answered, and its row deleted) is an outcome; any other failure is not, so the
+      // buttons stay and the answer is tried.
+      .catch((e) => setProcessed(e instanceof Error && /not[-\s]?found/i.test(e.message)));
   }, [notificationId]);
 
   const respond = (action: 'approve' | 'decline') =>
