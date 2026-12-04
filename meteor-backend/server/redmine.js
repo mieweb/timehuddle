@@ -478,7 +478,9 @@ export async function ownRedmineOnlyByIssue(userId) {
     const byIssue = new Map();
     for (const entry of entries) {
       if (!entry.issueId || pushed.has(entry.id)) continue;
-      byIssue.set(entry.issueId, (byIssue.get(entry.issueId) ?? 0) + Math.round(entry.hours * 3600));
+      // Redmine keeps whole minutes but reports them as two-decimal hours.
+      const seconds = Math.round(entry.hours * 60) * 60;
+      byIssue.set(entry.issueId, (byIssue.get(entry.issueId) ?? 0) + seconds);
     }
     return { host: hostOf(account.baseUrl), byIssue };
   } catch {

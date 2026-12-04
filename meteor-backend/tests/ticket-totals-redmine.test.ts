@@ -55,6 +55,11 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
     { id: 50_001, issue: { id: Number(ROUNDED_ISSUE) }, hours: 0.5, comments: 'Patient Jane Doe' },
     { id: SENT_ENTRY, issue: { id: Number(ROUNDED_ISSUE) }, hours: 0.25 },
     { id: 50_003, issue: { id: Number(REDMINE_ONLY_ISSUE) }, hours: 0.25 },
+    { id: 50_010, issue: { id: Number(REDMINE_ONLY_ISSUE) }, hours: 0.02 },
+    { id: 50_011, issue: { id: Number(REDMINE_ONLY_ISSUE) }, hours: 0.02 },
+    { id: 50_012, issue: { id: Number(REDMINE_ONLY_ISSUE) }, hours: 0.02 },
+    { id: 50_013, issue: { id: Number(REDMINE_ONLY_ISSUE) }, hours: 0.02 },
+    { id: 50_014, issue: { id: Number(REDMINE_ONLY_ISSUE) }, hours: 0.02 },
   ];
 
   function startRedmine(): Promise<Server> {
@@ -248,8 +253,9 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
       [`redmine:${ROUNDED_ISSUE}`]: 15 * 60 + 30 * 60,
       // 7m that went to the issue rounds to 15m; the 3m before the link stays exact.
       [`huddle:${linkedTicketId}`]: 15 * 60 + 3 * 60,
-      // No TimeHuddle time: only the 15m logged on its issue in Redmine.
-      [`huddle:${redmineOnlyTicketId}`]: 15 * 60,
+      // No TimeHuddle time: 15m logged on its issue in Redmine, and five
+      // one-minute entries Redmine reports as 0.02 h each, which are 5m, not 6m.
+      [`huddle:${redmineOnlyTicketId}`]: 20 * 60,
     });
   });
 
@@ -270,6 +276,6 @@ describe.skipIf(!KEY || !BASE_URL)('logged time where it meets Redmine (#916)', 
   it("gives a ticket's page the same total as its row", async () => {
     expect((await total(ROUNDED_ISSUE, 'redmine')).result).toEqual({ totalSeconds: 45 * 60 });
     expect((await total(linkedTicketId, 'huddle')).result).toEqual({ totalSeconds: 18 * 60 });
-    expect((await total(redmineOnlyTicketId, 'huddle')).result).toEqual({ totalSeconds: 15 * 60 });
+    expect((await total(redmineOnlyTicketId, 'huddle')).result).toEqual({ totalSeconds: 20 * 60 });
   });
 });
