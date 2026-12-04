@@ -129,6 +129,8 @@ const isMention = (n: Notification, teamId: string | null) => {
 interface Options {
   /** The picked team; null in Personal, which has no notification topics. */
   teamId: string | null;
+  /** Every team the user has a chip for; unread naming any other team goes to "Not tied to a team". */
+  teamIds: string[];
   naming?: TicketNaming;
   /** The inbox's own conversations, as Huddle lists them. */
   conversations: SuperChatConversation[];
@@ -142,7 +144,14 @@ interface Options {
  * their own, listed beside the real conversations; a notification about a post counts as
  * unread on the conversation holding it. Opening either one marks its notifications read.
  */
-export function useNotificationTopics({ teamId, naming, conversations, posts, query }: Options) {
+export function useNotificationTopics({
+  teamId,
+  teamIds,
+  naming,
+  conversations,
+  posts,
+  query,
+}: Options) {
   const { notifications, markRead } = useNotificationInbox();
   const topics = useMemo(
     () => (teamId ? groupVirtualTopics(notifications, teamId) : []),
@@ -251,10 +260,10 @@ export function useNotificationTopics({ teamId, naming, conversations, posts, qu
       ...pageCard(
         NO_TEAM_CARD_ID,
         NOTICE_TEXT.noTeam,
-        unreadOnly.filter((n) => !textOf(n.data?.teamId)),
+        unreadOnly.filter((n) => !teamIds.includes(textOf(n.data?.teamId) ?? '')),
       ),
     ];
-  }, [listed, unreadBy, notifications, teamId]);
+  }, [listed, unreadBy, notifications, teamId, teamIds]);
 
   return { conversations: listed, markConversationRead, cards };
 }

@@ -76,7 +76,7 @@ function Harness(props: Props) {
   const [open, setOpen] = React.useState(false);
   return (
     <>
-      <CatchUpButton teamId={props.teamId} onClick={() => setOpen(true)} />
+      <CatchUpButton teamId={props.teamId} teamIds={['t1', 't2']} onClick={() => setOpen(true)} />
       <CatchUp {...props} open={open} onOpenChange={setOpen} />
     </>
   );
@@ -136,12 +136,14 @@ describe('CatchUp', () => {
     vi.useRealTimers();
   });
 
-  it('counts the picked team on its button, and everything in Personal', () => {
-    const { unmount } = render(<CatchUpButton teamId="t2" onClick={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Catch up, 1 unread' })).toBeTruthy();
+  it('counts the picked team and unread in no team on its button, and everything in Personal', () => {
+    inbox.unread = { total: 7, byTeam: { t1: 2, t2: 1 } };
+    const teamIds = ['t1', 't2'];
+    const { unmount } = render(<CatchUpButton teamId="t2" teamIds={teamIds} onClick={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Catch up, 5 unread' })).toBeTruthy();
     unmount();
-    render(<CatchUpButton teamId={null} onClick={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'Catch up, 3 unread' })).toBeTruthy();
+    render(<CatchUpButton teamId={null} teamIds={teamIds} onClick={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Catch up, 7 unread' })).toBeTruthy();
   });
 
   it('shows one card at a time, mentions first, and re-sorts on Recent', () => {

@@ -426,6 +426,12 @@ export default function Huddle() {
       }),
     );
   const teamOptions = teams.filter((t) => !t.isPersonal && isTeamMember(t, user?.id ?? null));
+  // Catch up follows the bell, which counts every organization, so its team chips do too.
+  const catchUpTeams = useMemo(
+    () => allTeams.filter((t) => !t.isPersonal && isTeamMember(t, user?.id ?? null)),
+    [allTeams, user?.id],
+  );
+  const catchUpTeamIds = useMemo(() => catchUpTeams.map((t) => t.id), [catchUpTeams]);
   const teamPickerValue = scope === 'me' ? PERSONAL_VIEW : (selectedTeamId ?? '');
   const teamPickerLabel =
     scope === 'me'
@@ -835,6 +841,7 @@ export default function Huddle() {
     cards: catchUpCards,
   } = useNotificationTopics({
     teamId: scope === 'team' ? selectedTeamId : null,
+    teamIds: catchUpTeamIds,
     naming: allTeams.find((t) => t.id === postingTeamId),
     conversations: postConversations,
     posts: activePosts,
@@ -1630,7 +1637,7 @@ export default function Huddle() {
           open={catchUpOpen}
           onOpenChange={setCatchUpOpen}
           cards={catchUpCards}
-          teams={teamOptions}
+          teams={catchUpTeams}
           teamId={scope === 'team' ? selectedTeamId : null}
           onTeamChange={selectTeamView}
           onOpenConversation={(id) => openConversation(id)}
@@ -1951,6 +1958,7 @@ export default function Huddle() {
                   <div className="huddle-conversation-actions flex items-center gap-1">
                     <CatchUpButton
                       teamId={scope === 'team' ? selectedTeamId : null}
+                      teamIds={catchUpTeamIds}
                       onClick={() => setCatchUpOpen(true)}
                     />
                     {lockedWorkday && (

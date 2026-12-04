@@ -26,7 +26,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { NoticeActions, noticeActionsMedia } from '../notifications/NoticeActions';
 import { formatReceivedTime } from '../notifications/notificationTimes';
-import { useNotificationInbox } from '../notifications/NotificationInboxContext';
+import { useNotificationInbox, type UnreadCount } from '../notifications/NotificationInboxContext';
 import type { CatchUpCard } from './useNotificationTopics';
 
 export const UNDO_WINDOW_MS = 5000;
@@ -60,6 +60,13 @@ export const CATCH_UP_TEXT = {
 } as const;
 
 type SortBy = 'mentions' | 'recent';
+
+/**
+ * Unread that no team chip holds: it names no team, or a team the user has no chip for.
+ * The "Not tied to a team" card carries it, and the Catch up button counts it.
+ */
+export const unreadOutsideTeams = (unread: UnreadCount, teamIds: string[]) =>
+  unread.total - teamIds.reduce((sum, id) => sum + (unread.byTeam[id] ?? 0), 0);
 
 interface Props {
   /** Owned by the page: the controls the button sits in move when the feed loads, and the dialog must not close with them. */
@@ -176,7 +183,10 @@ export const CatchUp: React.FC<Props> = ({
   const countOf = (id: string) => unread.byTeam[id] ?? 0;
   const teamName = teams.find((t) => t.id === teamId)?.name ?? '';
   // Unread notifications that name no team at all, so no team's cards hold them.
-  const noTeamCount = unread.total - Object.values(unread.byTeam).reduce((sum, n) => sum + n, 0);
+  const noTeamCount = unreadOutsideTeams(
+    unread,
+    teams.map((t) => t.id),
+  );
   const nextTeam = teams.find((t) => t.id !== teamId && countOf(t.id) > 0);
   const shownTeams = teams.filter((t) => t.id === teamId || countOf(t.id) > 0);
 
@@ -356,13 +366,16 @@ export const CatchUp: React.FC<Props> = ({
   );
 };
 
-/** The button that opens Catch up, with the picked team's unread (the total in Personal). */
-export const CatchUpButton: React.FC<{ onClick: () => void; teamId: string | null }> = ({
-  onClick,
-  teamId,
-}) => {
+/** The button that opens Catch up: the picked team's unread plus what is in no team (all of it in Personal). */
+export const CatchUpButton: React.FC<{
+  onClick: () => void;
+  teamId: string | null;
+  teamIds: string[];
+}> = ({ onClick, teamId, teamIds }) => {
   const { unread: all } = useNotificationInbox();
-  const unread = { total: teamId ? (all.byTeam[teamId] ?? 0) : all.total };
+  const unread = {
+    total: teamId ? (all.byTeam[teamId] ?? 0) + unreadOutsideTeams(all, teamIds) : all.total,
+  };
   return (
     <Button
       variant="outline"

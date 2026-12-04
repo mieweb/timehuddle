@@ -47,6 +47,7 @@ function render(over: Partial<Parameters<typeof useNotificationTopics>[0]> = {})
   return renderHook(() =>
     useNotificationTopics({
       teamId: 't1',
+      teamIds: ['t1', 't2'],
       conversations: [],
       posts: [],
       query: '',
@@ -158,5 +159,12 @@ describe('useNotificationTopics', () => {
       expect(cards).toHaveLength(1);
       expect(cards[0]).toMatchObject({ page: true, unread: [noTeam] });
     }
+  });
+
+  it('puts unread naming a team with no chip there too, so the bell count is reachable', () => {
+    const stranger = note({ type: 'brand-new-type', teamId: 'gone' });
+    inbox.notifications = [stranger];
+    const { cards } = render().result.current;
+    expect(cards[0]).toMatchObject({ page: true, unread: [stranger] });
   });
 });
