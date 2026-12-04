@@ -2528,7 +2528,7 @@ export type PulseDestination =
   | { kind: 'post' }
   | { kind: 'walkthrough' }
   | { kind: AttachmentKind; id: string }
-  | { kind: 'huddle'; teamId: string }
+  | { kind: 'huddle'; teamId: string; conversationId?: string }
   | { kind: 'clock-plan'; teamId: string; postDate: string }
   | { kind: 'clock-wrapup'; clockEventId: string; postDate: string }
   | { kind: 'timesheet-request'; id: string };

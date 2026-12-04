@@ -15,7 +15,7 @@
  * card, and playing it must load the actual /pulsevault/artifacts/:id URL,
  * not just "some video exists".
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { playPulseVideoCard } from '../fixtures/pulseVideo';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { selectSharedTestTeam } from '../fixtures/team';
@@ -32,6 +32,7 @@ import {
   attachTicket,
   clockOut,
   composerEditor,
+  getUserIdByEmail,
   inboxComposer,
   mediaInput,
   openComposer,
@@ -132,6 +133,79 @@ test.describe('Huddle — a Pulse upload posts itself', () => {
     await page.reload();
     const message = await openPostInInbox(page, name);
     await playPulseVideoCard(message, { videoid });
+  });
+});
+
+/** The caller's posts in a team, over REST. */
+async function huddlePosts(request: APIRequestContext, token: string, teamId: string) {
+  const res = await request.post('/api/huddle_getPosts', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { teamId },
+  });
+  type Post = {
+    content: { text: string };
+    conversationId?: string;
+    attachments?: { url: string }[];
+  };
+  return (await res.json()).result.posts as Post[];
+}
+
+// A Pulse video for a conversation posts into it, private to its members.
+test.describe('Huddle — a Pulse upload to a direct message', () => {
+  test.setTimeout(120000);
+
+  test('lands in the direct message, and only its members can see or send to it', async ({
+    page,
+    browser,
+  }) => {
+    await loginAs(page, TEST_USERS.owner1);
+    const teamId = await selectSharedTestTeam(page);
+    const token = await getSessionToken(page);
+    const memberId = await getUserIdByEmail(TEST_USERS.member1.email);
+    const created = await page.request.post('/api/huddle_conversations_create', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { teamId, kind: 'direct', memberIds: [memberId] },
+    });
+    expect(created.status()).toBe(200);
+    const conversationId = (await created.json()).result.id as string;
+
+    const { videoid, uploadToken } = await reservePulseUpload(page.request, token, {
+      kind: 'huddle',
+      teamId,
+      conversationId,
+    });
+    const name = `Pulse DM ${Date.now()}`;
+    await uploadRealVideoViaApi(page.request, videoid, uploadToken, { name });
+
+    const carriesVideo = (p: { attachments?: { url: string }[] }) =>
+      p.attachments?.some((a) => a.url.includes(videoid)) ?? false;
+    await expect
+      .poll(
+        async () =>
+          (await huddlePosts(page.request, token, teamId)).find(carriesVideo)?.conversationId,
+        {
+          timeout: 30000,
+        },
+      )
+      .toBe(conversationId);
+
+    // A teammate outside the direct message neither sees the post nor can send a Pulse to it.
+    const outsider = await browser.newContext();
+    try {
+      const outsiderPage = await outsider.newPage();
+      await loginAs(outsiderPage, TEST_USERS.member2);
+      const outsiderToken = await getSessionToken(outsiderPage);
+      expect(
+        (await huddlePosts(outsiderPage.request, outsiderToken, teamId)).some(carriesVideo),
+      ).toBe(false);
+      const refused = await outsiderPage.request.post('/api/pulsevault_reserve', {
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        data: { destination: { kind: 'huddle', teamId, conversationId } },
+      });
+      expect(refused.ok()).toBe(false);
+    } finally {
+      await outsider.close();
+    }
   });
 });
 
