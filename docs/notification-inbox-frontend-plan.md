@@ -265,6 +265,18 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 ---
 
+## Changes made after review (PR #931)
+
+Where the build differs from the plan above, or goes past it:
+
+- **Rows and count stay in step.** The inbox loads again whenever its rows and the exact unread count disagree (a read or delete on another device, an answered request, more unread than one load holds), once per disagreement. `getInbox({ withUnread })` returns every older unread too, up to 1000.
+- **Deletes refresh the badge.** Every path that deletes notifications (`deleteMany`, join-request and timesheet answers, `respondShiftReminder`) goes through one `deleteNotifications` helper in `push.js`.
+- **`markManyRead` returns each row's stored read time** (`readAts`), not one time for the batch.
+- **"Agree to Clock Out" is an answer.** The server records `shiftReminderResponse: 'agreed'` with the flag, and the client reads either. Clock out in a topic uses the same `agreeClockout` as the pop-up, never `respondShiftReminder('agree')`.
+- **Catch up** shows one team at a time across every organization, counts the picked team plus unread that no team holds, and shows those in a "Not tied to a team" card that opens the Notifications page. It is also available in the Personal view, replaces the Start huddle button, and keeps a card hidden while its Mark read request is in flight.
+- **No reading in a hidden tab** or while Catch up is open.
+- **Known limits.** The @ marker is not shown on conversation rows (SuperChat has no slot). Android gets a new badge count only with the next push, as a background update after a read needs a store build. Opening a topic marks all its notifications read (D6), not only those scrolled into view.
+
 ## Out of scope (don't build these)
 
 - Storing topics, `topicKey`, `data.conversationId` or any other new field. That's plan #928 (Phase 2).
