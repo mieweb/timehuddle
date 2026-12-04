@@ -2129,6 +2129,17 @@ export const notificationApi = {
   /** Mark all notifications as read. */
   markAllRead: () => wormholeCall<{ ok: boolean; readAt: string }>('notifications.markAllRead', {}),
 
+  /** Mark up to 200 notifications as read (already-read ones keep their first read time). */
+  markManyRead: (ids: string[]) =>
+    wormholeCall<{ ok: boolean; readAt: string }>('notifications.markManyRead', { ids }),
+
+  /** The unread total, exact past the 200 the inbox loads, and its split by team. */
+  unreadCount: () =>
+    wormholeCall<{ total: number; byTeam: Record<string, number> }>(
+      'notifications.unreadCount',
+      {},
+    ),
+
   /** Bulk-delete notifications by ID. */
   deleteMany: (ids: string[]) =>
     wormholeCall<{ deletedCount: number }>('notifications.deleteMany', { ids }),

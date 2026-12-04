@@ -143,12 +143,12 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** `meteor-backend/server/notifications.js`, `main.js`, `src/lib/api.ts` (`notificationApi`).
 
-- [ ] On startup, create the index `{ userId: 1, read: 1 }` named `unread_by_user`, the same way `notification-prefs.js` creates its index in `Meteor.startup`. Log and carry on if it fails; don't crash the server.
-- [ ] Method **`notifications.unreadCount`** returns `{ total, byTeam: { [teamId]: n } }` for the signed-in user, with one aggregation on `{ userId, read: { $ne: true } }` grouped by `data.teamId`. Expose it in `main.js`.
-- [ ] Method **`notifications.markManyRead({ ids })`** marks those ids read **through the existing `markRead` helper**, with filter `{ _id: { $in: ids }, userId }`. Reject an empty or non-array `ids`, cap it at 200, and return `{ ok, readAt }`. Expose it.
-- [ ] Add both to `notificationApi` in `src/lib/api.ts`.
-- [ ] Tests: another user's ids are never touched, and an already-read row keeps its first `readAt`.
-- [ ] Run `db.notifications.getIndexes()` on a local DB and confirm the index exists.
+- [x] On startup, create the index `{ userId: 1, read: 1 }` named `unread_by_user`, the same way `notification-prefs.js` creates its index in `Meteor.startup`. Log and carry on if it fails; don't crash the server.
+- [x] Method **`notifications.unreadCount`** returns `{ total, byTeam: { [teamId]: n } }` for the signed-in user, with one aggregation on `{ userId, read: { $ne: true } }` grouped by `data.teamId`. Expose it in `main.js`.
+- [x] Method **`notifications.markManyRead({ ids })`** marks those ids read **through the existing `markRead` helper**, with filter `{ _id: { $in: ids }, userId }`. Reject an empty or non-array `ids`, cap it at 200, and return `{ ok, readAt }`. Expose it.
+- [x] Add both to `notificationApi` in `src/lib/api.ts`.
+- [x] Tests: another user's ids are never touched, and an already-read row keeps its first `readAt`.
+- [x] Run `db.notifications.getIndexes()` on a local DB and confirm the index exists.
 
 **Rollback:** `db.notifications.dropIndex('unread_by_user')`. Nothing else to undo.
 

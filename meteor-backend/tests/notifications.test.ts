@@ -187,3 +187,81 @@ describe('notification read time', () => {
     expect(await readAtOf(legacy)).toBeUndefined();
   });
 });
+
+// ─── markManyRead and unreadCount (#914) ──────────────────────────────────────
+
+describe('notifications.markManyRead and unreadCount', () => {
+  const OTHER_USER = { name: 'Other Reader', email: 'wh-other-reader@test.dev', password: 'Password1!' };
+  const FIRST_READ = new Date('2026-11-01T16:49:00.000Z');
+  let otherJwt: string;
+  let otherId: string;
+
+  beforeAll(async () => {
+    await purgeUser(OTHER_USER.email);
+    otherJwt = (await createUserAndGetJwt(OTHER_USER)).jwt;
+    otherId = String(
+      (await (await getDb()).collection('users').findOne({ 'emails.address': OTHER_USER.email }))!._id,
+    );
+  }, 30000);
+
+  afterAll(() => purgeUser(OTHER_USER.email));
+
+  async function seed(
+    owner: string,
+    rows: Array<{ read: boolean; readAt?: Date; teamId?: string }>,
+  ) {
+    const db = await getDb();
+    await db.collection('notifications').deleteMany({ userId: owner, 'data.type': 'many-test' });
+    const docs = rows.map(({ teamId, ...row }) => ({
+      ...row,
+      _id: new ObjectId(),
+      userId: owner,
+      title: 'many',
+      body: '',
+      data: { type: 'many-test', ...(teamId ? { teamId } : {}) },
+      createdAt: new Date(),
+    }));
+    await db.collection('notifications').insertMany(docs);
+    return docs.map((d) => String(d._id));
+  }
+  const stored = async (id: string) =>
+    (await (await getDb()).collection('notifications').findOne({ _id: new ObjectId(id) }))!;
+
+  it('marks the given ids read, and never touches another user’s', async () => {
+    const [mine] = await seed(userId, [{ read: false }]);
+    const [theirs] = await seed(otherId, [{ read: false }]);
+    const res = await wormhole<{ readAt: string }>('notifications.markManyRead', { ids: [mine, theirs] }, userJwt);
+    expect(res.ok).toBe(true);
+    expect((await stored(mine)).read).toBe(true);
+    expect((await stored(theirs)).read).toBe(false);
+  });
+
+  it('keeps the first read time of a row that was already read', async () => {
+    const [unread, readElsewhere] = await seed(userId, [
+      { read: false },
+      { read: true, readAt: FIRST_READ },
+    ]);
+    const res = await wormhole<{ readAt: string }>('notifications.markManyRead', { ids: [unread, readElsewhere] }, userJwt);
+    expect((await stored(unread)).readAt.toISOString()).toBe(res.result.readAt);
+    expect((await stored(readElsewhere)).readAt).toEqual(FIRST_READ);
+  });
+
+  it('rejects an empty list and more than 200 ids', async () => {
+    expect((await wormhole('notifications.markManyRead', { ids: [] }, userJwt)).ok).toBe(false);
+    const tooMany = Array.from({ length: 201 }, () => String(new ObjectId()));
+    expect((await wormhole('notifications.markManyRead', { ids: tooMany }, userJwt)).ok).toBe(false);
+  });
+
+  it('counts unread rows in total and by team, ignoring read rows and other users', async () => {
+    await (await getDb()).collection('notifications').deleteMany({ userId });
+    await seed(userId, [
+      { read: false, teamId: 't1' },
+      { read: false, teamId: 't1' },
+      { read: false, teamId: 't2' },
+      { read: false },
+      { read: true, teamId: 't1' },
+    ]);
+    const res = await wormhole<{ total: number; byTeam: Record<string, number> }>('notifications.unreadCount', {}, userJwt);
+    expect(res.result).toEqual({ total: 4, byTeam: { t1: 2, t2: 1 } });
+  });
+});

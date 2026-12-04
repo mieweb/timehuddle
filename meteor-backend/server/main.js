@@ -2392,6 +2392,22 @@ Meteor.startup(async () => {
     inputSchema: { type: 'object', properties: {} },
   });
 
+  Wormhole.expose('notifications.markManyRead', {
+    description: 'Mark up to 200 notifications as read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Notification IDs' },
+      },
+      required: ['ids'],
+    },
+  });
+
+  Wormhole.expose('notifications.unreadCount', {
+    description: "Count the current user's unread notifications, in total and per team",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
   Wormhole.expose('notifications.deleteMany', {
     description: 'Delete multiple notifications',
     inputSchema: {

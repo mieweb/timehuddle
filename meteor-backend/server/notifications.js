@@ -26,6 +26,20 @@ function toId(id) {
 }
 
 const INBOX_LIMIT = 200;
+const MARK_MANY_LIMIT = 200;
+
+// Serves the unread count, which asks for one user's unread rows.
+async function ensureNotificationIndexes() {
+  await rawDb().collection('notifications').createIndex({ userId: 1, read: 1 }, { name: 'unread_by_user' });
+}
+
+Meteor.startup(async () => {
+  try {
+    await ensureNotificationIndexes();
+  } catch (error) {
+    console.error('[notifications] failed to create indexes:', error);
+  }
+});
 
 // Stamps readAt only on the first read, so reopening a notification keeps its read time.
 // Returns the time stamped on the rows that were still unread.
@@ -89,6 +103,31 @@ Meteor.methods({
     const userId = identity.userId;
     const readAt = await markRead({ userId });
     return { ok: true, readAt: readAt.toISOString() };
+  },
+
+  async 'notifications.markManyRead'({ ids }) {
+    const identity = await requireIdentity(this);
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MARK_MANY_LIMIT) {
+      throw new Meteor.Error('bad-request', `ids must be 1 to ${MARK_MANY_LIMIT} notification ids`);
+    }
+    const readAt = await markRead({ _id: { $in: ids.map(toId) }, userId: identity.userId });
+    return { ok: true, readAt: readAt.toISOString() };
+  },
+
+  // The user's unread total and its split by team, exact even past the 200 the inbox loads.
+  async 'notifications.unreadCount'() {
+    const identity = await requireIdentity(this);
+    const groups = await rawDb().collection('notifications').aggregate([
+      { $match: { userId: identity.userId, read: { $ne: true } } },
+      { $group: { _id: '$data.teamId', count: { $sum: 1 } } },
+    ]).toArray();
+    const byTeam = {};
+    let total = 0;
+    for (const { _id: teamId, count } of groups) {
+      total += count;
+      if (teamId) byTeam[teamId] = count;
+    }
+    return { total, byTeam };
   },
 
   async 'notifications.deleteMany'({ ids }) {
