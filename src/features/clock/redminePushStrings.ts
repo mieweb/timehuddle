@@ -11,6 +11,14 @@ import type { RedmineTimeEntryPushOutcome } from '../../lib/api';
  */
 export const REDMINE_TIME_SENT_EVENT = 'redmine:time-sent';
 
+/**
+ * Tells open screens a ticket's time changed (#916): "Never send" lowers its
+ * logged time, and a send turns "not sent yet" into "Sent" in its Activity.
+ */
+export function refreshTicketTimes() {
+  window.dispatchEvent(new CustomEvent('tickets:refetch'));
+}
+
 /** The server's `MAX_COMMENT_LENGTH`: the longest comment Redmine accepts on a time entry. */
 export const REDMINE_COMMENT_MAX_LENGTH = 1024;
 
