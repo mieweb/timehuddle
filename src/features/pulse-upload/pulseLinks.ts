@@ -10,7 +10,7 @@
  * exported from its server entry points; pulseLinks.test.ts holds the two to
  * the same link, with and without the hints and the way back.
  */
-import { TIMECORE_BASE_URL, type PulseReservation } from '../../lib/api';
+import { TIMECORE_BASE_URL, type PulseDestination, type PulseReservation } from '../../lib/api';
 import { openInAppUrl } from '../../lib/appLinks';
 
 /**
@@ -103,17 +103,25 @@ const HUDDLE_CONVERSATION_RE = /^conversation:[a-f0-9]{24}$/i;
 
 /**
  * The page a link opened on this phone says to come back to: where the person
- * is, the team it is scoped to (`?team=`, see src/ui/ROUTING.md), and in
- * Huddle the conversation the video posts to, so coming back opens it again.
- * Every other query param is view state (a search, a filter) and stays here:
- * the link travels in clear.
+ * is, and its scope (see src/ui/ROUTING.md): the team (`?team=`) and Huddle's
+ * Personal view (`?view=me`). In Huddle it also names the conversation the
+ * video posts to (the upload's, which may not be the one being read), so
+ * coming back opens it. Every other query param is view state (a search, a
+ * filter) and stays here: the link travels in clear.
  */
-export function pulseReturnPath({ pathname, search }: { pathname: string; search: string }) {
+export function pulseReturnPath(
+  { pathname, search }: { pathname: string; search: string },
+  destination?: PulseDestination,
+) {
   const params = new URLSearchParams(search);
   const kept = new URLSearchParams();
   const team = params.get('team');
   if (team) kept.set('team', team);
-  const conversation = params.get('conversation');
+  if (params.get('view') === 'me') kept.set('view', 'me');
+  const conversation =
+    destination?.kind === 'huddle' && destination.conversationId
+      ? `conversation:${destination.conversationId}`
+      : params.get('conversation');
   if (conversation && HUDDLE_CONVERSATION_RE.test(conversation)) {
     kept.set('conversation', conversation);
   }

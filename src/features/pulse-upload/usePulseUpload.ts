@@ -279,10 +279,13 @@ export function usePulseUpload(
   const adopt = useCallback(
     (reservation: Reservation, fromFile: boolean): LiveLink => {
       let returnTo: string | { nativePath: string } | undefined;
+      // Back to where the video goes, which may not be the thread being read.
+      const returnPath = () =>
+        pulseReturnPath(window.location, JSON.parse(destinationKey) as PulseDestination);
       if (isNativeApp()) {
-        returnTo = { nativePath: pulseReturnPath(window.location) };
+        returnTo = { nativePath: returnPath() };
       } else if (onPhoneBrowser) {
-        returnTo = absoluteAppUrl(pulseReturnPath(window.location));
+        returnTo = absoluteAppUrl(returnPath());
       }
       const next: LiveLink = {
         ...reservation,

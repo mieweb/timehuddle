@@ -210,6 +210,27 @@ describe('pulseReturnPath', () => {
     ).toBe('/app/huddle?team=t1');
   });
 
+  it('names the conversation the video goes to, even when another is being read', () => {
+    const reading = 'a'.repeat(24);
+    const posting = 'b'.repeat(24);
+    expect(
+      pulseReturnPath(
+        { pathname: '/app/huddle', search: `?team=t1&conversation=conversation%3A${reading}` },
+        { kind: 'huddle', teamId: 't1', conversationId: posting },
+      ),
+    ).toBe(`/app/huddle?team=t1&conversation=conversation%3A${posting}`);
+  });
+
+  it("keeps Huddle's Personal view, so the conversation opens in the same scope", () => {
+    const id = 'c'.repeat(24);
+    expect(
+      pulseReturnPath(
+        { pathname: '/app/huddle', search: `?team=t1&view=me&conversation=conversation%3A${id}` },
+        { kind: 'huddle', teamId: 'personal', conversationId: id },
+      ),
+    ).toBe(`/app/huddle?team=t1&view=me&conversation=conversation%3A${id}`);
+  });
+
   it('never names another site', () => {
     expect(pulseReturnPath({ pathname: '//evil.example/app', search: '' })).toBe(
       '/evil.example/app',
