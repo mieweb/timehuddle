@@ -37,6 +37,7 @@ import { CircleUser, ClipboardCopy, ClipboardX, Pin, PinOff } from 'lucide-react
 import React, { useCallback } from 'react';
 
 import { timeAgo } from '../../lib/date';
+import { formatLoggedTime } from '../../lib/timeUtils';
 import { useCopyLink } from '../../lib/useCopyLink';
 import { useRouter } from '../../ui/router';
 import { RowListItem } from '../../ui/RowList';
@@ -44,6 +45,7 @@ import { TimePill } from '../../ui/TimePill';
 import { TimerToggleButton } from '../../ui/TimerToggleButton';
 
 import { ticketTimerText } from '../timers/ticketTimerStrings';
+import { timeLogText } from '../timers/timeLogStrings';
 
 import { BoardToggleButton } from './BoardToggleButton';
 import { FilterDropdown } from './FilterDropdown';
@@ -81,6 +83,8 @@ export interface TicketRowProps {
   pinned?: boolean;
   /** Offered on My Board only: puts the ticket in Pinned, or back in the rest (#884). */
   onTogglePin?: (ticket: UnifiedTicket) => void;
+  /** The viewer's own time already on the ticket, in seconds: shown as a chip (#916). */
+  loggedSeconds?: number;
   onEditRequest: (ticket: UnifiedTicket) => void;
   onDeleteRequest: (ticket: UnifiedTicket) => void;
   onChangeStatusRequest: (ticket: UnifiedTicket) => void;
@@ -136,6 +140,7 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   hideBoardButton = false,
   pinned = false,
   onTogglePin,
+  loggedSeconds = 0,
   onEditRequest,
   onDeleteRequest,
   onChangeStatusRequest,
@@ -160,6 +165,7 @@ export const TicketRow: React.FC<TicketRowProps> = ({
   // Starting a timer puts the ticket on My Board, so off the board the button
   // says it will: in its name, and in its tooltip.
   const addsToBoard = boardKnown && !onBoard && !isTimerRunning;
+  const logged = formatLoggedTime(loggedSeconds);
   const leading = (
     <>
       {selecting && (
@@ -225,6 +231,16 @@ export const TicketRow: React.FC<TicketRowProps> = ({
         >
           {timeAgo(updatedAt)}
         </time>
+      )}
+      {logged && (
+        <Badge
+          variant="outline"
+          size="sm"
+          className="ticket-row-logged min-h-5 py-0 font-mono tabular-nums text-muted-foreground"
+          aria-label={timeLogText.totalBadgeLabel(logged)}
+        >
+          {logged}
+        </Badge>
       )}
     </span>
   );

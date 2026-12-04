@@ -2247,6 +2247,23 @@ Meteor.startup(async () => {
       required: ['ticketId'],
     },
   });
+  Wormhole.expose('timers.getTicketTotals', {
+    description: "The caller's own total closed seconds on each of several tickets, of any source",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tickets: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { source: { type: 'string' }, ticketId: { type: 'string' } },
+            required: ['source', 'ticketId'],
+          },
+        },
+      },
+      required: ['tickets'],
+    },
+  });
   Wormhole.expose('timers.createEntry', {
     description: 'Create a WorkItem for a ticket on a given date',
     inputSchema: {

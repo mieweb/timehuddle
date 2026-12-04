@@ -129,7 +129,11 @@ export async function pushLedgerFor(userId, only) {
  */
 export async function pushedEntryIdsFor(userId, ticketId) {
   const rows = await RedmineTimeSyncs.find(
-    { userId, ticketId: String(ticketId), redmineTimeEntryId: { $type: 'number' } },
+    {
+      userId,
+      ...(ticketId == null ? {} : { ticketId: String(ticketId) }),
+      redmineTimeEntryId: { $type: 'number' },
+    },
     { fields: { redmineTimeEntryId: 1 } },
   ).fetchAsync();
   return new Set(rows.map((row) => row.redmineTimeEntryId));

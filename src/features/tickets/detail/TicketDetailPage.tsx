@@ -23,7 +23,7 @@ import {
   Input,
 } from '@mieweb/ui';
 import { SOURCES } from '@timehuddle/ticket-sources';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   activityApi,
@@ -44,6 +44,7 @@ import { useSession } from '../../../lib/useSession';
 import { useTeam } from '../../../lib/TeamContext';
 import { useRefresh } from '../../../lib/RefreshContext';
 import { useCopyLink } from '../../../lib/useCopyLink';
+import { formatLoggedTime } from '../../../lib/timeUtils';
 import { AppPage } from '../../../ui/AppPage';
 import { MarkdownContent } from '../../../ui/MarkdownContent';
 import { NoAccessState, type NoAccessKind } from '../../../ui/NoAccessState';
@@ -51,6 +52,7 @@ import { useRouter } from '../../../ui/router';
 import { UserAvatar } from '../../../ui/UserAvatar';
 import { PRIORITY_OPTIONS } from '../huddleTicketOptions';
 import { settingsPath } from '../../settings/settingsSections';
+import { timeLogText } from '../../timers/timeLogStrings';
 import { LinkedIssueSection } from '../link/LinkedIssueSection';
 import { ticketLinkText } from '../link/ticketLinkStrings';
 import { huddleTicketRef, invalidateRedmineCache, ticketKey } from '../sources';
@@ -143,6 +145,9 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [activity, setActivity] = useState<ActivityLogItem[]>([]);
   const [sessions, setSessions] = useState<TicketSession[]>([]);
+  // The viewer's own closed time on the ticket, all of it (sessions stop at 100).
+  const [totalSeconds, setTotalSeconds] = useState(0);
+  const loggedTotal = formatLoggedTime(totalSeconds);
   const [idCopied, setIdCopied] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -208,21 +213,35 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
     setDescBase(rebase);
     setRebaseDrafts(false);
   }, [rebaseDrafts, carriedIssue, carriedUpdated]);
+  // The viewer's own time on the ticket: its sessions for the Activity card,
+  // and the total for the header and the timer button. Only the latest read
+  // lands, so another ticket's late answer never shows here.
+  const latestMyTimeRead = useRef(0);
+  const loadMyTime = useCallback(() => {
+    const read = ++latestMyTimeRead.current;
+    return Promise.all([
+      timerApi.getTicketSessions(ticketId, 'huddle'),
+      timerApi.getTicketTotal(ticketId, 'huddle'),
+    ])
+      .then(([mySessions, myTotal]) => {
+        if (read !== latestMyTimeRead.current) return;
+        setSessions(mySessions);
+        setTotalSeconds(myTotal);
+      })
+      .catch(() => {});
+  }, [ticketId]);
   useEffect(() => {
     void loadLock();
     const onRefetch = () => {
       void loadLock();
       void reloadOutside();
       // The session that just started or stopped belongs in the activity list.
-      void timerApi
-        .getTicketSessions(ticketId, 'huddle')
-        .then(setSessions)
-        .catch(() => {});
+      void loadMyTime();
     };
     // Fired when the viewer's own timer starts or stops.
     window.addEventListener('tickets:refetch', onRefetch);
     return () => window.removeEventListener('tickets:refetch', onRefetch);
-  }, [loadLock, reloadOutside, linkedIssueId, ticketId]);
+  }, [loadLock, reloadOutside, loadMyTime, linkedIssueId]);
   useBackgroundRefresh(loadLock);
   // The carried issue changes in its source with nothing to tell us, so it is
   // read again on return to the tab and every few minutes, but not while an
@@ -240,15 +259,16 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
     setLoading(true);
     setError(null);
     setUnavailable(null);
+    setSessions([]);
+    setTotalSeconds(0);
+    void loadMyTime();
     Promise.all([
       ticketApi.getTicket(ticketId),
       activityApi.getTicketActivity(ticketId, 50).catch(() => ({ events: [] })),
-      timerApi.getTicketSessions(ticketId, 'huddle').catch(() => []),
     ])
-      .then(([t, a, s]) => {
+      .then(([t, a]) => {
         setTicket(t);
         setActivity(a.events);
-        setSessions(s);
         setTitleDraft(t.title);
         setDescDraft(t.description ?? '');
       })
@@ -258,20 +278,19 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
         else setUnavailable(kind);
       })
       .finally(() => setLoading(false));
-  }, [ticketId]);
+  }, [ticketId, loadMyTime]);
 
   useRefresh(
     React.useCallback(async () => {
       setLoading(true);
       try {
-        const [t, a, s] = await Promise.all([
+        const [t, a] = await Promise.all([
           ticketApi.getTicket(ticketId),
           activityApi.getTicketActivity(ticketId, 50).catch(() => ({ events: [] })),
-          timerApi.getTicketSessions(ticketId, 'huddle').catch(() => []),
+          loadMyTime(),
         ]);
         setTicket(t);
         setActivity(a.events);
-        setSessions(s);
         void loadLock();
         void reloadOutside();
       } catch {
@@ -279,7 +298,7 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
       } finally {
         setLoading(false);
       }
-    }, [ticketId, loadLock, reloadOutside]),
+    }, [ticketId, loadLock, reloadOutside, loadMyTime]),
   );
 
   // Load team members once we have the teamId
@@ -639,6 +658,7 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
             sourceId="huddle"
             id={ticket.id}
             title={title}
+            loggedSeconds={totalSeconds}
             linkedKey={
               ticket.linkedIssue
                 ? ticketKey(ticket.linkedIssue.source, ticket.linkedIssue.id)
@@ -693,6 +713,16 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
                 </Badge>
               )}
             </>
+          )}
+          {loggedTotal && (
+            <Badge
+              variant="outline"
+              size="sm"
+              className="ticket-time-total"
+              aria-label={timeLogText.totalBadgeLabel(loggedTotal)}
+            >
+              {timeLogText.totalBadge(loggedTotal)}
+            </Badge>
           )}
           <span className="text-xs text-neutral-400">
             Opened {formatDate(ticket.createdAt)} by {creatorName}

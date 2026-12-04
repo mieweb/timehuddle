@@ -79,6 +79,7 @@ import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
+import { sessionSecondsByTicket, withTicketTimes } from './wrapUpTimes';
 import { RecentSessionsPanel } from './RecentSessionsPanel';
 import { RedminePushPanel } from './RedminePushPanel';
 import { TodayPlan } from './TodayPlan';
@@ -869,14 +870,18 @@ export const ClockPage: React.FC = () => {
         // shows the session's state, which its text doesn't hold. The running
         // ticket's is as just answered, which the plan read here may not show yet.
         const answered = running.ticket;
-        const textToSave = withChecks(
-          editorNeverSawPlan && !trimmed.includes(planText) && !trimmed.includes(shownPlan)
-            ? `${planText}\n\n${trimmed}`
-            : trimmed,
-          (identity) =>
-            answered && 'ticketId' in identity && identity.ticketId === answered.ticketId
-              ? answered.checked
-              : planEditor.checkedOf(identity),
+        // Each ticket's line ends with its time this session (#916).
+        const textToSave = withTicketTimes(
+          withChecks(
+            editorNeverSawPlan && !trimmed.includes(planText) && !trimmed.includes(shownPlan)
+              ? `${planText}\n\n${trimmed}`
+              : trimmed,
+            (identity) =>
+              answered && 'ticketId' in identity && identity.ticketId === answered.ticketId
+                ? answered.checked
+                : planEditor.checkedOf(identity),
+          ),
+          sessionSecondsByTicket(sessionPlan.plan?.items ?? [], at),
         );
         // Mentions a plan only attached (posted before plans linked them, so
         // no `@Name` in its text) were never shown, so stay — like tickets below.
@@ -933,7 +938,10 @@ export const ClockPage: React.FC = () => {
         if (!gateTeamId) throw new Error(clockText.noWrapUpTeam);
         await huddleApi.createPost({
           teamId: gateTeamId,
-          content: { text: `**Wrap-up:** ${trimmed}`, mentions: mentionUserIds },
+          content: {
+            text: `**Wrap-up:** ${withTicketTimes(trimmed, sessionSecondsByTicket(sessionPlan.plan?.items ?? [], at))}`,
+            mentions: mentionUserIds,
+          },
           postDate: toDateString(new Date()),
           clockEventId: activeClockEvent.id,
           wrapUp: true,

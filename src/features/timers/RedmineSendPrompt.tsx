@@ -44,6 +44,7 @@ import {
   BLOCKED_TEXT,
   REDMINE_COMMENT_MAX_LENGTH,
   REDMINE_TIME_SENT_EVENT,
+  refreshTicketTimes,
   asClock,
   entryCardText,
   failureText,
@@ -118,6 +119,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ time, onDo
   const finish = () => {
     // The push dialog's summary is now out of date, whichever way this went.
     window.dispatchEvent(new CustomEvent(REDMINE_TIME_SENT_EVENT));
+    refreshTicketTimes();
     onDone();
   };
 

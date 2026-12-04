@@ -441,6 +441,81 @@ describe('timers (wormhole)', () => {
     }
   });
 
+  it('totals the caller’s own time on several tickets at once (#916)', async () => {
+    const db = await getDb();
+    const [first, second, untouched] = [1, 2, 3].map(() => new ObjectId().toHexString());
+    const otherUserId = 'wh-timer-other-user-totals';
+    const date = new Date().toISOString().split('T')[0];
+    const insertClosedSession = async (
+      ownerId: string,
+      ticketId: string,
+      seconds: number,
+      { source = 'huddle', redmineIssueId }: { source?: string; redmineIssueId?: string } = {},
+    ) => {
+      const workItemId = new ObjectId();
+      await db.collection('workitems').insertOne({
+        _id: workItemId,
+        userId: ownerId,
+        ticketId,
+        source,
+        date,
+      });
+      await db.collection('timers').insertOne({
+        userId: ownerId,
+        workItemId: workItemId.toHexString(),
+        startTime: Date.now() - seconds * 1000,
+        endTime: Date.now(),
+        durationSeconds: seconds,
+        ...(redmineIssueId ? { redmineIssueId } : {}),
+      });
+    };
+
+    try {
+      await insertClosedSession(userId, first, 120);
+      await insertClosedSession(userId, first, 60);
+      await insertClosedSession(userId, second, 300);
+      await insertClosedSession(otherUserId, second, 3600);
+
+      const res = await wormhole<{ totals: Record<string, number> }>(
+        'timers.getTicketTotals',
+        { tickets: [first, second, untouched].map((ticketId) => ({ source: 'huddle', ticketId })) },
+        jwt,
+      );
+      expect(res.ok).toBe(true);
+      expect(res.result.totals).toEqual({ [`huddle:${first}`]: 180, [`huddle:${second}`]: 300 });
+
+      // A Redmine issue: its own time, and a TimeHuddle ticket's while linked to it.
+      const issue = String(900_000 + Math.floor(Math.random() * 99_999));
+      const linkedTicket = new ObjectId().toHexString();
+      await insertClosedSession(userId, issue, 100, { source: 'redmine' });
+      await insertClosedSession(userId, linkedTicket, 50, { redmineIssueId: issue });
+      const mixed = await wormhole<{ totals: Record<string, number> }>(
+        'timers.getTicketTotals',
+        {
+          tickets: [
+            { source: 'redmine', ticketId: issue },
+            { source: 'huddle', ticketId: linkedTicket },
+            { source: 'github', ticketId: 'mieweb/timehuddle#1' },
+          ],
+        },
+        jwt,
+      );
+      expect(mixed.ok && mixed.result.totals).toEqual({
+        [`redmine:${issue}`]: 150,
+        [`huddle:${linkedTicket}`]: 50,
+      });
+      await db.collection('workitems').deleteMany({ ticketId: { $in: [issue, linkedTicket] } });
+    } finally {
+      await db.collection('workitems').deleteMany({ ticketId: { $in: [first, second] } });
+      await db.collection('timers').deleteMany({ userId: otherUserId });
+    }
+  });
+
+  it('refuses a totals call without a list of tickets', async () => {
+    const res = await wormhole('timers.getTicketTotals', {}, jwt);
+    expect(res.ok).toBe(false);
+  });
+
   describe('time on a ticket linked to a Redmine issue (#636)', () => {
     const today = new Date().toISOString().split('T')[0];
     let linkedTicketId: string;

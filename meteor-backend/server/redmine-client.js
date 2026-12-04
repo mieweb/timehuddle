@@ -721,6 +721,20 @@ export async function listIssueTimeEntries(account, issueId, { limit = 50, offse
 }
 
 /**
+ * The key owner's own time entries, newest first, as `{ id, issueId, hours }`:
+ * nothing else of an entry is kept (comments are free text).
+ */
+export async function listOwnTimeEntries(account, { limit = 100, offset = 0 } = {}) {
+  const params = new URLSearchParams({ user_id: 'me', limit: String(limit), offset: String(offset) });
+  const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
+  return (data?.time_entries ?? []).map((entry) => ({
+    id: entry.id,
+    issueId: entry.issue?.id != null ? String(entry.issue.id) : null,
+    hours: Number(entry.hours) || 0,
+  }));
+}
+
+/**
  * Create an issue via `POST /issues.json`, authored by the owner of `account`'s key.
  * `fields` are already in Redmine's names (`project_id`, `subject`, …).
  * @returns {Promise<object|null>} the created issue as Redmine echoes it back

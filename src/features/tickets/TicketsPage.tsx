@@ -292,9 +292,14 @@ export const TicketsPage: React.FC = () => {
   // stays mounted (hidden) behind other routes, so registering unconditionally
   // would hijack the visible page's refresh handler.
   //
-  // Registers the cache-dropping variant: Redmine is the source most likely to
-  // have changed behind the user's back.
-  useRefresh(refetchAfterRedmineWrite, pathname === '/app/tickets');
+  // Drops the Redmine cache: Redmine is the source most likely to have changed
+  // behind the user's back. Announced as `tickets:refetch`, so everything on the
+  // page reloads with the tickets, their logged time included (#916).
+  const refreshPage = useCallback(() => {
+    invalidateRedmineCache();
+    window.dispatchEvent(new CustomEvent('tickets:refetch'));
+  }, []);
+  useRefresh(refreshPage, pathname === '/app/tickets');
 
   // Redmine issues are edited in their own dialog, under the user's personal
   // Redmine key. A new one is created with a ticket, in the New Ticket dialog.

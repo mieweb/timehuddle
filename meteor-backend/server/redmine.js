@@ -34,6 +34,7 @@ import {
   isRedmineBudgetExhausted,
   isRedmineTimeout,
   listIssuesByIds,
+  listOwnTimeEntries,
   customRedmineUrlAllowed,
   linkedRedmineBaseUrl,
   normalizeRedmineUrl,
@@ -63,7 +64,7 @@ import {
   withCopiedChoices,
 } from './redmine-billable';
 import { billableDefinition, forgetBillableReads } from './redmine-billable-field';
-import { bustUserCaches } from './redmine-cache';
+import { bustUserCaches, createUserTtlCache } from './redmine-cache';
 import { createRateLimiter } from './rate-limit';
 import { removeUserIssuePrefs } from './redmine-prefs';
 import {
@@ -73,8 +74,15 @@ import {
   PUSH_COMMENT,
   sendableForTicketDay,
   unsentTotals,
+  owedDaySeconds,
 } from './redmine-time-entries';
-import { flagEntry, pushLedgerFor, recordDiscard, recordEntry } from './redmine-time-sync';
+import {
+  flagEntry,
+  pushedEntryIdsFor,
+  pushLedgerFor,
+  recordDiscard,
+  recordEntry,
+} from './redmine-time-sync';
 import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
 import { REDMINE, normalizeSource } from './ticket-refs';
@@ -300,7 +308,7 @@ const objectIds = (ids) => [...new Set(ids.filter(isObjectIdHex))].map((id) => n
  * latest session ran in. A day with no shift on record, or a server with no
  * rounding, is left out and goes exact.
  */
-async function roundingStepsFor(totals, account) {
+export async function roundingStepsFor(totals, account) {
   const host = hostOf(account.baseUrl);
   const shiftIds = objectIds(totals.map((total) => total.clockEventId));
   if (!host || !shiftIds.length) return new Map();
@@ -333,6 +341,163 @@ async function roundingStepsFor(totals, account) {
     if (step) steps.set(ticketDayKey(total.ticketId, total.date), step);
   }
   return steps;
+}
+
+/**
+ * Each Redmine issue's logged time as it goes to Redmine, in seconds by issue
+ * id: every day's total, linked time included, less what was marked "Never
+ * send", rounded up to the step its organization set for the user's server, as
+ * a send rounds it. A day with no rounding counts as it is. Only issues in
+ * `issueIds` are returned.
+ */
+export async function roundedIssueSeconds(userId, issueIds) {
+  const account = await findRedmineAccount(userId);
+  if (!account || !issueIds.length) return new Map();
+  const wanted = new Set(issueIds.map(String));
+  const totals = (
+    await redmineTicketDaysFor(userId, { includeLinked: onDefaultRedmine(account) })
+  ).filter((total) => wanted.has(String(total.ticketId)));
+  const [steps, ledger] = await Promise.all([
+    roundingStepsFor(totals, account),
+    pushLedgerFor(userId),
+  ]);
+  const byIssue = new Map();
+  for (const total of totals) {
+    const key = ticketDayKey(total.ticketId, total.date);
+    const discarded = ledger.get(key)?.discardedSeconds ?? 0;
+    const seconds = owedDaySeconds(total.seconds, discarded, steps.get(key));
+    byIssue.set(String(total.ticketId), (byIssue.get(String(total.ticketId)) ?? 0) + seconds);
+  }
+  return byIssue;
+}
+
+/**
+ * How much a send changes TimeHuddle tickets' logged time, in seconds by ticket
+ * id: the part of each day that went to a linked Redmine issue counts as that
+ * issue gets it, less what was marked "Never send" and rounded up to the step
+ * its organization set (#916). Added to the ticket's exact time, so it is
+ * negative when time was kept from Redmine. Nothing for a ticket with no
+ * linked time.
+ */
+export async function linkedSendAdjustment(userId, ticketIds) {
+  const account = await findRedmineAccount(userId);
+  // As the send: a link names an issue on the default Redmine only.
+  if (!account || !onDefaultRedmine(account) || !ticketIds.length) return new Map();
+  const items = await rawDb()
+    .collection('workitems')
+    .find(
+      { userId, ticketId: { $in: ticketIds }, source: { $in: ['huddle', null] } },
+      { projection: { ticketId: 1 } },
+    )
+    .toArray();
+  if (!items.length) return new Map();
+  const ticketByItem = new Map(items.map((item) => [item._id.toHexString(), item.ticketId]));
+  const days = await rawDb()
+    .collection('timers')
+    .aggregate([
+      {
+        $match: {
+          userId,
+          workItemId: { $in: [...ticketByItem.keys()] },
+          redmineIssueId: { $type: 'string' },
+          endTime: { $ne: null },
+        },
+      },
+      { $sort: { endTime: 1 } },
+      {
+        $group: {
+          _id: { workItemId: '$workItemId', date: '$date', issueId: '$redmineIssueId' },
+          seconds: { $sum: '$durationSeconds' },
+          clockEventId: { $last: '$clockEventId' },
+        },
+      },
+    ])
+    .toArray();
+  const totals = days.map((day) => ({
+    ticketId: ticketByItem.get(day._id.workItemId),
+    issueId: day._id.issueId,
+    date: day._id.date,
+    seconds: day.seconds,
+    clockEventId: day.clockEventId,
+  }));
+  const [steps, ledger] = await Promise.all([
+    roundingStepsFor(totals, account),
+    pushLedgerFor(userId),
+  ]);
+  // "Never send" is kept per issue-day; tickets sharing that issue-day share it.
+  const discardLeft = new Map();
+  const adjustment = new Map();
+  for (const total of totals) {
+    if (!(total.seconds > 0)) continue;
+    const issueDay = ticketDayKey(total.issueId, total.date);
+    if (!discardLeft.has(issueDay)) {
+      discardLeft.set(issueDay, ledger.get(issueDay)?.discardedSeconds ?? 0);
+    }
+    const discarded = Math.min(total.seconds, discardLeft.get(issueDay));
+    discardLeft.set(issueDay, discardLeft.get(issueDay) - discarded);
+    const step = steps.get(ticketDayKey(total.ticketId, total.date));
+    const added = owedDaySeconds(total.seconds, discarded, step) - total.seconds;
+    if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
+  }
+  return adjustment;
+}
+
+// The caller's own newest entries read for "logged in Redmine only": 5 pages of
+// 100, kept five minutes (a send busts it, so its entry is not counted twice).
+const OWN_ENTRY_PAGES = 5;
+const OWN_ENTRY_PAGE_SIZE = 100;
+const ownEntriesCache = createUserTtlCache(5 * 60 * 1000);
+
+async function readOwnEntries(account) {
+  const entries = [];
+  for (let page = 0; page < OWN_ENTRY_PAGES; page += 1) {
+    const rows = await listOwnTimeEntries(account, {
+      limit: OWN_ENTRY_PAGE_SIZE,
+      offset: page * OWN_ENTRY_PAGE_SIZE,
+    });
+    entries.push(...rows);
+    if (rows.length < OWN_ENTRY_PAGE_SIZE) break;
+  }
+  return entries;
+}
+
+/**
+ * The caller's own time in Redmine that this TimeHuddle did not send (logged
+ * in Redmine itself, or sent by another TimeHuddle), in seconds by issue id,
+ * out of their newest 500 entries, and the server it is on. Empty without an
+ * account, or when Redmine cannot be read.
+ */
+export async function ownRedmineOnlyByIssue(userId) {
+  try {
+    const account = await findRedmineAccount(userId);
+    if (!account) return { host: null, byIssue: new Map() };
+    const [entries, pushed] = await Promise.all([
+      ownEntriesCache.get(userId, 'own-entries', () => readOwnEntries(account)),
+      pushedEntryIdsFor(userId),
+    ]);
+    const byIssue = new Map();
+    for (const entry of entries) {
+      if (!entry.issueId || pushed.has(entry.id)) continue;
+      // Redmine keeps whole minutes but reports them as two-decimal hours.
+      const seconds = Math.round(entry.hours * 60) * 60;
+      byIssue.set(entry.issueId, (byIssue.get(entry.issueId) ?? 0) + seconds);
+    }
+    return { host: hostOf(account.baseUrl), byIssue };
+  } catch {
+    return { host: null, byIssue: new Map() };
+  }
+}
+
+/**
+ * Seconds of the caller's own Redmine time on one issue that this TimeHuddle
+ * did not send; 0 for an issue on another server than their account's.
+ *
+ * @param {string|null} host the issue's server; null for the account's own
+ */
+export async function ownRedmineOnlySeconds(userId, issueId, host = null) {
+  const own = await ownRedmineOnlyByIssue(userId);
+  if (host && host !== own.host) return 0;
+  return own.byIssue.get(String(issueId)) ?? 0;
 }
 
 /** The Redmine issue a timer session's time belongs to, as a string id, or null. */

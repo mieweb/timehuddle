@@ -52,6 +52,7 @@ import {
   BLOCKED_TEXT,
   REDMINE_COMMENT_MAX_LENGTH,
   REDMINE_TIME_SENT_EVENT,
+  refreshTicketTimes,
   asClock,
   entryCardText,
   failureText,
@@ -153,6 +154,7 @@ export const RedminePushPanel: React.FC<{ isClockedIn: boolean }> = ({ isClocked
       setError(null);
       // Successful rows drop out of the next preview; failures stay eligible.
       await load();
+      refreshTicketTimes();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send time to Redmine.');
     } finally {
@@ -168,6 +170,7 @@ export const RedminePushPanel: React.FC<{ isClockedIn: boolean }> = ({ isClocked
       setConfirmDiscard(null);
       setError(null);
       await load();
+      refreshTicketTimes();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not discard that time.');
     } finally {

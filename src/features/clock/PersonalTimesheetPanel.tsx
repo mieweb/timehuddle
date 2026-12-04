@@ -48,6 +48,7 @@ import {
   isPendingChange,
   timesheetApprovalApi,
   type ClockEvent,
+  type ShiftTicketSession,
   type Team,
   type TimesheetChangeRequest,
 } from '../../lib/api';
@@ -59,10 +60,20 @@ import {
 import { isTeamMember } from '../../lib/organizationAccess';
 import { useSession } from '../../lib/useSession';
 import { useRefresh } from '../../lib/RefreshContext';
+import { useRedmineStatus } from '../../lib/useRedmineStatus';
+import { timeLogText } from '../timers/timeLogStrings';
 import { getDdpClient, subscribeNewNotifications } from '../../lib/ddp';
 import { AttachmentsPanel } from './AttachmentsPanel';
 import { ChangeRequestWalkthrough, ChangeRequestWalkthroughHost } from './ChangeRequestWalkthrough';
 import { TimesheetRow } from './TimesheetRow';
+import { TimesheetSourceFilter } from './TimesheetSourceFilter';
+import {
+  filterShiftsBySource,
+  pickedAmong,
+  sourceOfTicket,
+  ticketSeconds,
+  timesheetSources,
+} from './timesheetSources';
 import {
   emptyJustification,
   isJustificationComplete,
@@ -625,6 +636,41 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
       : data.sessions;
   }, [data, selectedTeamId]);
 
+  // The source filter (#916): the teams in view name the sources, by their identifiers.
+  const redmineStatus = useRedmineStatus();
+  const [chosenSources, setPickedSources] = useState<Set<string> | null>(null);
+  const sourceTeams = useMemo(
+    // Without a team picked, the sheet spans every organization's shifts.
+    () => (selectedTeamId ? teams.filter((t) => t.id === selectedTeamId) : allTeams),
+    [teams, allTeams, selectedTeamId],
+  );
+  const sources = useMemo(
+    () =>
+      timesheetSources(
+        sourceTeams,
+        redmineStatus?.connected && redmineStatus.baseUrl
+          ? { baseUrl: redmineStatus.baseUrl }
+          : null,
+      ),
+    [sourceTeams, redmineStatus],
+  );
+  const pickedSources = useMemo(
+    () => pickedAmong(chosenSources, sources),
+    [chosenSources, sources],
+  );
+  const shownSessions = useMemo(
+    () => filterShiftsBySource(filteredSessions, pickedSources, allTeams, sources),
+    [filteredSessions, pickedSources, allTeams, sources],
+  );
+  const pickedLabels = pickedSources
+    ? sources.filter((s) => pickedSources.has(s.key)).map((s) => s.label)
+    : null;
+  const ticketSourceLabel = useCallback(
+    (shift: ClockEvent) => (ticket: ShiftTicketSession) =>
+      sourceOfTicket(ticket, teamOf(shift.teamId), sources).label,
+    [teamOf, sources],
+  );
+
   // Recompute summary from filtered sessions
   const filteredSummary = useMemo(() => {
     const completed = filteredSessions.filter((s) => s.endTime !== null);
@@ -842,11 +888,33 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
             padding="none"
             className={cn('flex flex-col overflow-hidden', fill && 'min-h-0 flex-1')}
           >
-            <CardHeader className="flex flex-row shrink-0 items-center gap-2 px-5 py-3">
-              <CardTitle className="text-sm">Sessions</CardTitle>
-              <Badge variant="secondary" size="sm">
-                {filteredSessions.length}
-              </Badge>
+            <CardHeader className="flex flex-row shrink-0 items-center justify-between gap-2 px-5 py-3">
+              <div className="timesheet-sessions-title flex items-center gap-2">
+                <CardTitle className="text-sm">Sessions</CardTitle>
+                <Badge variant="secondary" size="sm">
+                  {shownSessions.length}
+                </Badge>
+                {pickedLabels && (
+                  <Text
+                    size="xs"
+                    variant="muted"
+                    className="timesheet-source-total"
+                    aria-live="polite"
+                  >
+                    {timeLogText.sourceTotal(
+                      formatDuration(roundDurationSecondsForDisplay(ticketSeconds(shownSessions))),
+                      pickedLabels,
+                    )}
+                  </Text>
+                )}
+              </div>
+              {sources.length > 1 && (
+                <TimesheetSourceFilter
+                  sources={sources}
+                  picked={pickedSources}
+                  onChange={setPickedSources}
+                />
+              )}
             </CardHeader>
             <div
               className={cn(
@@ -872,7 +940,7 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredSessions.map((s) => {
+                  {shownSessions.map((s) => {
                     const request = requestByTarget.get(s.id);
                     const row = (pendingAction?: React.ReactNode) => (
                       <TimesheetRow
@@ -881,6 +949,8 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
                         teams={teams}
                         onEdit={openSessionDialog}
                         onVideos={setVideosSession}
+                        ticketSourceLabel={ticketSourceLabel(s)}
+                        expandTickets={pickedSources !== null}
                         changeStatus={
                           request?.status === 'pending' || request?.status === 'rejected'
                             ? request.status

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   formatDuration,
+  formatLoggedTime,
   formatTimer,
   getActiveClockSeconds,
   startOfDay,
@@ -110,5 +111,15 @@ describe('toDateString', () => {
   it('pads single-digit month and day', () => {
     const date = new Date(2026, 0, 5);
     expect(toDateString(date)).toBe('2026-01-05');
+  });
+});
+
+describe('formatLoggedTime', () => {
+  it('shows nothing under a minute, so a few seconds never reads "0m" (#916)', () => {
+    expect(formatLoggedTime(undefined)).toBeNull();
+    expect(formatLoggedTime(0)).toBeNull();
+    expect(formatLoggedTime(59)).toBeNull();
+    expect(formatLoggedTime(60)).toBe('1m');
+    expect(formatLoggedTime(2 * 3600 + 10 * 60)).toBe('2h 10m');
   });
 });

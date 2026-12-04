@@ -51,6 +51,7 @@ import {
   userDisplayName,
 } from './notify-core';
 import { carryOverPins } from './carry-over';
+import { addRedmineReceipts } from './redmine-receipts';
 import { movePlanToShiftWorkday, startWorkdayOnClockIn } from './conversations';
 import { endSnoozeUntilClockIn } from './notification-prefs';
 import { emitActivity, ActivityType } from './activity-core';
@@ -547,6 +548,9 @@ Meteor.methods({
       eventIds,
       requesterId,
     );
+    // What of each session's day reached Redmine (#916): on your own sheet
+    // only, since a receipt names entries in your own Redmine.
+    if (requesterId === targetUserId) await addRedmineReceipts(targetUserId, ticketSessionsByEvent);
 
     const now = Date.now();
     const sessions = events

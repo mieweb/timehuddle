@@ -24,6 +24,7 @@ import { splitPinned } from './pinnedSections';
 import { TicketRow } from './TicketRow';
 import { TicketOpenClosedToggle } from './TicketOpenClosedToggle';
 import { TicketListControls, type TicketField } from './TicketListControls';
+import { useMyTicketTotals } from './useMyTicketTotals';
 import { useShowHuddleIds } from './useShowHuddleIds';
 import { SOURCE_LABELS, TICKET_SOURCES, type TicketSourceId, type UnifiedTicket } from './sources';
 import {
@@ -169,6 +170,7 @@ export const TicketList: React.FC<TicketListProps> = ({
   const someSelected = selectedOnPage > 0 && !allSelected;
 
   const [showHuddleIds, setShowHuddleIds] = useShowHuddleIds();
+  const loggedSeconds = useMyTicketTotals(tickets);
 
   const sections = React.useMemo(() => {
     if (!pinnedKeys) return undefined;
@@ -373,6 +375,7 @@ export const TicketList: React.FC<TicketListProps> = ({
             hideBoardButton={hideBoardButton}
             pinned={pinnedRowKeys.has(ticket.key)}
             onTogglePin={onTogglePin}
+            loggedSeconds={loggedSeconds[ticket.key]}
             onEditRequest={onEditRequest}
             onDeleteRequest={onDeleteRequest}
             onChangeStatusRequest={onChangeStatusRequest}
