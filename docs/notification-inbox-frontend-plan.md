@@ -259,9 +259,9 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 ## Milestone 9 — Wrap up
 
-- [ ] Add anything SuperChat couldn't do (action buttons in a message, a topic with no composer, etc.) to `docs/superchat-inbox-gaps.md`.
+- [x] Add anything SuperChat couldn't do (action buttons in a message, a topic with no composer, etc.) to `docs/superchat-inbox-gaps.md`.
 - [ ] Update #914's description so it matches what shipped, and link this plan.
-- [ ] Full check: `npm run test:all`, `npm run lint && npm run typecheck`, `npm run format`, then a browser smoke test at `http://localhost:3000` on web and phone sizes.
+- [x] Full check: `npm run test:all`, `npm run lint && npm run typecheck`, `npm run format`, then a browser smoke test at `http://localhost:3000` on web and phone sizes.
 
 ---
 

@@ -7,7 +7,7 @@ import { CatchUp, sortCards, UNDO_WINDOW_MS } from './CatchUp';
 import type { CatchUpCard } from './useNotificationTopics';
 
 const inbox = vi.hoisted(() => ({
-  unread: { total: 3, byTeam: { t1: 2, t2: 1 } },
+  unread: { total: 3, byTeam: { t1: 2, t2: 1 } as Record<string, number> },
   markRead: vi.fn(),
 }));
 
