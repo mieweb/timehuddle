@@ -149,6 +149,28 @@ function setNativePushRegistered(value: boolean): void {
   }
 }
 
+// ─── App badge ────────────────────────────────────────────────────────────────
+
+type BadgeNavigator = Navigator & {
+  setAppBadge?: (count: number) => Promise<void>;
+  clearAppBadge?: () => Promise<void>;
+};
+
+/**
+ * Show the unread total where this platform lets the app do it. On the web that is the
+ * Badging API; on Android, once nothing is unread, the alerts still in the shade are cleared.
+ * An iPhone's icon is set by the server (a badge-only push), so it needs nothing here.
+ */
+export function syncAppBadge(total: number): void {
+  if (Capacitor.getPlatform() === 'android') {
+    if (total === 0) void PushNotifications.removeAllDeliveredNotifications().catch(() => {});
+    return;
+  }
+  if (Capacitor.isNativePlatform()) return;
+  const nav = navigator as BadgeNavigator;
+  void (total > 0 ? nav.setAppBadge?.(total) : nav.clearAppBadge?.())?.catch(() => {});
+}
+
 // ─── Auto-register on startup ────────────────────────────────────────────────
 
 const PUSH_PROMPTED_KEY = 'timehuddle_push_prompted_v1';

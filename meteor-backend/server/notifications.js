@@ -16,7 +16,7 @@ import { MongoInternals } from 'meteor/mongo';
 import { Notifications } from './collections';
 import { rawDb } from './collections';
 import { requireIdentity } from './auth-bridge.js';
-import { sendToUser } from './push';
+import { sendToUser, syncBadge } from './push';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -42,13 +42,15 @@ Meteor.startup(async () => {
 });
 
 // Stamps readAt only on the first read, so reopening a notification keeps its read time.
-// Returns the time stamped on the rows that were still unread.
-async function markRead(filter) {
+// Returns the time stamped on the rows that were still unread, and refreshes
+// the phone's app icon badge when that changed the user's unread count.
+async function markRead(userId, filter = {}) {
   const readAt = new Date();
-  await rawDb().collection('notifications').updateMany(
-    { ...filter, read: { $ne: true } },
+  const { modifiedCount } = await rawDb().collection('notifications').updateMany(
+    { ...filter, userId, read: { $ne: true } },
     { $set: { read: true, readAt } }
   );
+  if (modifiedCount > 0) syncBadge(userId);
   return readAt;
 }
 
@@ -91,17 +93,17 @@ Meteor.methods({
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!notificationId) throw new Meteor.Error('bad-request', 'notificationId required');
-    const filter = { _id: toId(notificationId), userId };
-    await markRead(filter);
+    const _id = toId(notificationId);
+    await markRead(userId, { _id });
     // Return what is stored: if another device read it first, that earlier time stands.
-    const doc = await rawDb().collection('notifications').findOne(filter, { projection: { readAt: 1 } });
+    const doc = await rawDb().collection('notifications').findOne({ _id, userId }, { projection: { readAt: 1 } });
     return { ok: true, readAt: doc?.readAt instanceof Date ? doc.readAt.toISOString() : null };
   },
 
   async 'notifications.markAllRead'() {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const readAt = await markRead({ userId });
+    const readAt = await markRead(userId);
     return { ok: true, readAt: readAt.toISOString() };
   },
 
@@ -110,7 +112,7 @@ Meteor.methods({
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > MARK_MANY_LIMIT) {
       throw new Meteor.Error('bad-request', `ids must be 1 to ${MARK_MANY_LIMIT} notification ids`);
     }
-    const readAt = await markRead({ _id: { $in: ids.map(toId) }, userId: identity.userId });
+    const readAt = await markRead(identity.userId, { _id: { $in: ids.map(toId) } });
     return { ok: true, readAt: readAt.toISOString() };
   },
 
@@ -194,7 +196,7 @@ Meteor.methods({
         { $addToSet: { members: userId } }
       );
     }
-    await markRead({ _id: toId(notificationId) });
+    await markRead(userId, { _id: toId(notificationId) });
     return { ok: true };
   },
 

@@ -158,15 +158,17 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** `meteor-backend/server/push.js`, `notifications.js`, `src/lib/nativePush.ts`, `src/main.tsx` (or wherever the app starts listening for notifications).
 
-- [ ] Add one helper `unreadTotal(userId)` (a `countDocuments` on `{ userId, read: { $ne: true } }`) and use it everywhere below.
-- [ ] `push.js` `sendApns`: replace `note.badge = 1` (~line 154) with `unreadTotal(userId)`, counted **after** the new notification is inserted.
-- [ ] `push.js` `sendFcm`: set `android.notification.notificationCount` to the same total.
-- [ ] Helper **`syncBadge(userId)`**: sends a **silent** APNs push (no alert, no sound, `badge: <total>`) to that user's iOS devices. Call it after `markOneRead`, `markAllRead` and `markManyRead`. Don't let a push failure fail the method.
-- [ ] Android: when the frontend's unread total reaches 0, call `PushNotifications.removeAllDeliveredNotifications()` (the plugin is already installed). This ships as an **OTA**; no store build.
-- [ ] Web: when the total changes, call `navigator.setAppBadge(total)` (or `clearAppBadge()` at 0) if the browser has it.
+- [x] Add one helper `unreadTotal(userId)` (in `push.js`) (a `countDocuments` on `{ userId, read: { $ne: true } }`) and use it everywhere below.
+- [x] `push.js` `sendApns`: replace `note.badge = 1` (~line 154) with `unreadTotal(userId)`, counted **after** the new notification is inserted.
+- [x] `push.js` `sendFcm`: set `android.notification.notificationCount` to the same total.
+- [x] Helper **`syncBadge(userId)`**: sends a **silent** APNs push (no alert, no sound, `badge: <total>`) to that user's iOS devices. Call it after `markOneRead`, `markAllRead` and `markManyRead`. Don't let a push failure fail the method.
+- [x] Android: when the frontend's unread total reaches 0, call `PushNotifications.removeAllDeliveredNotifications()` (the plugin is already installed). This ships as an **OTA**; no store build.
+- [x] Web: when the total changes, call `navigator.setAppBadge(total)` (or `clearAppBadge()` at 0) if the browser has it.
 - [ ] Device check (use the `iphone-test` skill or TestFlight): with 5 unread, the icon shows 5. Read 2 on the web, and the phone icon drops to 3 without opening the app.
 
 ---
+
+> The inbox now lives in one `NotificationInboxProvider` (`NotificationInboxContext.tsx`): it owns the live list and the exact `unreadCount`, and drives the badge. The Notifications page, and later Huddle and Catch up, read from it instead of loading their own copy.
 
 ## Milestone 4 — Read is not the same as pending (D6)
 
