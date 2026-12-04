@@ -1,0 +1,169 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { Notification } from '@lib/api';
+
+import { CatchUp, sortCards, UNDO_WINDOW_MS } from './CatchUp';
+import type { CatchUpCard } from './useNotificationTopics';
+
+const inbox = vi.hoisted(() => ({
+  unread: { total: 3, byTeam: { t1: 2, t2: 1 } },
+  markRead: vi.fn(),
+}));
+
+vi.mock('../notifications/NotificationInboxContext', () => ({ useNotificationInbox: () => inbox }));
+vi.mock('../notifications/NoticeActions', () => ({
+  NoticeActions: ({ notificationId }: { notificationId: string }) => (
+    <p>actions for {notificationId}</p>
+  ),
+  noticeActionsMedia: (n: Notification) =>
+    n.data?.type === 'team-join-request' ? [{}] : undefined,
+}));
+vi.mock('@ui/AppModal', () => ({
+  AppModal: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
+    open ? <div role="dialog">{children}</div> : null,
+}));
+vi.mock('@mieweb/ui', () => {
+  const Slot = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>;
+  return {
+    Badge: Slot,
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    ButtonGroup: Slot,
+    ModalBody: Slot,
+    ModalClose: () => null,
+    ModalHeader: Slot,
+    ModalTitle: Slot,
+    Text: Slot,
+  };
+});
+
+const note = (id: string, body = id, type = 'ticket-assigned') =>
+  ({ id, body, title: 'Huddle', data: { type } }) as unknown as Notification;
+const card = (id: string, over: Partial<CatchUpCard> = {}): CatchUpCard => ({
+  id,
+  title: `Card ${id}`,
+  unread: [note(`${id}-1`)],
+  mention: false,
+  newestAt: '2026-11-02T10:00:00.000Z',
+  ...over,
+});
+
+const cards = [
+  card('old', { newestAt: '2026-11-02T08:00:00.000Z' }),
+  card('new', { newestAt: '2026-11-02T12:00:00.000Z' }),
+  card('mentioned', { mention: true, newestAt: '2026-11-02T09:00:00.000Z' }),
+];
+const teams = [
+  { id: 't1', name: 'Alpha' },
+  { id: 't2', name: 'Beta' },
+];
+
+function renderCatchUp(over: Partial<React.ComponentProps<typeof CatchUp>> = {}) {
+  const props = {
+    cards,
+    teams,
+    teamId: 't1',
+    onTeamChange: vi.fn(),
+    onOpenConversation: vi.fn(),
+    ...over,
+  };
+  render(<CatchUp {...props} />);
+  fireEvent.click(screen.getByRole('button', { name: /catch up, 3 unread/i }));
+  return props;
+}
+const shownCard = () => screen.getByRole('region').getAttribute('aria-label');
+const press = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+
+describe('sortCards', () => {
+  it('puts topics with a mention first, then the newest; Recent ignores mentions', () => {
+    expect(sortCards(cards, 'mentions').map((c) => c.id)).toEqual(['mentioned', 'new', 'old']);
+    expect(sortCards(cards, 'recent').map((c) => c.id)).toEqual(['new', 'mentioned', 'old']);
+  });
+});
+
+describe('CatchUp', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    inbox.markRead.mockReset().mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('shows one card at a time, mentions first, and re-sorts on Recent', () => {
+    renderCatchUp();
+    expect(shownCard()).toBe('Card mentioned');
+    expect(
+      screen.getByRole('button', { name: /mentions first/i }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    press(/^recent$/i);
+    expect(shownCard()).toBe('Card new');
+  });
+
+  it('sends Mark read only after the undo window, and Undo sends nothing', () => {
+    renderCatchUp();
+    press(/^mark read$/i);
+    expect(shownCard()).toBe('Card new');
+    expect(inbox.markRead).not.toHaveBeenCalled();
+
+    press(/^undo$/i);
+    expect(shownCard()).toBe('Card mentioned');
+    act(() => void vi.advanceTimersByTime(UNDO_WINDOW_MS * 2));
+    expect(inbox.markRead).not.toHaveBeenCalled();
+
+    press(/^mark read$/i);
+    act(() => void vi.advanceTimersByTime(UNDO_WINDOW_MS));
+    expect(inbox.markRead).toHaveBeenCalledOnce();
+    expect(inbox.markRead).toHaveBeenCalledWith(['mentioned-1']);
+  });
+
+  it('sends what is still held as soon as the dialog closes', () => {
+    renderCatchUp();
+    press(/^mark read$/i);
+    press(/^mark read$/i);
+    expect(inbox.markRead).not.toHaveBeenCalled();
+    cleanup();
+    expect(inbox.markRead.mock.calls.map(([ids]) => ids)).toEqual([['mentioned-1'], ['new-1']]);
+  });
+
+  it('marks a card read at once when its conversation is opened', () => {
+    const { onOpenConversation } = renderCatchUp();
+    press(/open conversation/i);
+    expect(inbox.markRead).toHaveBeenCalledWith(['mentioned-1']);
+    expect(onOpenConversation).toHaveBeenCalledWith('mentioned');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows up to three items with their actions, and the rest as a count', () => {
+    const many = card('busy', {
+      unread: [note('a'), note('b', 'b', 'team-join-request'), note('c'), note('d')],
+    });
+    renderCatchUp({ cards: [many] });
+    expect(screen.getByText('actions for b')).toBeTruthy();
+    expect(screen.queryByText('d')).toBeNull();
+    expect(screen.getByText('and 1 more')).toBeTruthy();
+  });
+
+  it('says a team is caught up and offers the next one, then that everything is', () => {
+    const props = renderCatchUp({ cards: [] });
+    expect(screen.getByText('Alpha is all caught up')).toBeTruthy();
+    press(/next: beta \(1\)/i);
+    expect(props.onTeamChange).toHaveBeenCalledWith('t2');
+    cleanup();
+    inbox.unread = { total: 0, byTeam: {} };
+    render(
+      <CatchUp
+        cards={[]}
+        teams={teams}
+        teamId="t1"
+        onTeamChange={vi.fn()}
+        onOpenConversation={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /catch up/i }));
+    expect(screen.getByText('You’re all caught up')).toBeTruthy();
+  });
+});

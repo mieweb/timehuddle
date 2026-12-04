@@ -242,18 +242,20 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** new `src/features/huddle/CatchUp.tsx` (+ `CatchUp.test.tsx`), `src/pages/Huddle.tsx` (button).
 
-- [ ] **Catch up** button in the Huddle header showing the total from `unreadCount`. It opens a `@mieweb/ui` `Modal` on web and full screen on phone.
-- [ ] Cards come from `topicFor` / `groupVirtualTopics` plus real conversations with unread items, for one team. Each card shows the topic name, unread count and up to 3 unread items (mentions first).
-- [ ] Sort: **Mentions first** (topics with a mention, then newest) or **Recent**.
-- [ ] **Mark read** moves to the next card and shows **Undo** for 5 seconds. `markManyRead` is sent only when that time passes, or when the dialog closes (D9). Undo just puts the card back; nothing is sent.
-- [ ] **Open conversation** marks the card read straight away and opens the topic.
-- [ ] The Milestone 7 buttons also work on the card.
-- [ ] Team switch on the card (teams with counts from `unreadCount.byTeam`). When a team is empty, show "<Team> is all caught up" and a **Next: <Team> (n)** button. When everything is read, show "You're all caught up".
-- [ ] Keyboard and screen reader: `role="dialog"`, focus trap (from `Modal`), `aria-pressed` on sort and team buttons, and `aria-live` after each Mark read and Undo.
-- [ ] Unit tests for card order and Undo (nothing sent before the window ends). One Playwright e2e: open Catch up, Mark read, Undo, and the count comes back.
-- [ ] Release note entry with a screenshot (see the release-notes README for where images go).
+- [x] **Catch up** button in the Huddle header showing the total from `unreadCount`. It opens a `@mieweb/ui` `Modal` on web and full screen on phone.
+- [x] Cards come from `topicFor` / `groupVirtualTopics` plus real conversations with unread items, for one team. Each card shows the topic name, unread count and up to 3 unread items (mentions first).
+- [x] Sort: **Mentions first** (topics with a mention, then newest) or **Recent**.
+- [x] **Mark read** moves to the next card and shows **Undo** for 5 seconds. `markManyRead` is sent only when that time passes, or when the dialog closes (D9). Undo just puts the card back; nothing is sent.
+- [x] **Open conversation** marks the card read straight away and opens the topic.
+- [x] The Milestone 7 buttons also work on the card.
+- [x] Team switch on the card (teams with counts from `unreadCount.byTeam`). When a team is empty, show "<Team> is all caught up" and a **Next: <Team> (n)** button. When everything is read, show "You're all caught up".
+- [x] Keyboard and screen reader: `role="dialog"`, focus trap (from `Modal`), `aria-pressed` on sort and team buttons, and `aria-live` after each Mark read and Undo.
+- [x] Unit tests for card order and Undo (nothing sent before the window ends). One Playwright e2e: open Catch up, Mark read, Undo, and the count comes back.
+- [x] Release note entry with a screenshot (see the release-notes README for where images go).
 
 ---
+
+> Catch up reads from the same conversation list as the inbox (`useNotificationTopics` returns its `cards`), so a card for a real conversation needs that team's feed loaded: switching team on the card selects the team in Huddle. The button sits in the Huddle search row, beside New conversation.
 
 ## Milestone 9 — Wrap up
 

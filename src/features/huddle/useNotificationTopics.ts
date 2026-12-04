@@ -61,26 +61,28 @@ function postIdOf(n: Notification, postByClockEvent: Map<string, string>): strin
  * post, mention, comment or clock notice counts on the conversation holding its post.
  * One whose post isn't loaded here counts nowhere (it stays in the team's total).
  */
-function unreadIdsByConversation(
+function unreadByConversation(
   conversations: SuperChatConversation[],
   notifications: Notification[],
   teamId: string,
   posts: HuddlePost[],
-): Map<string, string[]> {
+): Map<string, Notification[]> {
   const conversationOfPost = new Map<string, string>();
   for (const c of conversations) for (const m of c.thread) conversationOfPost.set(m.id, c.id);
   const postByClockEvent = new Map<string, string>();
   for (const p of posts) if (p.clockEventId) postByClockEvent.set(p.clockEventId, p.id);
 
-  const ids = new Map<string, string[]>();
+  const unread = new Map<string, Notification[]>();
   for (const n of notifications) {
     const topic = n.read ? null : topicFor(n, [teamId]);
     if (topic?.kind !== 'post' && topic?.kind !== 'workday') continue;
     const postId = topic.kind === 'post' ? topic.postId : postIdOf(n, postByClockEvent);
     const conversationId = postId ? conversationOfPost.get(postId) : undefined;
-    if (conversationId) ids.set(conversationId, [...(ids.get(conversationId) ?? []), n.id]);
+    if (conversationId) {
+      unread.set(conversationId, [...(unread.get(conversationId) ?? []), n]);
+    }
   }
-  return ids;
+  return unread;
 }
 
 /** The team's tickets by id, fetched again when a notification names a ticket not seen yet. */
@@ -100,6 +102,23 @@ function useTicketsById(teamId: string | null, ticketIds: string[]) {
   }, [teamId, wanted]);
   return tickets;
 }
+
+/** A conversation with something unread, as a Catch up card. */
+export interface CatchUpCard {
+  /** The conversation's id, which Huddle opens. */
+  id: string;
+  title: string;
+  /** Unread notifications, mentions first, then newest first. */
+  unread: Notification[];
+  /** Whether one of them mentions the reader. */
+  mention: boolean;
+  newestAt: string;
+}
+
+const isMention = (n: Notification, teamId: string | null) => {
+  const topic = teamId ? topicFor(n, [teamId]) : null;
+  return topic?.kind === 'post' && topic.mention;
+};
 
 interface Options {
   /** The picked team; null in Personal, which has no notification topics. */
@@ -152,37 +171,62 @@ export function useNotificationTopics({ teamId, naming, conversations, posts, qu
     }));
   }, [topics, tickets, naming]);
 
-  const unreadIds = useMemo(() => {
-    const ids = teamId
-      ? unreadIdsByConversation(conversations, notifications, teamId, posts)
-      : new Map<string, string[]>();
+  const unreadBy = useMemo(() => {
+    const unread = teamId
+      ? unreadByConversation(conversations, notifications, teamId, posts)
+      : new Map<string, Notification[]>();
     for (const topic of topics) {
-      ids.set(
+      unread.set(
         `${NOTICE_PREFIX}${topic.key}`,
-        topic.notifications.filter((n) => !n.read).map((n) => n.id),
+        topic.notifications.filter((n) => !n.read),
       );
     }
-    return ids;
+    return unread;
   }, [teamId, conversations, notifications, posts, topics]);
 
   const listed = useMemo(
     () => [
       ...conversations.map((c) => {
-        const unread = unreadIds.get(c.id)?.length;
+        const unread = unreadBy.get(c.id)?.length;
         return unread ? { ...c, unread } : c;
       }),
       ...searchConversations(noticeConversations, [], query),
     ],
-    [conversations, noticeConversations, unreadIds, query],
+    [conversations, noticeConversations, unreadBy, query],
   );
 
   const markConversationRead = useCallback(
     (conversationId: string) => {
-      const ids = unreadIds.get(conversationId);
-      if (ids?.length) markRead(ids).catch((err) => console.error('[Huddle] mark read:', err));
+      const unread = unreadBy.get(conversationId);
+      if (unread?.length) {
+        markRead(unread.map((n) => n.id)).catch((err) => console.error('[Huddle] mark read:', err));
+      }
     },
-    [unreadIds, markRead],
+    [unreadBy, markRead],
   );
 
-  return { conversations: listed, markConversationRead };
+  // One card per conversation with something unread, for Catch up.
+  const cards = useMemo(
+    () =>
+      listed.flatMap<CatchUpCard>((c) => {
+        const unread = unreadBy.get(c.id);
+        if (!unread?.length) return [];
+        const mention = (n: Notification) => Number(isMention(n, teamId));
+        const items = [...unread].sort(
+          (a, b) => mention(b) - mention(a) || b.createdAt.localeCompare(a.createdAt),
+        );
+        return [
+          {
+            id: c.id,
+            title: c.title,
+            unread: items,
+            mention: items.some((n) => mention(n) === 1),
+            newestAt: items.map((n) => n.createdAt).sort()[items.length - 1],
+          },
+        ];
+      }),
+    [listed, unreadBy, teamId],
+  );
+
+  return { conversations: listed, markConversationRead, cards };
 }

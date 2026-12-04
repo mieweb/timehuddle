@@ -82,6 +82,7 @@ import {
   topicTitle,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
+import { CatchUp } from '../features/huddle/CatchUp';
 import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
 import {
@@ -829,7 +830,11 @@ export default function Huddle() {
   }, [allConversations, activePosts, searchQuery, user, scope, threadBy, viewer, nowMinute]);
   // The team's notifications join the list as topics of their own, and count as
   // unread on the conversations whose posts they are about (#914).
-  const { conversations, markConversationRead } = useNotificationTopics({
+  const {
+    conversations,
+    markConversationRead,
+    cards: catchUpCards,
+  } = useNotificationTopics({
     teamId: scope === 'team' ? selectedTeamId : null,
     naming: allTeams.find((t) => t.id === postingTeamId),
     conversations: postConversations,
@@ -1055,6 +1060,13 @@ export default function Huddle() {
             className="ps-8"
           />
         </div>
+        <CatchUp
+          cards={catchUpCards}
+          teams={teamOptions}
+          teamId={scope === 'team' ? selectedTeamId : null}
+          onTeamChange={selectTeamView}
+          onOpenConversation={(id) => openConversation(id)}
+        />
         {scope === 'team' && postingTeamId && user && (
           <NewConversationButton
             teamId={postingTeamId}
