@@ -114,7 +114,7 @@ import { usePlanTicketStart } from '../features/clock/usePlanTicketStart';
 import { useSessionPlan } from '../features/clock/useSessionPlan';
 import { clockText } from '../features/clock/clockStrings';
 import { HuddleNotifyMenu } from '../features/huddle/HuddleNotifyMenu';
-import { useHuddleViewing } from '../features/huddle/useHuddleViewing';
+import { useHuddleViewing, usePageVisible } from '../features/huddle/useHuddleViewing';
 import {
   findConversationHeader,
   findListHeader,
@@ -1144,12 +1144,14 @@ export default function Huddle() {
   // Opening a conversation reads its notifications, and so does one arriving in it
   // while it is open. A notification topic takes no posts: it is only read.
   const activeConversationId = activeConversation?.id;
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    // Not while Catch up is open: its cards are what is being read, one at a time.
-    if (onScreen && !catchUpOpen && activeConversationId) {
+    // Not while Catch up is open (its cards are what is being read, one at a time), and not in
+    // a tab nobody is looking at; it reads what it holds when the tab comes back.
+    if (onScreen && pageVisible && !catchUpOpen && activeConversationId) {
       markConversationRead(activeConversationId);
     }
-  }, [onScreen, catchUpOpen, activeConversationId, markConversationRead]);
+  }, [onScreen, pageVisible, catchUpOpen, activeConversationId, markConversationRead]);
   const noticeOpen = isNoticeConversationId(activeConversationId);
   // The topic behind the open thread, when it is one (Conversation grouping).
   const activeTopicId = topicIdOfThread(activeConversation?.id);
@@ -1950,10 +1952,8 @@ export default function Huddle() {
                 )}
               {addBackPrompt}
               {listHeaderEl && createPortal(inboxControls, listHeaderEl)}
-              {/* A team's bell; the Personal view mixes teams, so it has none. */}
+              {/* Catch up is in every view; a team's bell is not, as the Personal view mixes teams. */}
               {conversationHeaderEl &&
-                scope === 'team' &&
-                selectedTeamId &&
                 createPortal(
                   <div className="huddle-conversation-actions flex items-center gap-1">
                     <CatchUpButton
@@ -1961,37 +1961,41 @@ export default function Huddle() {
                       teamIds={catchUpTeamIds}
                       onClick={() => setCatchUpOpen(true)}
                     />
-                    {lockedWorkday && (
-                      <Badge
-                        variant="secondary"
-                        aria-label={lockedWorkdayNote}
-                        title={lockedWorkdayNote}
-                      >
-                        {DESTINATION_TEXT.closedBadge}
-                      </Badge>
+                    {scope === 'team' && selectedTeamId && (
+                      <>
+                        {lockedWorkday && (
+                          <Badge
+                            variant="secondary"
+                            aria-label={lockedWorkdayNote}
+                            title={lockedWorkdayNote}
+                          >
+                            {DESTINATION_TEXT.closedBadge}
+                          </Badge>
+                        )}
+                        {otherAuthor && (
+                          <MessageDirectlyButton
+                            teamId={selectedTeamId}
+                            personId={otherAuthor.id}
+                            personName={otherAuthor.name}
+                            onOpened={(direct) => void openTopic(direct.id)}
+                          />
+                        )}
+                        {activeTopic && (
+                          <ConversationMenu
+                            conversation={activeTopic}
+                            canRenameForEveryone={
+                              activeTopic.kind === 'group' &&
+                              (activeTopic.createdBy === user?.id || viewerIsAdmin)
+                            }
+                            onChanged={() => void refreshTopics()}
+                          />
+                        )}
+                        <HuddleNotifyMenu
+                          teamId={selectedTeamId}
+                          teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
+                        />
+                      </>
                     )}
-                    {otherAuthor && (
-                      <MessageDirectlyButton
-                        teamId={selectedTeamId}
-                        personId={otherAuthor.id}
-                        personName={otherAuthor.name}
-                        onOpened={(direct) => void openTopic(direct.id)}
-                      />
-                    )}
-                    {activeTopic && (
-                      <ConversationMenu
-                        conversation={activeTopic}
-                        canRenameForEveryone={
-                          activeTopic.kind === 'group' &&
-                          (activeTopic.createdBy === user?.id || viewerIsAdmin)
-                        }
-                        onChanged={() => void refreshTopics()}
-                      />
-                    )}
-                    <HuddleNotifyMenu
-                      teamId={selectedTeamId}
-                      teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
-                    />
                   </div>,
                   conversationHeaderEl,
                 )}

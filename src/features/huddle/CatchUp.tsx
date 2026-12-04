@@ -57,6 +57,7 @@ export const CATCH_UP_TEXT = {
   teamCaughtUp: (team: string) => `${team} is all caught up`,
   next: (team: string, n: number) => `Next: ${team} (${n})`,
   allCaughtUp: 'You’re all caught up',
+  failed: (title: string) => `Could not mark ${title} read. It is back in Catch up.`,
   buttonLabel: (n: number) => `Catch up, ${n} unread`,
 } as const;
 
@@ -112,6 +113,9 @@ export const CatchUp: React.FC<Props> = ({
   // Cards marked read whose request has not gone out yet, by card id.
   const held = useRef(new Map<string, { ids: string[]; title: string; timer: number }>());
   const [heldIds, setHeldIds] = useState<string[]>([]);
+  // Cards whose request is on its way: they stay hidden until it answers, and come back if it fails.
+  const [sendingIds, setSendingIds] = useState<string[]>([]);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [lastHeld, setLastHeld] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
   // Cards dealt with this sitting, so the header can say "3 of 12".
@@ -125,7 +129,16 @@ export const CatchUp: React.FC<Props> = ({
     window.clearTimeout(entry.timer);
     held.current.delete(cardId);
     setHeldIds([...held.current.keys()]);
-    if (send) markReadRef.current(entry.ids).catch((e) => console.error('[CatchUp] mark read:', e));
+    if (!send) return;
+    setSendingIds((ids) => [...ids, cardId]);
+    markReadRef
+      .current(entry.ids)
+      .catch((e) => {
+        console.error('[CatchUp] mark read:', e);
+        setSendError(CATCH_UP_TEXT.failed(entry.title));
+        setHandled((n) => Math.max(0, n - 1));
+      })
+      .finally(() => setSendingIds((ids) => ids.filter((id) => id !== cardId)));
   }, []);
   const flushAll = useCallback(() => {
     for (const id of [...held.current.keys()]) release(id, true);
@@ -142,10 +155,10 @@ export const CatchUp: React.FC<Props> = ({
   const visible = useMemo(
     () =>
       sortCards(
-        cards.filter((c) => !heldIds.includes(c.id)),
+        cards.filter((c) => !heldIds.includes(c.id) && !sendingIds.includes(c.id)),
         sortBy,
       ),
-    [cards, heldIds, sortBy],
+    [cards, heldIds, sendingIds, sortBy],
   );
   const card = visible[0];
 
@@ -157,6 +170,7 @@ export const CatchUp: React.FC<Props> = ({
     held.current.set(c.id, { ids: c.unread.map((n) => n.id), title: c.title, timer });
     setHeldIds([...held.current.keys()]);
     setHandled((n) => n + 1);
+    setSendError(null);
     setLastHeld(c.id);
     setAnnouncement(CATCH_UP_TEXT.markedRead(c.title));
   };
@@ -337,6 +351,11 @@ export const CatchUp: React.FC<Props> = ({
           </div>
         )}
 
+        {sendError && (
+          <Text size="sm" variant="destructive" role="alert">
+            {sendError}
+          </Text>
+        )}
         <div className="sr-only" role="status" aria-live="polite">
           {announcement}
         </div>

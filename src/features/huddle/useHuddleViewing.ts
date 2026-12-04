@@ -8,7 +8,8 @@ import { useEffect, useState } from 'react';
 
 import { getDdpClient } from '@lib/ddp';
 
-function usePageVisible(): boolean {
+/** Whether this browser tab or app is in the foreground. */
+export function usePageVisible(): boolean {
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   useEffect(() => {
     const update = () => setVisible(document.visibilityState === 'visible');

@@ -15,14 +15,16 @@ import type { SuperChatMediaAttachment } from '@mieweb/ui/components/SuperChat';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import {
+  clockApi,
   notificationApi,
   timesheetApprovalApi,
+  type ClockEvent,
   type Notification,
   type TimesheetChangeRequest,
 } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
 import { useNotificationInbox } from './NotificationInboxContext';
-import { answerShiftReminder } from './shiftReminderAnswer';
+import { answerShiftReminder, shiftReminderAnswerOf } from './shiftReminderAnswer';
 
 const ACTION_TEXT = {
   group: 'Answer this notification',
@@ -39,6 +41,7 @@ const ACTION_TEXT = {
   keptWorking: 'You kept working',
   sessionEnded: 'That shift has ended',
   failed: 'Could not record that answer.',
+  lookupFailed: 'Could not check whether this was already answered.',
 } as const;
 
 const MEDIA_PREFIX = 'notice-actions:';
@@ -63,6 +66,8 @@ interface Action {
   variant: 'primary' | 'outline';
   onClick: () => void;
 }
+
+const isNotFound = (e: unknown) => e instanceof Error && /not[-\s]?found/i.test(e.message);
 
 /** One button's call at a time, with the error it ended in. */
 function useAnswer() {
@@ -121,6 +126,8 @@ const ActionBar: React.FC<BarProps> = ({ pending, outcome, actions, busy, error,
 const TimesheetRequestActions: React.FC<{ requestId: string }> = ({ requestId }) => {
   const [request, setRequest] = useState<TimesheetChangeRequest | null>(null);
   const [gone, setGone] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const { reload } = useNotificationInbox();
   const [declining, setDeclining] = useState(false);
   const [note, setNote] = useState('');
   const { busy, error, answer } = useAnswer();
@@ -129,7 +136,8 @@ const TimesheetRequestActions: React.FC<{ requestId: string }> = ({ requestId })
     timesheetApprovalApi
       .get(requestId)
       .then(setRequest)
-      .catch(() => setGone(true));
+      // Gone is an outcome; a failed lookup is not, so the buttons stay and the error shows.
+      .catch((e) => (isNotFound(e) ? setGone(true) : setLookupError(ACTION_TEXT.lookupFailed)));
   }, [requestId]);
 
   const decide = (status: 'approved' | 'rejected') =>
@@ -139,9 +147,11 @@ const TimesheetRequestActions: React.FC<{ requestId: string }> = ({ requestId })
           ? await timesheetApprovalApi.approve(requestId)
           : await timesheetApprovalApi.reject(requestId, note.trim());
       setRequest(decided);
+      // The server deletes the request's notification, so the inbox drops its row.
+      await reload();
     });
 
-  const pending = gone ? false : request ? request.status === 'pending' : null;
+  const pending = gone ? false : request ? request.status === 'pending' : lookupError ? true : null;
   const outcome =
     request?.status === 'approved'
       ? ACTION_TEXT.approved
@@ -178,7 +188,13 @@ const TimesheetRequestActions: React.FC<{ requestId: string }> = ({ requestId })
     </div>
   );
   return (
-    <ActionBar pending={pending} outcome={outcome} actions={actions} busy={busy} error={error}>
+    <ActionBar
+      pending={pending}
+      outcome={outcome}
+      actions={actions}
+      busy={busy}
+      error={error ?? lookupError}
+    >
       {declining ? reasonForm : undefined}
     </ActionBar>
   );
@@ -188,6 +204,7 @@ const JoinRequestActions: React.FC<{ notificationId: string }> = ({ notification
   const [processed, setProcessed] = useState<boolean | null>(null);
   const [outcome, setOutcome] = useState<string>(ACTION_TEXT.answered);
   const { busy, error, answer } = useAnswer();
+  const { reload } = useNotificationInbox();
 
   useEffect(() => {
     notificationApi
@@ -195,7 +212,7 @@ const JoinRequestActions: React.FC<{ notificationId: string }> = ({ notification
       .then((preview) => setProcessed(preview.alreadyProcessed))
       // Gone (answered, and its row deleted) is an outcome; any other failure is not, so the
       // buttons stay and the answer is tried.
-      .catch((e) => setProcessed(e instanceof Error && /not[-\s]?found/i.test(e.message)));
+      .catch((e) => setProcessed(isNotFound(e)));
   }, [notificationId]);
 
   const respond = (action: 'approve' | 'decline') =>
@@ -203,6 +220,8 @@ const JoinRequestActions: React.FC<{ notificationId: string }> = ({ notification
       await notificationApi.respondToJoinRequest(notificationId, action);
       setOutcome(action === 'approve' ? ACTION_TEXT.approved : ACTION_TEXT.declined);
       setProcessed(true);
+      // The server deletes the request's notification, so the inbox drops its row.
+      await reload();
     });
 
   const actions: Action[] = [
@@ -218,7 +237,28 @@ const JoinRequestActions: React.FC<{ notificationId: string }> = ({ notification
 const ShiftReminderActions: React.FC<{ reminder: Notification }> = ({ reminder }) => {
   const { activeClockEvent } = useTeam();
   const [answered, setAnswered] = useState<'agree' | 'disagree' | null>(null);
+  const [ownShift, setOwnShift] = useState<ClockEvent | null | undefined>(undefined);
   const { busy, error, answer } = useAnswer();
+  const clockEventId = reminder.data?.clockEventId;
+  const teamId = typeof reminder.data?.teamId === 'string' ? reminder.data.teamId : null;
+
+  // The shared clock state follows the picked team, so for another team's reminder ask that
+  // team's own status. undefined = not known yet (also when the lookup failed), null = ended.
+  const sharedShift = activeClockEvent?.id === clockEventId ? activeClockEvent : null;
+  useEffect(() => {
+    if (sharedShift || !teamId) return;
+    let cancelled = false;
+    clockApi
+      .getStatus(teamId)
+      .then((status) => {
+        const event = status?.event;
+        if (!cancelled) setOwnShift(event && event.id === clockEventId ? event : null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [sharedShift, teamId, clockEventId]);
 
   const respond = (action: 'agree' | 'disagree') =>
     answer(async () => {
@@ -226,11 +266,11 @@ const ShiftReminderActions: React.FC<{ reminder: Notification }> = ({ reminder }
       setAnswered(action);
     });
 
-  // Pending while its own shift is open and unanswered; the shift's answer wins over this click's.
-  const shift = activeClockEvent?.id === reminder.data?.clockEventId ? activeClockEvent : null;
-  const response =
-    shift?.shiftReminderResponse ?? (answered === 'agree' ? 'agreed' : answered && 'disagreed');
-  const pending = !!shift && !response;
+  const shift = sharedShift ?? (teamId ? ownShift : null);
+  // The shift's own answer wins over this click's.
+  const clicked = answered === 'agree' ? 'agreed' : answered && 'disagreed';
+  const response = (shift && shiftReminderAnswerOf(shift)) || clicked || null;
+  const pending = shift === undefined ? null : !!shift && !response;
   const outcome =
     response === 'agreed'
       ? ACTION_TEXT.clockedOutAt8h

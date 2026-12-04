@@ -794,6 +794,10 @@ export function ddpDocToClockEvent(doc: DdpDoc): import('./api').ClockEvent {
     endTime: typeof doc.endTime === 'number' ? doc.endTime : null,
     ...(typeof doc.planRev === 'number' ? { planRev: doc.planRev } : {}),
     ...(typeof doc.conversationId === 'string' ? { conversationId: doc.conversationId } : {}),
+    ...(doc.shiftReminderResponse === 'agreed' || doc.shiftReminderResponse === 'disagreed'
+      ? { shiftReminderResponse: doc.shiftReminderResponse }
+      : { shiftReminderResponse: null }),
+    autoClockoutAgreed: doc.autoClockoutAgreed === true,
   };
 }
 

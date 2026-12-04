@@ -173,6 +173,22 @@ describe('CatchUp', () => {
     expect(inbox.markRead).toHaveBeenCalledWith(['mentioned-1']);
   });
 
+  it('keeps a card hidden while its request is on its way, and brings it back with an error if it fails', async () => {
+    vi.useRealTimers();
+    let fail: (e: Error) => void = () => {};
+    inbox.markRead.mockImplementation(() => new Promise<void>((_, reject) => (fail = reject)));
+    vi.useFakeTimers();
+    renderCatchUp();
+    press(/^mark read$/i);
+    await act(async () => void vi.advanceTimersByTime(UNDO_WINDOW_MS));
+    // The window is over and the request is out: the card must not flash back.
+    expect(shownCard()).toBe('Card new');
+
+    await act(async () => fail(new Error('offline')));
+    expect(shownCard()).toBe('Card mentioned');
+    expect(screen.getByText(/could not mark card mentioned read/i)).toBeTruthy();
+  });
+
   it('sends what is still held as soon as the dialog closes', () => {
     renderCatchUp();
     press(/^mark read$/i);

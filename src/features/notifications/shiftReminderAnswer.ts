@@ -1,5 +1,12 @@
-import { ApiError, notificationApi, type Notification } from '../../lib/api';
+import { ApiError, notificationApi, type ClockEvent, type Notification } from '../../lib/api';
 import { markTappedNotificationRead } from './notificationEvents';
+
+/** How the member answered this shift's end-of-shift reminder, or null while it is open. */
+export function shiftReminderAnswerOf(
+  event: Pick<ClockEvent, 'shiftReminderResponse' | 'autoClockoutAgreed'>,
+): 'agreed' | 'disagreed' | null {
+  return event.shiftReminderResponse ?? (event.autoClockoutAgreed ? 'agreed' : null);
+}
 
 /** Tells the inbox the server deleted this reminder, so its row goes. */
 function dropReminderFromInbox(id: string) {

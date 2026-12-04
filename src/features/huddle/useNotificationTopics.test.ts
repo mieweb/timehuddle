@@ -1,15 +1,15 @@
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { HuddlePost, Notification, Ticket } from '@lib/api';
+import type { HuddlePost, Notification } from '@lib/api';
 import type { SuperChatConversation } from '@mieweb/ui/components/SuperChat';
 
 const inbox = vi.hoisted(() => ({ notifications: [] as unknown[], markRead: vi.fn() }));
-const getTickets = vi.hoisted(() => vi.fn());
+const liveTickets = vi.hoisted(() => ({ docs: [] as unknown[] }));
 
-vi.mock('@lib/api', async (original) => ({
-  ...(await original<typeof import('@lib/api')>()),
-  ticketApi: { getTickets },
+vi.mock('@lib/ddp', async (original) => ({
+  ...(await original<typeof import('@lib/ddp')>()),
+  useLiveTickets: () => liveTickets,
 }));
 vi.mock('../notifications/NotificationInboxContext', () => ({
   useNotificationInbox: () => inbox,
@@ -63,7 +63,7 @@ describe('useNotificationTopics', () => {
     vi.clearAllMocks();
     inbox.notifications = [];
     inbox.markRead.mockResolvedValue(undefined);
-    getTickets.mockResolvedValue([]);
+    liveTickets.docs = [];
   });
   afterEach(cleanup);
 
@@ -76,13 +76,14 @@ describe('useNotificationTopics', () => {
     expect(topic.thread[0].id).toBe(first.id);
   });
 
-  it('names a ticket topic by the ticket’s current title, so a rename shows', async () => {
+  it('names a ticket topic by the ticket’s current title, and follows a rename', () => {
     inbox.notifications = [ticketNote()];
-    getTickets.mockResolvedValue([{ id: 'x1', number: 142, title: 'New title' } as Ticket]);
-    const { result } = render({ naming: { ticketPrefix: 'TH' } });
-    await waitFor(() =>
-      expect(noticeOf(result.current.conversations)[0].title).toBe('TH-142: New title'),
-    );
+    liveTickets.docs = [{ _id: 'x1', number: 142, title: 'New title' }];
+    const { result, rerender } = render({ naming: { ticketPrefix: 'TH' } });
+    expect(noticeOf(result.current.conversations)[0].title).toBe('TH-142: New title');
+    liveTickets.docs = [{ _id: 'x1', number: 142, title: 'Renamed' }];
+    rerender();
+    expect(noticeOf(result.current.conversations)[0].title).toBe('TH-142: Renamed');
   });
 
   it('names Requests and Clock reminders, and leaves other teams’ notifications out', () => {

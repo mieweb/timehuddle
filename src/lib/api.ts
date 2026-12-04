@@ -1826,6 +1826,8 @@ export interface ClockEvent {
   endTime: number | null;
   /** The member's answer to the shift-end reminder; null until they answer it. */
   shiftReminderResponse?: 'agreed' | 'disagreed' | null;
+  /** Set by "Agree to Clock Out"; older sessions carry only this, not the response above. */
+  autoClockoutAgreed?: boolean | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
   /**
@@ -2127,9 +2129,15 @@ export const notificationApi = {
   /** Mark all notifications as read. */
   markAllRead: () => wormholeCall<{ ok: boolean; readAt: string }>('notifications.markAllRead', {}),
 
-  /** Mark up to 200 notifications as read (already-read ones keep their first read time). */
+  /**
+   * Mark up to 200 notifications as read (already-read ones keep their first read time).
+   * `readAts` holds the stored read time of each id; `readAt` is this call's time.
+   */
   markManyRead: (ids: string[]) =>
-    wormholeCall<{ ok: boolean; readAt: string }>('notifications.markManyRead', { ids }),
+    wormholeCall<{ ok: boolean; readAt: string; readAts: Record<string, string> }>(
+      'notifications.markManyRead',
+      { ids },
+    ),
 
   /** The unread total, exact past the 200 the inbox loads, and its split by team. */
   unreadCount: () =>

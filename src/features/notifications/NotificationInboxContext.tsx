@@ -1,10 +1,11 @@
 /**
  * NotificationInboxContext — the signed-in user's notifications, loaded once for the whole app.
  *
- * Holds the inbox (newest 200, kept live over DDP) and the exact unread count from the
- * server. The count is the source of the app icon badge, and is fetched again whenever the
- * inbox changes or the app comes back to the foreground, which is how a read made on another
- * device arrives: the live feed only reports additions.
+ * Holds the inbox (the newest 200 and every older unread, kept live over DDP) and the exact
+ * unread count from the server. The count is the source of the app icon badge, and is fetched
+ * again whenever the inbox changes or the app comes back to the foreground. The live feed only
+ * reports additions, so when the rows and the count disagree (a read or delete on another
+ * device, or more unread than one load holds) the inbox is loaded again.
  */
 import React, {
   createContext,
@@ -12,6 +13,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -68,6 +70,8 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [unread, setUnread] = useState<UnreadCount | null>(null);
+  // The rows the latest count was asked for: a count older than the rows says nothing about them.
+  const countedRows = useRef<Notification[]>([]);
 
   const reload = useCallback(async () => {
     if (!userId) return;
@@ -110,7 +114,10 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
     const refreshUnread = () =>
       notificationApi
         .unreadCount()
-        .then(setUnread)
+        .then((count) => {
+          countedRows.current = notifications;
+          setUnread(count);
+        })
         .catch(() => {});
     const timer = window.setTimeout(refreshUnread, UNREAD_DEBOUNCE_MS);
     const onVisible = () => document.visibilityState === 'visible' && void refreshUnread();
@@ -124,10 +131,12 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
   const markRead = useCallback(async (ids: string[]) => {
     for (let i = 0; i < ids.length; i += MARK_READ_BATCH) {
       const batch = ids.slice(i, i + MARK_READ_BATCH);
-      const { readAt } = await notificationApi.markManyRead(batch);
+      const { readAt, readAts } = await notificationApi.markManyRead(batch);
       const marked = new Set(batch);
       setNotifications((prev) =>
-        prev.map((n) => (marked.has(n.id) && !n.read ? { ...n, read: true, readAt } : n)),
+        prev.map((n) =>
+          marked.has(n.id) && !n.read ? { ...n, read: true, readAt: readAts?.[n.id] ?? readAt } : n,
+        ),
       );
     }
   }, []);
@@ -136,6 +145,24 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
   useEffect(() => {
     if (total !== undefined) syncAppBadge(total);
   }, [total]);
+
+  // The rows and the exact count must agree. They part when another device reads or deletes
+  // rows (the live feed reports only additions), when an answer deletes a request, and when
+  // there is more unread than one load holds, so each new disagreement loads the inbox again.
+  // The same pair is tried once, so a count that cannot be matched never loops.
+  const localUnread = useMemo(() => notifications.filter((n) => !n.read).length, [notifications]);
+  const reconciled = useRef('');
+  useEffect(() => {
+    if (loading || total === undefined || countedRows.current !== notifications) return;
+    if (total === localUnread) {
+      reconciled.current = '';
+      return;
+    }
+    const pair = `${total}:${localUnread}`;
+    if (reconciled.current === pair) return;
+    reconciled.current = pair;
+    void reload();
+  }, [loading, total, localUnread, notifications, unread, reload]);
 
   const value = useMemo(
     () => ({

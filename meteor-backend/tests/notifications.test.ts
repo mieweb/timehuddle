@@ -241,9 +241,23 @@ describe('notifications.markManyRead and unreadCount', () => {
       { read: false },
       { read: true, readAt: FIRST_READ },
     ]);
-    const res = await wormhole<{ readAt: string }>('notifications.markManyRead', { ids: [unread, readElsewhere] }, userJwt);
+    const res = await wormhole<{ readAt: string; readAts: Record<string, string> }>('notifications.markManyRead', { ids: [unread, readElsewhere] }, userJwt);
     expect((await stored(unread)).readAt.toISOString()).toBe(res.result.readAt);
     expect((await stored(readElsewhere)).readAt).toEqual(FIRST_READ);
+    // Each id comes back with the time stored for it, so a stale client shows the first read time.
+    expect(res.result.readAts).toEqual({
+      [unread]: res.result.readAt,
+      [readElsewhere]: FIRST_READ.toISOString(),
+    });
+  });
+
+  it('deleteMany removes only the caller’s rows, unread ones included', async () => {
+    const [mine] = await seed(userId, [{ read: false }]);
+    const [theirs] = await seed(otherId, [{ read: false }]);
+    const res = await wormhole<{ deletedCount: number }>('notifications.deleteMany', { ids: [mine, theirs] }, userJwt);
+    expect(res.result.deletedCount).toBe(1);
+    expect(await stored(mine)).toBeNull();
+    expect((await stored(theirs)).read).toBe(false);
   });
 
   it('rejects an empty list and more than 200 ids', async () => {

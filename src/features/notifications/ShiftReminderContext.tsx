@@ -41,7 +41,7 @@ import { subscribeNewNotifications } from '../../lib/ddp';
 import { useTeam } from '../../lib/TeamContext';
 import { useSession } from '../../lib/useSession';
 import { useNotificationInbox } from './NotificationInboxContext';
-import { answerShiftReminder } from './shiftReminderAnswer';
+import { answerShiftReminder, shiftReminderAnswerOf } from './shiftReminderAnswer';
 
 // ─── Context ──────────────────────────────────────────────────────────────────
 
@@ -92,7 +92,7 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
   // meaningless and skipped.
   useEffect(() => {
     if (!user || !clockReady || inboxLoading || !activeClockEvent) return;
-    if (activeClockEvent.shiftReminderResponse) return;
+    if (shiftReminderAnswerOf(activeClockEvent)) return;
     const missed = notifications.find(
       (n) => n.data?.type === 'shift-end-reminder' && n.data?.clockEventId === activeClockEvent.id,
     );
@@ -100,8 +100,8 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
     shownIds.current.add(activeClockEvent.id);
     setPendingNotif(missed);
     setRespondError(null);
-    // Re-run once the inbox and the authoritative clock state are both ready
-  }, [user?.id, clockReady, inboxLoading]);
+    // `shownIds` keeps a reminder from being offered twice, so re-running on every change is safe.
+  }, [user, clockReady, inboxLoading, activeClockEvent, notifications]);
 
   useEffect(() => {
     if (!user) return;

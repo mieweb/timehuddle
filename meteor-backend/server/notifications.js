@@ -16,7 +16,7 @@ import { MongoInternals } from 'meteor/mongo';
 import { Notifications } from './collections';
 import { rawDb } from './collections';
 import { requireIdentity } from './auth-bridge.js';
-import { sendToUser, syncBadge } from './push';
+import { deleteNotifications, sendToUser, syncBadge } from './push';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -123,8 +123,18 @@ Meteor.methods({
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > MARK_MANY_LIMIT) {
       throw new Meteor.Error('bad-request', `ids must be 1 to ${MARK_MANY_LIMIT} notification ids`);
     }
-    const readAt = await markRead(identity.userId, { _id: { $in: ids.map(toId) } });
-    return { ok: true, readAt: readAt.toISOString() };
+    const objectIds = ids.map(toId);
+    const readAt = await markRead(identity.userId, { _id: { $in: objectIds } });
+    // What is stored, per id: rows another device read first keep their earlier time.
+    const stored = await rawDb()
+      .collection('notifications')
+      .find({ _id: { $in: objectIds }, userId: identity.userId }, { projection: { readAt: 1 } })
+      .toArray();
+    const readAts = {};
+    for (const doc of stored) {
+      if (doc.readAt instanceof Date) readAts[String(doc._id)] = doc.readAt.toISOString();
+    }
+    return { ok: true, readAt: readAt.toISOString(), readAts };
   },
 
   // The user's unread total and its split by team, exact even past the 200 the inbox loads.
@@ -150,10 +160,7 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'ids array required');
     }
     const objectIds = ids.map((id) => toId(id));
-    const result = await rawDb().collection('notifications').deleteMany({
-      _id: { $in: objectIds },
-      userId,
-    });
+    const result = await deleteNotifications({ _id: { $in: objectIds }, userId });
     return { deletedCount: result.deletedCount };
   },
 

@@ -1,19 +1,27 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { notificationApi, timesheetApprovalApi, type Notification } from '../../lib/api';
+import { clockApi, notificationApi, timesheetApprovalApi, type Notification } from '../../lib/api';
 import { NoticeActions, noticeActionsMedia } from './NoticeActions';
 import { answerShiftReminder } from './shiftReminderAnswer';
 
 const team = vi.hoisted(() => ({
-  activeClockEvent: null as { id: string; shiftReminderResponse?: string | null } | null,
+  activeClockEvent: null as {
+    id: string;
+    shiftReminderResponse?: string | null;
+    autoClockoutAgreed?: boolean;
+  } | null,
 }));
-const inbox = vi.hoisted(() => ({ notifications: [] as unknown[] }));
+const inbox = vi.hoisted(() => ({ notifications: [] as unknown[], reload: vi.fn() }));
 
 vi.mock('../../lib/TeamContext', () => ({ useTeam: () => team }));
 vi.mock('./NotificationInboxContext', () => ({ useNotificationInbox: () => inbox }));
-vi.mock('./shiftReminderAnswer', () => ({ answerShiftReminder: vi.fn() }));
+vi.mock('./shiftReminderAnswer', async (original) => ({
+  ...(await original<typeof import('./shiftReminderAnswer')>()),
+  answerShiftReminder: vi.fn(),
+}));
 vi.mock('../../lib/api', () => ({
+  clockApi: { getStatus: vi.fn() },
   notificationApi: { getJoinRequestPreview: vi.fn(), respondToJoinRequest: vi.fn() },
   timesheetApprovalApi: { get: vi.fn(), approve: vi.fn(), reject: vi.fn() },
 }));
@@ -42,6 +50,8 @@ describe('NoticeActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     team.activeClockEvent = null;
+    inbox.reload.mockResolvedValue(undefined);
+    vi.mocked(clockApi.getStatus).mockResolvedValue({ event: null } as never);
   });
   afterEach(cleanup);
 
@@ -133,14 +143,54 @@ describe('NoticeActions', () => {
     await screen.findByText('You kept working');
   });
 
-  it('shows no buttons for a reminder the shift already answered, or whose shift ended', () => {
+  it('shows no buttons for a reminder the shift already answered, or whose shift ended', async () => {
     team.activeClockEvent = { id: 'e1', shiftReminderResponse: 'agreed' };
     const { unmount } = show(note({ type: 'shift-end-reminder', clockEventId: 'e1' }));
     expect(screen.getByText('You agreed to clock out at 8 hours')).toBeTruthy();
     unmount();
+    // "Agree to Clock Out" on an older session set only this flag.
+    team.activeClockEvent = { id: 'e1', autoClockoutAgreed: true };
+    const flagged = show(note({ type: 'shift-end-reminder', clockEventId: 'e1' }));
+    expect(screen.getByText('You agreed to clock out at 8 hours')).toBeTruthy();
+    flagged.unmount();
     team.activeClockEvent = null;
     show(note({ type: 'shift-end-reminder', clockEventId: 'e1' }));
-    expect(screen.getByText('That shift has ended')).toBeTruthy();
+    expect(await screen.findByText('That shift has ended')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('asks the reminder’s own team when the shared clock is on another team’s shift', async () => {
+    team.activeClockEvent = { id: 'other-team-shift' };
+    vi.mocked(clockApi.getStatus).mockResolvedValue({
+      event: { id: 'e1', shiftReminderResponse: null },
+    } as never);
+    show(note({ type: 'shift-end-reminder', clockEventId: 'e1' }));
+    await screen.findByRole('button', { name: /keep working/i });
+    expect(clockApi.getStatus).toHaveBeenCalledWith('t1');
+    expect(screen.queryByText('That shift has ended')).toBeNull();
+  });
+
+  it('keeps the buttons and shows an error when the request lookup fails, but not for a missing request', async () => {
+    vi.mocked(timesheetApprovalApi.get).mockRejectedValueOnce(new Error('Internal server error'));
+    const failed = show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
+    await screen.findByRole('button', { name: /approve/i });
+    expect((await screen.findByRole('alert')).textContent).toMatch(/could not check/i);
+    failed.unmount();
+
+    vi.mocked(timesheetApprovalApi.get).mockRejectedValueOnce(new Error('Request not found'));
+    show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
+    await screen.findByText('Already answered');
+  });
+
+  it('loads the inbox again after an answer, since the server deletes the request’s notification', async () => {
+    vi.mocked(timesheetApprovalApi.get).mockResolvedValue({ id: 'r1', status: 'pending' } as never);
+    vi.mocked(timesheetApprovalApi.approve).mockResolvedValue({
+      id: 'r1',
+      status: 'approved',
+    } as never);
+    show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
+    await screen.findByRole('button', { name: /approve/i });
+    click(/approve/i);
+    await waitFor(() => expect(inbox.reload).toHaveBeenCalled());
   });
 });

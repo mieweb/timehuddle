@@ -206,6 +206,18 @@ export async function syncBadge(userId) {
   }
 }
 
+/**
+ * Deletes notifications, then refreshes the app icon badge of everyone who lost an unread
+ * one — a deleted unread row leaves the count just as a read one does.
+ */
+export async function deleteNotifications(filter) {
+  const collection = rawDb().collection('notifications');
+  const affected = await collection.distinct('userId', { ...filter, read: { $ne: true } });
+  const result = await collection.deleteMany(filter);
+  affected.forEach((userId) => syncBadge(userId));
+  return result;
+}
+
 async function sendWebPush(sub, payloadStr) {
   if (!sub.endpoint || !sub.keys) {
     console.log(`[push] skip webpush sub ${sub._id} — missing endpoint or keys`);

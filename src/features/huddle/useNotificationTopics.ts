@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { planTicketName, type TicketNaming } from './planItems';
 import { searchConversations, SYSTEM_PARTICIPANT_ID } from './superChatFeed';
-import { ticketApi, type HuddlePost, type Notification, type Ticket } from '@lib/api';
+import type { HuddlePost, Notification } from '@lib/api';
+import { ddpDocToTicket, useLiveTickets } from '@lib/ddp';
 import type { SuperChatConversation, SuperChatMessage } from '@mieweb/ui/components/SuperChat';
 
 import { noticeActionsMedia } from '../notifications/NoticeActions';
@@ -89,22 +90,10 @@ function unreadByConversation(
   return unread;
 }
 
-/** The team's tickets by id, fetched again when a notification names a ticket not seen yet. */
+/** The team's tickets by id, live, so a rename made anywhere reaches the topic's title. */
 function useTicketsById(teamId: string | null, ticketIds: string[]) {
-  const [tickets, setTickets] = useState<Map<string, Ticket>>(new Map());
-  const wanted = ticketIds.join(',');
-  useEffect(() => {
-    if (!teamId || !wanted) return;
-    let cancelled = false;
-    ticketApi
-      .getTickets(teamId, { brief: true })
-      .then((list) => !cancelled && setTickets(new Map(list.map((t) => [t.id, t]))))
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [teamId, wanted]);
-  return tickets;
+  const { docs } = useLiveTickets(teamId && ticketIds.length > 0 ? [teamId] : []);
+  return useMemo(() => new Map(docs.map((doc) => [doc._id, ddpDocToTicket(doc)])), [docs]);
 }
 
 /** A conversation with something unread, as a Catch up card. */

@@ -31,6 +31,16 @@ function Probe() {
   );
 }
 
+function ReadTimes() {
+  const { notifications, markRead } = useNotificationInbox();
+  return (
+    <>
+      <button onClick={() => void markRead(['a', 'b'])}>read times</button>
+      <p>{notifications.map((n) => `${n.id}: ${n.readAt}`).join(', ')}</p>
+    </>
+  );
+}
+
 beforeEach(() => {
   vi.mocked(notificationApi.getInbox).mockResolvedValue([row('a'), row('b')]);
   vi.mocked(notificationApi.unreadCount).mockResolvedValue({ total: 2, byTeam: {} });
@@ -63,6 +73,7 @@ describe('NotificationInboxProvider', () => {
     await screen.findByText('2 unread rows, total 2');
 
     vi.mocked(notificationApi.unreadCount).mockResolvedValue({ total: 1, byTeam: {} });
+    vi.mocked(notificationApi.getInbox).mockResolvedValue([row('a', true), row('b')]);
     act(() => {
       window.dispatchEvent(
         new CustomEvent(NOTIFICATION_READ_EVENT, { detail: { id: 'a', readAt: 'now' } }),
@@ -76,8 +87,49 @@ describe('NotificationInboxProvider', () => {
     await screen.findByText('2 unread rows, total 2');
   });
 
+  it('loads the inbox again when the rows and the count disagree, once per disagreement', async () => {
+    // More unread than one load holds: the first load has 2, the server has 3.
+    vi.mocked(notificationApi.unreadCount).mockResolvedValue({ total: 3, byTeam: {} });
+    vi.mocked(notificationApi.getInbox)
+      .mockResolvedValueOnce([row('a'), row('b')])
+      .mockResolvedValue([row('a'), row('b'), row('c')]);
+    render(
+      <NotificationInboxProvider>
+        <Probe />
+      </NotificationInboxProvider>,
+    );
+    await screen.findByText('3 unread rows, total 3');
+    expect(notificationApi.getInbox).toHaveBeenCalledTimes(2);
+
+    // A count that cannot be matched (a row deleted, not yet gone from the count) loads once, not forever.
+    vi.mocked(notificationApi.unreadCount).mockResolvedValue({ total: 5, byTeam: {} });
+    act(() => live.push?.(row('d')));
+    await waitFor(() => expect(notificationApi.getInbox).toHaveBeenCalledTimes(3));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(notificationApi.getInbox).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows the stored read time of each row, not one time for the batch', async () => {
+    vi.mocked(notificationApi.markManyRead).mockResolvedValue({
+      ok: true,
+      readAt: 'batch-time',
+      readAts: { a: 'earlier-on-phone' },
+    });
+    render(
+      <NotificationInboxProvider>
+        <ReadTimes />
+      </NotificationInboxProvider>,
+    );
+    fireEvent.click(await screen.findByText('read times'));
+    await screen.findByText('a: earlier-on-phone, b: batch-time');
+  });
+
   it('marks rows read in batches the server accepts, and in the list', async () => {
-    vi.mocked(notificationApi.markManyRead).mockResolvedValue({ ok: true, readAt: 'now' });
+    vi.mocked(notificationApi.markManyRead).mockResolvedValue({
+      ok: true,
+      readAt: 'now',
+      readAts: {},
+    });
     render(
       <NotificationInboxProvider>
         <Probe />

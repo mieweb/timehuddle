@@ -5,7 +5,11 @@ import { clockApi, notificationApi, type Notification } from '../../lib/api';
 import { ShiftReminderProvider } from './ShiftReminderContext';
 
 const team = vi.hoisted(() => ({
-  activeClockEvent: { id: 'event-1' } as { id: string; shiftReminderResponse?: string } | null,
+  activeClockEvent: { id: 'event-1' } as {
+    id: string;
+    shiftReminderResponse?: string;
+    autoClockoutAgreed?: boolean;
+  } | null,
   clockReady: true,
 }));
 const inbox = vi.hoisted(() => ({ notifications: [] as unknown[], loading: false }));
@@ -88,6 +92,25 @@ describe('ShiftReminderProvider', () => {
     team.activeClockEvent = { id: 'event-1', shiftReminderResponse: 'agreed' };
     renderProvider();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('does not bring back a reminder answered with "Agree to Clock Out", which sets only a flag', () => {
+    inbox.notifications = [{ ...reminder, read: false }];
+    team.activeClockEvent = { id: 'event-1', autoClockoutAgreed: true };
+    renderProvider();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('brings the reminder back when the inbox arrives after it was ready', () => {
+    const { rerender } = renderProvider();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    inbox.notifications = [{ ...reminder, read: false }];
+    rerender(
+      <ShiftReminderProvider>
+        <p>page</p>
+      </ShiftReminderProvider>,
+    );
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
   function endSessionInClockState() {
