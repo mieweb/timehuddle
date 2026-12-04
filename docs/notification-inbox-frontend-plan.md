@@ -220,21 +220,23 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** `src/pages/Huddle.tsx` (`renderMessageMedia`, ~line 910), a new `src/features/notifications/NoticeActions.tsx` (+ test).
 
-- [ ] In `renderMessageMedia`, for a virtual topic message, render `NoticeActions` with `@mieweb/ui` `Button`s.
-- [ ] Each action calls an **existing** method:
+- [x] In `renderMessageMedia`, for a virtual topic message, render `NoticeActions` with `@mieweb/ui` `Button`s.
+- [x] Each action calls an **existing** method:
   - `timesheet-change-request` → `timesheetApprovalApi.approve(requestId)` / `reject(requestId, note)` in `src/lib/api.ts`. **Reject needs a note**, so ask for one the way `TimesheetApprovalsPanel.tsx` does;
   - `team-join-request` → `notificationApi.respondToJoinRequest(id, 'approve' | 'decline')`;
   - `shift-end-reminder` → `notificationApi.respondShiftReminder(...)`, exactly as `ShiftReminderContext` does.
-- [ ] Pending state comes from the item, not from `read` (D6):
+- [x] Pending state comes from the item, not from `read` (D6):
   - timesheet request: `status` from `timesheetApprovalApi.get(requestId)`;
   - join request: `notificationApi.getJoinRequestPreview`;
   - shift reminder: the open clock event's `shiftReminderResponse`.
-    When it's no longer pending, show the outcome ("Approved by Alex") instead of the buttons.
-- [ ] Buttons are disabled while a call runs. An error shows inline and is announced with `aria-live`.
-- [ ] If SuperChat can't render buttons in a message well enough, **stop and ask**. Don't work around it in CSS. Add the gap to `docs/superchat-inbox-gaps.md`.
+    When it's no longer pending, show the outcome ("Approved") instead of the buttons.
+- [x] Buttons are disabled while a call runs. An error shows inline and is announced with `aria-live`.
+- [x] If SuperChat can't render buttons in a message well enough, **stop and ask**. Don't work around it in CSS. Add the gap to `docs/superchat-inbox-gaps.md`.
 - [ ] Manual check, as an admin: approve a timesheet change from the Requests topic, and the requester's timesheet updates.
 
 ---
+
+> Asked and decided: a message that needs buttons carries a placeholder media attachment, and `renderMessageMedia` draws `NoticeActions` for it. The blank tile it adds to the Photos & videos view is logged in `docs/superchat-inbox-gaps.md` (4.15). The shift-reminder answer is shared with the pop-up (`shiftReminderAnswer.ts`).
 
 ## Milestone 8 — Catch up
 

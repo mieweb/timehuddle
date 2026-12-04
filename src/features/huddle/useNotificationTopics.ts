@@ -5,6 +5,7 @@ import { searchConversations, SYSTEM_PARTICIPANT_ID } from './superChatFeed';
 import { ticketApi, type HuddlePost, type Notification, type Ticket } from '@lib/api';
 import type { SuperChatConversation, SuperChatMessage } from '@mieweb/ui/components/SuperChat';
 
+import { noticeActionsMedia } from '../notifications/NoticeActions';
 import { useNotificationInbox } from '../notifications/NotificationInboxContext';
 import {
   groupVirtualTopics,
@@ -40,6 +41,7 @@ function noticeMessage(n: Notification): SuperChatMessage {
     id: n.id,
     participantId: SYSTEM_PARTICIPANT_ID,
     time: n.createdAt,
+    media: noticeActionsMedia(n),
     text: lines.filter(Boolean).join('\n\n'),
   };
 }

@@ -36,11 +36,12 @@ import {
 import { AppModal } from '@ui/AppModal';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
-import { ApiError, clockApi, notificationApi, type Notification } from '../../lib/api';
+import { clockApi, notificationApi, type Notification } from '../../lib/api';
 import { subscribeNewNotifications } from '../../lib/ddp';
 import { useTeam } from '../../lib/TeamContext';
 import { useSession } from '../../lib/useSession';
 import { useNotificationInbox } from './NotificationInboxContext';
+import { answerShiftReminder } from './shiftReminderAnswer';
 
 // ─── Context ──────────────────────────────────────────────────────────────────
 
@@ -179,51 +180,20 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [pendingClockEventId, pendingTeamId, activeClockEvent?.id, clockReady, closeModal]);
 
-  // The server has deleted this reminder; the inbox list drops it too.
-  const dropReminderFromInbox = useCallback((id: string) => {
-    window.dispatchEvent(new CustomEvent('timehuddle:shiftReminderHandled', { detail: { id } }));
-  }, []);
-
   const handleAction = useCallback(
     async (action: 'agree' | 'disagree') => {
       if (!pendingNotif) return;
-
-      // "Agree" needs the clock event; "Continue Working" answers the reminder itself.
-      const clockEventId = pendingNotif.data?.clockEventId as string | undefined;
-      if (action === 'agree' && !clockEventId) {
-        closeModal();
-        return;
-      }
-
       setRespondingTo(action);
       try {
-        if (action === 'agree') {
-          await notificationApi.agreeClockout(clockEventId!);
-          // Continue Working deletes the reminder server-side; agreeing keeps it, so mark it read.
-          notificationApi.markOneRead(pendingNotif.id).catch(() => {});
-        } else {
-          await notificationApi.respondShiftReminder(pendingNotif.id, 'disagree', clockEventId);
-          dropReminderFromInbox(pendingNotif.id);
-        }
+        await answerShiftReminder(pendingNotif, action);
         closeModal();
       } catch (err: unknown) {
-        // Already clocked out, or the reminder was answered elsewhere: nothing
-        // left to answer — dismiss silently. The Meteor wormhole surfaces these
-        // as a "not-found" / "already clocked out" reason on a 500.
-        if (
-          err instanceof ApiError &&
-          (err.status === 404 || /not[-\s]?found|already clocked out/i.test(err.message))
-        ) {
-          dropReminderFromInbox(pendingNotif.id);
-          closeModal();
-          return;
-        }
         setRespondError(err instanceof Error ? err.message : 'Failed to process response');
       } finally {
         setRespondingTo(null);
       }
     },
-    [pendingNotif, closeModal, dropReminderFromInbox],
+    [pendingNotif, closeModal],
   );
 
   return (

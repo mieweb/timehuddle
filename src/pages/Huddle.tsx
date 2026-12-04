@@ -82,6 +82,7 @@ import {
   topicTitle,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
+import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
 import {
   isNoticeConversationId,
@@ -918,12 +919,15 @@ export default function Huddle() {
     (videoId: string) => !!user?.id && videoOwners.current.get(videoId) === user.id,
     [user?.id],
   );
-  // A Pulse video is our card (▶ opens it in the media view), never folded
+  // A notification topic's message that takes an answer draws its buttons here;
+  // a Pulse video is our card (▶ opens it in the media view), never folded
   // into a gallery; an image is SuperChat's own tile, and two or more its
   // gallery.
   const renderMessageMedia = useCallback<SuperChatRenderMessageMedia>(
-    ({ attachment, open, launchId, maxSize }) =>
-      pulseVideoOfMedia(attachment) ? (
+    ({ message, attachment, open, launchId, maxSize }) =>
+      isNoticeActionsMedia(attachment) ? (
+        <NoticeActions notificationId={message.id} />
+      ) : pulseVideoOfMedia(attachment) ? (
         <PulseVideoPlayer
           maxSize={maxSize}
           video={attachment.id}
