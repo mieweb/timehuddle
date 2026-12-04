@@ -98,6 +98,19 @@ export function sourceOfTicket(
 }
 
 /**
+ * The picks still among `sources`, or null (every source) when none or all of
+ * them are: a source that left with a team change never keeps filtering.
+ */
+export function pickedAmong(
+  chosen: ReadonlySet<string> | null,
+  sources: TimesheetSource[],
+): Set<string> | null {
+  if (!chosen) return null;
+  const kept = new Set(sources.filter((s) => chosen.has(s.key)).map((s) => s.key));
+  return kept.size === 0 || kept.size === sources.length ? null : kept;
+}
+
+/**
  * The shifts with time on the picked sources, each keeping only those tickets.
  * `picked` null is every source: the shifts come back as they are.
  */

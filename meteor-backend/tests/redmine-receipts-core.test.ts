@@ -71,6 +71,14 @@ describe('buildReceipts', () => {
     expect(receipts.get('42|2026-12-02')?.unsentSeconds).toBe(1200);
   });
 
+  it('says nothing is waiting when Redmine already holds it, as the Send does (#916)', () => {
+    // 10m sent as 15m at a 15-minute step; one more minute is covered by it.
+    const sentRounded = new Map([['42|2026-12-02', { seconds: 600, discardedSeconds: 0, minutes: 15 }]]);
+    const steps = new Map([['42|2026-12-02', 15]]);
+    const receipts = buildReceipts([DAY], [sent(1, 0.25)], [total(660)], sentRounded, BASE, steps);
+    expect(receipts.get('42|2026-12-02')?.unsentSeconds).toBe(0);
+  });
+
   it('marks a day whose time was never sent and is all waiting', () => {
     const receipts = buildReceipts([DAY], [], [total(600)], new Map(), BASE);
     expect(receipts.get('42|2026-12-02')).toMatchObject({ entries: [], discarded: false, unsentSeconds: 600 });

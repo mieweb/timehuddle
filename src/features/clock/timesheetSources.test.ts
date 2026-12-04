@@ -4,6 +4,7 @@ import type { ClockEvent, ShiftTicketSession } from '../../lib/api';
 
 import {
   filterShiftsBySource,
+  pickedAmong,
   sourceOfTicket,
   ticketSeconds,
   timesheetSources,
@@ -72,5 +73,21 @@ describe('filterShiftsBySource', () => {
     expect(shown.map((s) => s.id)).toEqual(['a']);
     expect(shown[0].ticketSessions?.map((t) => t.id)).toEqual(['2']);
     expect(ticketSeconds(shown)).toBe(600);
+  });
+});
+
+describe('pickedAmong', () => {
+  const sources = timesheetSources([team], account);
+  const keys = sources.map((s) => s.key);
+  it('keeps the picks still on offer', () => {
+    expect(pickedAmong(new Set([keys[0]]), sources)).toEqual(new Set([keys[0]]));
+  });
+  it('goes back to every source when no pick is left after a team change (#916)', () => {
+    const elsewhere = timesheetSources([otherOrg], null);
+    expect(pickedAmong(new Set([keys[0]]), elsewhere)).toBeNull();
+  });
+  it('goes back to every source when all of them are picked', () => {
+    expect(pickedAmong(new Set(keys), sources)).toBeNull();
+    expect(pickedAmong(null, sources)).toBeNull();
   });
 });

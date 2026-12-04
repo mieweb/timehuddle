@@ -7,7 +7,7 @@
  * the rows and calls it.
  */
 import { ticketDayKey } from './redmine-net-hours';
-import { unsentTotals } from './redmine-time-entries';
+import { hoursToSend, isPushable, unsentTotals } from './redmine-time-entries';
 
 /**
  * The Redmine issue a session's time goes to: the issue its ticket was linked
@@ -50,12 +50,17 @@ export function dayLogUrl(baseUrl, issueId, date) {
  *   `redmineTicketDaysFor` rows for those days
  * @param {Map} ledger `pushLedgerFor` for those days
  * @param {string} baseUrl the user's Redmine, for the day's link
+ * @param {Map<string, number>} [steps] the Send's rounding steps by `ticketDayKey`
  * @returns {Map<string, {issueId: string, date: string, url: string, entries: Array<{id: number, hours: number}>, discarded: boolean, unsentSeconds: number}>}
  *   keyed by `ticketDayKey`; a day with nothing sent, discarded or waiting is left out
  */
-export function buildReceipts(days, syncRows, totals, ledger, baseUrl) {
+export function buildReceipts(days, syncRows, totals, ledger, baseUrl, steps = new Map()) {
+  // Waiting only when the Send would offer it: time Redmine already holds,
+  // covered by an earlier entry rounded up, is not waiting.
   const unsent = new Map(
-    unsentTotals(totals, ledger).map((row) => [ticketDayKey(row.ticketId, row.date), row.seconds]),
+    unsentTotals(totals, ledger, steps)
+      .filter((row) => isPushable(hoursToSend(row)))
+      .map((row) => [ticketDayKey(row.ticketId, row.date), row.seconds]),
   );
   const receipts = new Map();
   for (const { issueId, date } of days) {

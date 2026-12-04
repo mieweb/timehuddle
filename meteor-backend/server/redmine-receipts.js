@@ -8,6 +8,7 @@
 import { RedmineTimeSyncs } from './collections';
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
+import { roundingStepsFor } from './redmine';
 import { ticketDayKey } from './redmine-net-hours';
 import { buildReceipts, redmineIssueOfSession } from './redmine-receipts-core';
 import { pushLedgerFor } from './redmine-time-sync';
@@ -62,7 +63,8 @@ export async function redmineReceiptsFor(userId, items) {
     { fields: { ticketId: 1, date: 1, redmineTimeEntryId: 1, syncedHours: 1, discardedAt: 1 } },
   ).fetchAsync();
 
-  const receipts = buildReceipts(days, syncRows, totals, ledger, account.baseUrl);
+  const steps = await roundingStepsFor(totals, account);
+  const receipts = buildReceipts(days, syncRows, totals, ledger, account.baseUrl, steps);
   return items.map(({ session }, i) =>
     issueIds[i] ? (receipts.get(ticketDayKey(issueIds[i], session.date)) ?? null) : null,
   );

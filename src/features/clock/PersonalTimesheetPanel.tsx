@@ -69,6 +69,7 @@ import { TimesheetRow } from './TimesheetRow';
 import { TimesheetSourceFilter } from './TimesheetSourceFilter';
 import {
   filterShiftsBySource,
+  pickedAmong,
   sourceOfTicket,
   ticketSeconds,
   timesheetSources,
@@ -637,10 +638,11 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
 
   // The source filter (#916): the teams in view name the sources, by their identifiers.
   const redmineStatus = useRedmineStatus();
-  const [pickedSources, setPickedSources] = useState<Set<string> | null>(null);
+  const [chosenSources, setPickedSources] = useState<Set<string> | null>(null);
   const sourceTeams = useMemo(
-    () => (selectedTeamId ? teams.filter((t) => t.id === selectedTeamId) : teams),
-    [teams, selectedTeamId],
+    // Without a team picked, the sheet spans every organization's shifts.
+    () => (selectedTeamId ? teams.filter((t) => t.id === selectedTeamId) : allTeams),
+    [teams, allTeams, selectedTeamId],
   );
   const sources = useMemo(
     () =>
@@ -652,21 +654,21 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
       ),
     [sourceTeams, redmineStatus],
   );
+  const pickedSources = useMemo(
+    () => pickedAmong(chosenSources, sources),
+    [chosenSources, sources],
+  );
   const shownSessions = useMemo(
-    () => filterShiftsBySource(filteredSessions, pickedSources, teams, sources),
-    [filteredSessions, pickedSources, teams, sources],
+    () => filterShiftsBySource(filteredSessions, pickedSources, allTeams, sources),
+    [filteredSessions, pickedSources, allTeams, sources],
   );
   const pickedLabels = pickedSources
     ? sources.filter((s) => pickedSources.has(s.key)).map((s) => s.label)
     : null;
   const ticketSourceLabel = useCallback(
     (shift: ClockEvent) => (ticket: ShiftTicketSession) =>
-      sourceOfTicket(
-        ticket,
-        teams.find((t) => t.id === shift.teamId),
-        sources,
-      ).label,
-    [teams, sources],
+      sourceOfTicket(ticket, teamOf(shift.teamId), sources).label,
+    [teamOf, sources],
   );
 
   // Recompute summary from filtered sessions

@@ -23,7 +23,7 @@ import {
   Input,
 } from '@mieweb/ui';
 import { SOURCES } from '@timehuddle/ticket-sources';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   activityApi,
@@ -214,15 +214,22 @@ export const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketId }) 
     setRebaseDrafts(false);
   }, [rebaseDrafts, carriedIssue, carriedUpdated]);
   // The viewer's own time on the ticket: its sessions for the Activity card,
-  // and the total for the header and the timer button.
-  const loadMyTime = useCallback(
-    () =>
-      Promise.all([
-        timerApi.getTicketSessions(ticketId, 'huddle').then(setSessions),
-        timerApi.getTicketTotal(ticketId, 'huddle').then(setTotalSeconds),
-      ]).catch(() => {}),
-    [ticketId],
-  );
+  // and the total for the header and the timer button. Only the latest read
+  // lands, so another ticket's late answer never shows here.
+  const latestMyTimeRead = useRef(0);
+  const loadMyTime = useCallback(() => {
+    const read = ++latestMyTimeRead.current;
+    return Promise.all([
+      timerApi.getTicketSessions(ticketId, 'huddle'),
+      timerApi.getTicketTotal(ticketId, 'huddle'),
+    ])
+      .then(([mySessions, myTotal]) => {
+        if (read !== latestMyTimeRead.current) return;
+        setSessions(mySessions);
+        setTotalSeconds(myTotal);
+      })
+      .catch(() => {});
+  }, [ticketId]);
   useEffect(() => {
     void loadLock();
     const onRefetch = () => {

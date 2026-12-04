@@ -308,7 +308,7 @@ const objectIds = (ids) => [...new Set(ids.filter(isObjectIdHex))].map((id) => n
  * latest session ran in. A day with no shift on record, or a server with no
  * rounding, is left out and goes exact.
  */
-async function roundingStepsFor(totals, account) {
+export async function roundingStepsFor(totals, account) {
   const host = hostOf(account.baseUrl);
   const shiftIds = objectIds(totals.map((total) => total.clockEventId));
   if (!host || !shiftIds.length) return new Map();
