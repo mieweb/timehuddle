@@ -84,6 +84,11 @@ import {
 } from '../features/huddle/superChatFeed';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
 import {
+  isNoticeConversationId,
+  NOTICE_TEXT,
+  useNotificationTopics,
+} from '../features/huddle/useNotificationTopics';
+import {
   ConversationMenu,
   MessageDirectlyButton,
   NewConversationButton,
@@ -806,7 +811,7 @@ export default function Huddle() {
   // clock), the inbox shows a starter conversation instead: SuperChat's chat
   // input only exists inside an open conversation, and it is where the first
   // update gets posted.
-  const conversations = useMemo(() => {
+  const postConversations = useMemo(() => {
     const nothingGrouped = allConversations.length === 0 && !searchQuery.trim();
     // Conversation grouping already lists its open topics, posts or not.
     const topicsListed = threadBy === 'conversation' && allConversations.length > 0;
@@ -821,6 +826,15 @@ export default function Huddle() {
     }
     return searchConversations(allConversations, activePosts, searchQuery);
   }, [allConversations, activePosts, searchQuery, user, scope, threadBy, viewer, nowMinute]);
+  // The team's notifications join the list as topics of their own, and count as
+  // unread on the conversations whose posts they are about (#914).
+  const { conversations, markConversationRead } = useNotificationTopics({
+    teamId: scope === 'team' ? selectedTeamId : null,
+    naming: allTeams.find((t) => t.id === postingTeamId),
+    conversations: postConversations,
+    posts: activePosts,
+    query: searchQuery,
+  });
   // Links to teammates and tickets show as chips that open in the app.
   const renderPlugins = useMemo(
     () => [
@@ -1112,6 +1126,13 @@ export default function Huddle() {
     await refreshTopics();
     openConversation(conversationThreadId(topicId));
   };
+  // Opening a conversation reads its notifications, and so does one arriving in it
+  // while it is open. A notification topic takes no posts: it is only read.
+  const activeConversationId = activeConversation?.id;
+  useEffect(() => {
+    if (onScreen && activeConversationId) markConversationRead(activeConversationId);
+  }, [onScreen, activeConversationId, markConversationRead]);
+  const noticeOpen = isNoticeConversationId(activeConversationId);
   // The topic behind the open thread, when it is one (Conversation grouping).
   const activeTopicId = topicIdOfThread(activeConversation?.id);
   const activeTopic = activeTopicId ? (topics.byId.get(activeTopicId) ?? null) : null;
@@ -1770,14 +1791,16 @@ export default function Huddle() {
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',
                           // Pulse sits in this row; say it's another way to post.
-                          placeholder: composerLocked
-                            ? DESTINATION_TEXT.lockedPlaceholder
-                            : postingTeamId
-                              ? 'Share an update, or post a Pulse…'
-                              : 'Share an update…',
+                          placeholder: noticeOpen
+                            ? NOTICE_TEXT.noReplies
+                            : composerLocked
+                              ? DESTINATION_TEXT.lockedPlaceholder
+                              : postingTeamId
+                                ? 'Share an update, or post a Pulse…'
+                                : 'Share an update…',
                           // A closed workday past the team's window takes no
                           // posts until the writer picks where this one goes.
-                          disabled: composerLocked,
+                          disabled: composerLocked || noticeOpen,
                           // 500 MB for a video (PulseVault), 100 MB for anything else.
                           maxFileSize: attachmentSizeLimit,
                           // Each file uploads as it's attached, in place; removing
@@ -1802,7 +1825,7 @@ export default function Huddle() {
                                 },
                               ]
                             : undefined,
-                          leadingSlot: (
+                          leadingSlot: noticeOpen ? undefined : (
                             // ChatComposer's leadingSlot wrapper has no gap of its own, and the
                             // CSS module lets its two children join the composer's row.
                             <>

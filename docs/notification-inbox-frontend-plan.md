@@ -203,16 +203,18 @@ Every virtual topic belongs to the notification's `data.teamId`, so it only show
 
 **Files:** `src/pages/Huddle.tsx`, `src/features/huddle/superChatFeed.ts`, a new hook `src/features/huddle/useNotificationTopics.ts` (+ test).
 
-- [ ] `useNotificationTopics(teamId)` reads the live notifications (the same feed the Notifications page uses) and returns the virtual topics for the picked team, as SuperChat conversations.
-- [ ] Virtual topic ids are prefixed (`notice:ticket:<id>`, `notice:requests`, `notice:reminders`) so they never collide with a real conversation id. They sit in the list with the real conversations, sorted by their newest notification, and follow Group by.
-- [ ] Labels: ticket topics show the ticket key and **current** title, using the tickets the app already loads for the team, and falling back to the newest notification's title (D5). Requests: "Requests". Reminders: "Clock reminders". Put the strings in a `*_TEXT` object.
-- [ ] Opening a virtual topic shows its notifications as messages (title, body, time, a link to `data.url`). It has **no composer**: nobody can post into it.
-- [ ] Opening a virtual topic calls `markManyRead` with its unread ids (one call). The badge, unread count and Catch up update without a reload.
-- [ ] Real conversations: set SuperChat's unread badge (already supported, gaps doc row 1.16) from that conversation's unread post notifications (D3). Show an **@** marker when one is a mention. Opening the conversation calls `markManyRead` for them.
-- [ ] Tests for the hook: grouping, labels, the unread count and the mark-read call.
+- [x] `useNotificationTopics(teamId)` reads the live notifications (the same feed the Notifications page uses) and returns the virtual topics for the picked team, as SuperChat conversations.
+- [x] Virtual topic ids are prefixed (`notice:ticket:<id>`, `notice:requests`, `notice:reminders`) so they never collide with a real conversation id. They sit in the list with the real conversations, sorted by their newest notification, and follow Group by.
+- [x] Labels: ticket topics show the ticket key and **current** title, using the tickets the app already loads for the team, and falling back to the newest notification's title (D5). Requests: "Requests". Reminders: "Clock reminders". Put the strings in a `*_TEXT` object.
+- [x] Opening a virtual topic shows its notifications as messages (title, body, time, a link to `data.url`). It has **no composer**: nobody can post into it.
+- [x] Opening a virtual topic calls `markManyRead` with its unread ids (one call). The badge, unread count and Catch up update without a reload.
+- [x] Real conversations: set SuperChat's unread badge (already supported, gaps doc row 1.16) from that conversation's unread post notifications (D3). Show an **@** marker when one is a mention. (SuperChat's list rows have no slot for a marker, so the @ is not shown yet; see `docs/superchat-inbox-gaps.md`.) Opening the conversation calls `markManyRead` for them.
+- [x] Tests for the hook: grouping, labels, the unread count and the mark-read call.
 - [ ] Manual check: assign TH-142 to user A twice. A sees **one** "TH-142" topic with 2 unread, opens it, and it goes to 0 on web and phone.
 
 ---
+
+> Topics are listed in every Group by, after the real conversations (SuperChat orders by last activity). Personal has none. A clock-in/out notice counts on the conversation holding its session's post (found by `postId` in its link, or its `clockEventId`).
 
 ## Milestone 7 — Approve, decline and clock out inside the topic
 

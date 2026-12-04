@@ -37,9 +37,13 @@ interface NotificationInbox {
   loading: boolean;
   reload: () => Promise<void>;
   unread: UnreadCount;
+  /** Mark these read on the server (in the batches it accepts) and in the list. */
+  markRead: (ids: string[]) => Promise<void>;
 }
 
 const NO_UNREAD: UnreadCount = { total: 0, byTeam: {} };
+// The most ids `notifications.markManyRead` takes in one call.
+const MARK_READ_BATCH = 200;
 // Lets a burst of changes (Mark all read, a few live rows) cost one count request.
 const UNREAD_DEBOUNCE_MS = 250;
 
@@ -49,6 +53,7 @@ const NotificationInboxContext = createContext<NotificationInbox>({
   loading: false,
   reload: async () => {},
   unread: NO_UNREAD,
+  markRead: async () => {},
 });
 
 export function useNotificationInbox(): NotificationInbox {
@@ -116,14 +121,32 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
     };
   }, [userId, notifications]);
 
+  const markRead = useCallback(async (ids: string[]) => {
+    for (let i = 0; i < ids.length; i += MARK_READ_BATCH) {
+      const batch = ids.slice(i, i + MARK_READ_BATCH);
+      const { readAt } = await notificationApi.markManyRead(batch);
+      const marked = new Set(batch);
+      setNotifications((prev) =>
+        prev.map((n) => (marked.has(n.id) && !n.read ? { ...n, read: true, readAt } : n)),
+      );
+    }
+  }, []);
+
   const total = unread?.total;
   useEffect(() => {
     if (total !== undefined) syncAppBadge(total);
   }, [total]);
 
   const value = useMemo(
-    () => ({ notifications, setNotifications, loading, reload, unread: unread ?? NO_UNREAD }),
-    [notifications, loading, reload, unread],
+    () => ({
+      notifications,
+      setNotifications,
+      loading,
+      reload,
+      unread: unread ?? NO_UNREAD,
+      markRead,
+    }),
+    [notifications, loading, reload, unread, markRead],
   );
   return (
     <NotificationInboxContext.Provider value={value}>{children}</NotificationInboxContext.Provider>

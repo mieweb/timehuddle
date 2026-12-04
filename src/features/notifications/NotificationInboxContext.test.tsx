@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { notificationApi, type Notification } from '../../lib/api';
@@ -17,15 +17,15 @@ vi.mock('../../lib/ddp', () => ({
 }));
 vi.mock('../../lib/nativePush', () => ({ syncAppBadge: vi.fn() }));
 vi.mock('../../lib/api', () => ({
-  notificationApi: { getInbox: vi.fn(), unreadCount: vi.fn() },
+  notificationApi: { getInbox: vi.fn(), unreadCount: vi.fn(), markManyRead: vi.fn() },
 }));
 
 const row = (id: string, read = false) => ({ id, read, readAt: null }) as unknown as Notification;
 
 function Probe() {
-  const { notifications, unread } = useNotificationInbox();
+  const { notifications, unread, markRead } = useNotificationInbox();
   return (
-    <p>
+    <p onClick={() => void markRead(['a', ...Array.from({ length: 200 }, (_, i) => `x${i}`)])}>
       {notifications.filter((n) => !n.read).length} unread rows, total {unread.total}
     </p>
   );
@@ -72,5 +72,21 @@ describe('NotificationInboxProvider', () => {
     vi.mocked(notificationApi.unreadCount).mockResolvedValue({ total: 2, byTeam: {} });
     act(() => live.push?.(row('c')));
     await screen.findByText('2 unread rows, total 2');
+  });
+
+  it('marks rows read in batches the server accepts, and in the list', async () => {
+    vi.mocked(notificationApi.markManyRead).mockResolvedValue({ ok: true, readAt: 'now' });
+    render(
+      <NotificationInboxProvider>
+        <Probe />
+      </NotificationInboxProvider>,
+    );
+    const label = await screen.findByText('2 unread rows, total 2');
+    fireEvent.click(label);
+    await screen.findByText('1 unread rows, total 2');
+    expect(notificationApi.markManyRead).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(notificationApi.markManyRead).mock.calls.map(([ids]) => ids.length)).toEqual([
+      200, 1,
+    ]);
   });
 });
