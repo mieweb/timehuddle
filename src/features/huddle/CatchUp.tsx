@@ -326,20 +326,20 @@ export const CatchUp: React.FC<Props> = ({
           </div>
         )}
 
-        {lastHeld && (
-          <div className="catch-up-undo flex items-center justify-between gap-3 rounded-lg bg-neutral-100 px-3 py-2 dark:bg-neutral-800">
-            <Text size="sm" className="min-w-0 truncate">
-              {CATCH_UP_TEXT.markedRead(held.current.get(lastHeld)?.title ?? '')}
-            </Text>
-            <Button variant="link" size="sm" onClick={undo}>
-              {CATCH_UP_TEXT.undo}
-            </Button>
-          </div>
-        )}
         <div className="sr-only" role="status" aria-live="polite">
           {announcement}
         </div>
       </ModalBody>
+      {lastHeld && (
+        <div className="catch-up-undo mx-4 mb-2 flex shrink-0 items-center justify-between gap-3 rounded-lg bg-neutral-100 px-3 py-2 dark:bg-neutral-800">
+          <Text size="sm" className="min-w-0 truncate">
+            {CATCH_UP_TEXT.markedRead(held.current.get(lastHeld)?.title ?? '')}
+          </Text>
+          <Button variant="link" size="sm" onClick={undo}>
+            {CATCH_UP_TEXT.undo}
+          </Button>
+        </div>
+      )}
       {card && (
         <ModalFooter className="catch-up-actions">
           <ButtonGroup orientation="vertical" className="w-full">
