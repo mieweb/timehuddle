@@ -10,6 +10,8 @@ import type { CatchUpCard } from './useNotificationTopics';
 const inbox = vi.hoisted(() => ({
   unread: { total: 3, byTeam: { t1: 2, t2: 1 } as Record<string, number> },
   markRead: vi.fn(),
+  loadError: false,
+  reload: vi.fn(),
 }));
 
 vi.mock('../notifications/NotificationInboxContext', () => ({ useNotificationInbox: () => inbox }));
@@ -130,6 +132,7 @@ describe('CatchUp', () => {
     vi.useFakeTimers();
     inbox.markRead.mockReset().mockResolvedValue(undefined);
     inbox.unread = { total: 3, byTeam: { t1: 2, t2: 1 } };
+    inbox.loadError = false;
   });
   afterEach(() => {
     cleanup();
@@ -187,6 +190,36 @@ describe('CatchUp', () => {
     await act(async () => fail(new Error('offline')));
     expect(shownCard()).toBe('Card mentioned');
     expect(screen.getByText(/could not mark card mentioned read/i)).toBeTruthy();
+  });
+
+  it('does not hide another team’s card that has the same id as one still being sent', async () => {
+    let finish: () => void = () => {};
+    inbox.markRead.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+    const requests = card('notice:requests', { title: 'Requests' });
+    const props = {
+      cards: [requests],
+      teams,
+      onTeamChange: vi.fn(),
+      onOpenConversation: vi.fn(),
+      onOpenNotifications: vi.fn(),
+    };
+    const { rerender } = render(<CatchUp {...props} teamId="t1" open onOpenChange={vi.fn()} />);
+    press(/^mark read$/i);
+    await act(async () => void vi.advanceTimersByTime(UNDO_WINDOW_MS));
+    expect(screen.queryByRole('region')).toBeNull();
+
+    // Team A's Requests is still in flight; team B has a Requests card of its own.
+    rerender(<CatchUp {...props} teamId="t2" open onOpenChange={vi.fn()} />);
+    expect(shownCard()).toBe('Requests');
+    await act(async () => finish());
+  });
+
+  it('says the notifications could not be loaded, not "all caught up", and retries', () => {
+    inbox.loadError = true;
+    renderCatchUp({ cards: [] });
+    expect(screen.queryByText(/all caught up/i)).toBeNull();
+    press(/try again/i);
+    expect(inbox.reload).toHaveBeenCalledOnce();
   });
 
   it('sends what is still held as soon as the dialog closes', () => {

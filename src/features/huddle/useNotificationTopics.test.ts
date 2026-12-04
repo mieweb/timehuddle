@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from '@testing-library/react';
+import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HuddlePost, Notification } from '@lib/api';
@@ -135,6 +135,23 @@ describe('useNotificationTopics', () => {
     inbox.markRead.mockClear();
     result.current.markConversationRead('nothing-unread');
     expect(inbox.markRead).not.toHaveBeenCalled();
+  });
+
+  it('does not send ids again while their request is still out, and does once it settles', async () => {
+    const a = note({ type: 'huddle-post', postId: 'p1' });
+    inbox.notifications = [a];
+    let settle: () => void = () => {};
+    inbox.markRead.mockImplementation(() => new Promise<void>((resolve) => (settle = resolve)));
+    const { result } = render({ conversations: [workday('a', ['p1'])] });
+    result.current.markConversationRead('a');
+    result.current.markConversationRead('a');
+    expect(inbox.markRead).toHaveBeenCalledTimes(1);
+
+    settle();
+    await waitFor(() => {
+      result.current.markConversationRead('a');
+      expect(inbox.markRead).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('puts unread that is in no conversation on one more card, so none is left uncounted', () => {

@@ -37,6 +37,8 @@ interface NotificationInbox {
   setNotifications: Dispatch<SetStateAction<Notification[]>>;
   /** True until the first load of the inbox finishes. */
   loading: boolean;
+  /** The last load failed, so the rows may not be all there are; `reload` tries again. */
+  loadError: boolean;
   reload: () => Promise<void>;
   unread: UnreadCount;
   /** Mark these read on the server (in the batches it accepts) and in the list. */
@@ -53,6 +55,7 @@ const NotificationInboxContext = createContext<NotificationInbox>({
   notifications: [],
   setNotifications: () => {},
   loading: false,
+  loadError: false,
   reload: async () => {},
   unread: NO_UNREAD,
   markRead: async () => {},
@@ -70,15 +73,27 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [unread, setUnread] = useState<UnreadCount | null>(null);
+  // The last load of the inbox failed: what is shown may be missing rows the count holds.
+  const [loadError, setLoadError] = useState(false);
   // The rows the latest count was asked for: a count older than the rows says nothing about them.
   const countedRows = useRef<Notification[]>([]);
 
+  // Each load is numbered: an older one answering late must not put back a row that a newer
+  // load (after an answer deleted it) already dropped.
+  const loadRequest = useRef(0);
   const reload = useCallback(async () => {
     if (!userId) return;
+    const request = ++loadRequest.current;
     await notificationApi
       .getInbox({ withUnread: true })
-      .then(setNotifications)
-      .catch(() => {});
+      .then((rows) => {
+        if (request !== loadRequest.current) return;
+        setNotifications(rows);
+        setLoadError(false);
+      })
+      .catch(() => {
+        if (request === loadRequest.current) setLoadError(true);
+      });
   }, [userId]);
 
   useEffect(() => {
@@ -183,11 +198,12 @@ export const NotificationInboxProvider: React.FC<{ children: React.ReactNode }> 
       notifications,
       setNotifications,
       loading,
+      loadError,
       reload,
       unread: unread ?? NO_UNREAD,
       markRead,
     }),
-    [notifications, loading, reload, unread, markRead],
+    [notifications, loading, loadError, reload, unread, markRead],
   );
   return (
     <NotificationInboxContext.Provider value={value}>{children}</NotificationInboxContext.Provider>

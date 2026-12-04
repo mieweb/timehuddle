@@ -313,8 +313,9 @@ describe('notifications.markManyRead and unreadCount', () => {
       data: { type: 'shift-end-reminder', clockEventId: String(insertedId) },
       createdAt: new Date(Date.now() - 30 * 24 * 3600 * 1000),
     };
-    const newer = Array.from({ length: 205 }, (_, i) => ({
-      _id: new ObjectId(), userId, title: 'new', body: '', read: true,
+    // More newer unread rows than the 1000 the ordinary rows are limited to.
+    const newer = Array.from({ length: 1005 }, (_, i) => ({
+      _id: new ObjectId(), userId, title: 'new', body: '', read: false,
       data: { type: 'many-test' }, createdAt: new Date(Date.now() - i * 1000),
     }));
     await db.collection('notifications').insertMany([...newer, reminder]);

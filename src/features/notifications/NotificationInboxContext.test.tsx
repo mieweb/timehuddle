@@ -31,6 +31,16 @@ function Probe() {
   );
 }
 
+function Reload() {
+  const { notifications, loadError, reload } = useNotificationInbox();
+  return (
+    <>
+      <button onClick={() => void reload()}>reload</button>
+      <p>{loadError ? 'load failed' : `rows: ${notifications.map((n) => n.id).join(',')}`}</p>
+    </>
+  );
+}
+
 function ReadTimes() {
   const { notifications, markRead } = useNotificationInbox();
   return (
@@ -125,6 +135,36 @@ describe('NotificationInboxProvider', () => {
     await screen.findByText('3 unread rows, total 3');
     await act(async () => answerFirst({ total: 1, byTeam: {} }));
     expect(screen.getByText('3 unread rows, total 3')).toBeTruthy();
+  });
+
+  it('ignores an inbox load that answers after a newer one, so a deleted row stays gone', async () => {
+    render(
+      <NotificationInboxProvider>
+        <Reload />
+      </NotificationInboxProvider>,
+    );
+    await screen.findByText('rows: a,b');
+    let answerOlder: (rows: Notification[]) => void = () => {};
+    vi.mocked(notificationApi.getInbox)
+      .mockImplementationOnce(() => new Promise((resolve) => (answerOlder = resolve)))
+      .mockResolvedValue([row('a')]);
+    fireEvent.click(screen.getByText('reload')); // older: still out
+    fireEvent.click(screen.getByText('reload')); // newer: b was deleted meanwhile
+    await screen.findByText('rows: a');
+    await act(async () => answerOlder([row('a'), row('b')]));
+    expect(screen.getByText('rows: a')).toBeTruthy();
+  });
+
+  it('says when the inbox could not be loaded, and clears it when a load works', async () => {
+    vi.mocked(notificationApi.getInbox).mockRejectedValueOnce(new Error('offline'));
+    render(
+      <NotificationInboxProvider>
+        <Reload />
+      </NotificationInboxProvider>,
+    );
+    await screen.findByText('load failed');
+    fireEvent.click(screen.getByText('reload'));
+    await screen.findByText('rows: a,b');
   });
 
   it('loads the inbox again when the app comes back to the foreground', async () => {

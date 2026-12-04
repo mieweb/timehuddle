@@ -9,7 +9,7 @@
  */
 import { MongoInternals } from 'meteor/mongo';
 import { ClockEvents, rawDb, isValidId, isObjectIdHex } from './collections';
-import { sendToUser } from './push';
+import { sendToUser, syncBadge } from './push';
 import { findUserById } from './auth-bridge';
 import {
   DELIVER_EVERYWHERE,
@@ -92,6 +92,9 @@ export async function createNotification({ userId, title, body, data }) {
     createdAt: new Date(),
   };
   await notifications().insertOne(doc);
+  // A phone alert carries the new badge itself. Without one (phone alerts off, quiet time, a
+  // desktop-only type) the stored row still raises the unread count, so the icon is told apart.
+  if (!delivery.phone) syncBadge(userId);
   if (delivery.desktop || delivery.phone) {
     // The push carries the row's id so tapping it can mark it read; the stored
     // row doesn't need it.

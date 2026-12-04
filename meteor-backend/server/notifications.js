@@ -79,7 +79,8 @@ Meteor.methods({
       .limit(INBOX_LIMIT)
       .toArray();
     // A shift's unanswered reminder is wanted however old or read: the pop-up and the Clock
-    // reminders topic are built from it while the shift is open.
+    // reminders topic are built from it while the shift is open. It is fetched on its own, so
+    // the limit on the ordinary rows can never leave it out.
     const openShifts = withUnread
       ? await rawDb()
           .collection('clockevents')
@@ -87,23 +88,31 @@ Meteor.methods({
           .project({ _id: 1 })
           .toArray()
       : [];
-    const docs = withUnread
-      ? await notifications
-          .find({
-            userId,
-            $or: [
-              { _id: { $in: newest.map((n) => n._id) } },
-              { read: { $ne: true } },
-              {
-                'data.type': 'shift-end-reminder',
-                'data.clockEventId': { $in: openShifts.map((e) => String(e._id)) },
-              },
-            ],
-          })
-          .sort({ createdAt: -1 })
-          .limit(UNREAD_LIMIT)
-          .toArray()
-      : newest;
+    const [ordinary, reminders] = withUnread
+      ? await Promise.all([
+          notifications
+            .find({
+              userId,
+              $or: [{ _id: { $in: newest.map((n) => n._id) } }, { read: { $ne: true } }],
+            })
+            .sort({ createdAt: -1 })
+            .limit(UNREAD_LIMIT)
+            .toArray(),
+          openShifts.length === 0
+            ? []
+            : notifications
+                .find({
+                  userId,
+                  'data.type': 'shift-end-reminder',
+                  'data.clockEventId': { $in: openShifts.map((e) => String(e._id)) },
+                })
+                .toArray(),
+        ])
+      : [newest, []];
+    const seen = new Set(ordinary.map((n) => String(n._id)));
+    const docs = [...ordinary, ...reminders.filter((n) => !seen.has(String(n._id)))].sort(
+      (a, b) => b.createdAt - a.createdAt
+    );
     return {
       notifications: docs.map((n) => ({
         id: n._id.toHexString ? n._id.toHexString() : String(n._id),

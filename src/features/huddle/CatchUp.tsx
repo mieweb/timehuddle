@@ -58,6 +58,8 @@ export const CATCH_UP_TEXT = {
   next: (team: string, n: number) => `Next: ${team} (${n})`,
   allCaughtUp: 'You’re all caught up',
   failed: (title: string) => `Could not mark ${title} read. It is back in Catch up.`,
+  loadFailed: 'Could not load your notifications',
+  retry: 'Try again',
   buttonLabel: (n: number) => `Catch up, ${n} unread`,
 } as const;
 
@@ -108,13 +110,16 @@ export const CatchUp: React.FC<Props> = ({
   onOpenConversation,
   onOpenNotifications,
 }) => {
-  const { unread, markRead } = useNotificationInbox();
+  const { unread, markRead, loadError, reload } = useNotificationInbox();
   const [sortBy, setSortBy] = useState<SortBy>('mentions');
-  // Cards marked read whose request has not gone out yet, by card id.
+  // A card's id says what it is (`notice:requests`), not whose: every team has one. Held and
+  // in-flight cards are therefore kept by team and id, so one team's must not hide another's.
+  const keyOf = (cardId: string) => `${teamId ?? ''}|${cardId}`;
+  // Cards marked read whose request has not gone out yet, by key.
   const held = useRef(new Map<string, { ids: string[]; title: string; timer: number }>());
-  const [heldIds, setHeldIds] = useState<string[]>([]);
+  const [heldKeys, setHeldKeys] = useState<string[]>([]);
   // Cards whose request is on its way: they stay hidden until it answers, and come back if it fails.
-  const [sendingIds, setSendingIds] = useState<string[]>([]);
+  const [sendingKeys, setSendingKeys] = useState<string[]>([]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [lastHeld, setLastHeld] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -123,14 +128,14 @@ export const CatchUp: React.FC<Props> = ({
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
 
-  const release = useCallback((cardId: string, send: boolean) => {
-    const entry = held.current.get(cardId);
+  const release = useCallback((key: string, send: boolean) => {
+    const entry = held.current.get(key);
     if (!entry) return;
     window.clearTimeout(entry.timer);
-    held.current.delete(cardId);
-    setHeldIds([...held.current.keys()]);
+    held.current.delete(key);
+    setHeldKeys([...held.current.keys()]);
     if (!send) return;
-    setSendingIds((ids) => [...ids, cardId]);
+    setSendingKeys((keys) => [...keys, key]);
     markReadRef
       .current(entry.ids)
       .catch((e) => {
@@ -138,7 +143,7 @@ export const CatchUp: React.FC<Props> = ({
         setSendError(CATCH_UP_TEXT.failed(entry.title));
         setHandled((n) => Math.max(0, n - 1));
       })
-      .finally(() => setSendingIds((ids) => ids.filter((id) => id !== cardId)));
+      .finally(() => setSendingKeys((keys) => keys.filter((k) => k !== key)));
   }, []);
   const flushAll = useCallback(() => {
     for (const id of [...held.current.keys()]) release(id, true);
@@ -155,23 +160,24 @@ export const CatchUp: React.FC<Props> = ({
   const visible = useMemo(
     () =>
       sortCards(
-        cards.filter((c) => !heldIds.includes(c.id) && !sendingIds.includes(c.id)),
+        cards.filter((c) => !heldKeys.includes(keyOf(c.id)) && !sendingKeys.includes(keyOf(c.id))),
         sortBy,
       ),
-    [cards, heldIds, sendingIds, sortBy],
+    [cards, heldKeys, sendingKeys, sortBy, teamId],
   );
   const card = visible[0];
 
   const hold = (c: CatchUpCard) => {
+    const key = keyOf(c.id);
     const timer = window.setTimeout(() => {
-      release(c.id, true);
-      setLastHeld((current) => (current === c.id ? null : current));
+      release(key, true);
+      setLastHeld((current) => (current === key ? null : current));
     }, UNDO_WINDOW_MS);
-    held.current.set(c.id, { ids: c.unread.map((n) => n.id), title: c.title, timer });
-    setHeldIds([...held.current.keys()]);
+    held.current.set(key, { ids: c.unread.map((n) => n.id), title: c.title, timer });
+    setHeldKeys([...held.current.keys()]);
     setHandled((n) => n + 1);
     setSendError(null);
-    setLastHeld(c.id);
+    setLastHeld(key);
     setAnnouncement(CATCH_UP_TEXT.markedRead(c.title));
   };
   const undo = () => {
@@ -324,33 +330,47 @@ export const CatchUp: React.FC<Props> = ({
           </Card>
         ) : (
           <div className="catch-up-empty flex flex-1 flex-col items-center justify-center gap-4 text-center">
-            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-success-100 text-success-700 dark:bg-success-900/40 dark:text-success-300">
-              <CheckIcon className="h-7 w-7" aria-hidden="true" />
-            </span>
-            <Text weight="semibold" size="lg">
-              {nextTeam
-                ? teamId
-                  ? CATCH_UP_TEXT.teamCaughtUp(teamName)
-                  : CATCH_UP_TEXT.pickTeam
-                : noTeamCount > 0
-                  ? CATCH_UP_TEXT.elsewhere(noTeamCount)
-                  : CATCH_UP_TEXT.allCaughtUp}
-            </Text>
-            {nextTeam && (
-              <Button variant="primary" onClick={() => switchTeam(nextTeam.id)}>
-                {CATCH_UP_TEXT.next(nextTeam.name, countOf(nextTeam.id))}
-              </Button>
-            )}
-            {!nextTeam && noTeamCount > 0 && (
-              <Button
-                variant="primary"
-                onClick={() => {
-                  onOpenChange(false);
-                  onOpenNotifications();
-                }}
-              >
-                {CATCH_UP_TEXT.openNotifications}
-              </Button>
+            {loadError ? (
+              // The rows may be missing, so "all caught up" would be a guess.
+              <>
+                <Text weight="semibold" size="lg" role="alert">
+                  {CATCH_UP_TEXT.loadFailed}
+                </Text>
+                <Button variant="primary" onClick={() => void reload()}>
+                  {CATCH_UP_TEXT.retry}
+                </Button>
+              </>
+            ) : (
+              <>
+                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-success-100 text-success-700 dark:bg-success-900/40 dark:text-success-300">
+                  <CheckIcon className="h-7 w-7" aria-hidden="true" />
+                </span>
+                <Text weight="semibold" size="lg">
+                  {nextTeam
+                    ? teamId
+                      ? CATCH_UP_TEXT.teamCaughtUp(teamName)
+                      : CATCH_UP_TEXT.pickTeam
+                    : noTeamCount > 0
+                      ? CATCH_UP_TEXT.elsewhere(noTeamCount)
+                      : CATCH_UP_TEXT.allCaughtUp}
+                </Text>
+                {nextTeam && (
+                  <Button variant="primary" onClick={() => switchTeam(nextTeam.id)}>
+                    {CATCH_UP_TEXT.next(nextTeam.name, countOf(nextTeam.id))}
+                  </Button>
+                )}
+                {!nextTeam && noTeamCount > 0 && (
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onOpenNotifications();
+                    }}
+                  >
+                    {CATCH_UP_TEXT.openNotifications}
+                  </Button>
+                )}
+              </>
             )}
           </div>
         )}

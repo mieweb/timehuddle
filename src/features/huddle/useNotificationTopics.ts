@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 
 import { planTicketName, type TicketNaming } from './planItems';
 import { searchConversations, SYSTEM_PARTICIPANT_ID } from './superChatFeed';
@@ -199,12 +199,19 @@ export function useNotificationTopics({
     [conversations, noticeConversations, unreadBy, query],
   );
 
+  // Ids whose request is still out. Each batch that lands changes the rows, which runs the
+  // caller's auto read again, so without this the ids still waiting would be sent twice.
+  const sending = useRef(new Set<string>());
   const markConversationRead = useCallback(
     (conversationId: string) => {
-      const unread = unreadBy.get(conversationId);
-      if (unread?.length) {
-        markRead(unread.map((n) => n.id)).catch((err) => console.error('[Huddle] mark read:', err));
-      }
+      const ids = (unreadBy.get(conversationId) ?? [])
+        .map((n) => n.id)
+        .filter((id) => !sending.current.has(id));
+      if (ids.length === 0) return;
+      ids.forEach((id) => sending.current.add(id));
+      markRead(ids)
+        .catch((err) => console.error('[Huddle] mark read:', err))
+        .finally(() => ids.forEach((id) => sending.current.delete(id)));
     },
     [unreadBy, markRead],
   );
