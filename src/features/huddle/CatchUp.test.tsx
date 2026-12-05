@@ -214,6 +214,23 @@ describe('CatchUp', () => {
     await act(async () => finish());
   });
 
+  it('keeps the card of unread in no team hidden in every team while its request is out', async () => {
+    inbox.markRead.mockImplementation(() => new Promise<void>(() => {}));
+    const shared = card('no-team-notifications', { title: 'Not tied to a team', page: true });
+    const props = {
+      cards: [shared],
+      teams,
+      onTeamChange: vi.fn(),
+      onOpenConversation: vi.fn(),
+      onOpenNotifications: vi.fn(),
+    };
+    const { rerender } = render(<CatchUp {...props} teamId="t1" open onOpenChange={vi.fn()} />);
+    press(/^mark read$/i);
+    await act(async () => void vi.advanceTimersByTime(UNDO_WINDOW_MS));
+    rerender(<CatchUp {...props} teamId="t2" open onOpenChange={vi.fn()} />);
+    expect(screen.queryByRole('region')).toBeNull();
+  });
+
   it('says the notifications could not be loaded, not "all caught up", and retries', () => {
     inbox.loadError = true;
     renderCatchUp({ cards: [] });

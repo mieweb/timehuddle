@@ -28,7 +28,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NoticeActions, noticeActionsMedia } from '../notifications/NoticeActions';
 import { formatReceivedTime } from '../notifications/notificationTimes';
 import { useNotificationInbox, type UnreadCount } from '../notifications/NotificationInboxContext';
-import type { CatchUpCard } from './useNotificationTopics';
+import { NO_TEAM_CARD_ID, type CatchUpCard } from './useNotificationTopics';
 
 export const UNDO_WINDOW_MS = 5000;
 const ITEMS_PER_CARD = 3;
@@ -114,7 +114,9 @@ export const CatchUp: React.FC<Props> = ({
   const [sortBy, setSortBy] = useState<SortBy>('mentions');
   // A card's id says what it is (`notice:requests`), not whose: every team has one. Held and
   // in-flight cards are therefore kept by team and id, so one team's must not hide another's.
-  const keyOf = (cardId: string) => `${teamId ?? ''}|${cardId}`;
+  // The card of unread that no team holds is the same in every team's view, so it is global.
+  const keyOf = (cardId: string) =>
+    cardId === NO_TEAM_CARD_ID ? cardId : `${teamId ?? ''}|${cardId}`;
   // Cards marked read whose request has not gone out yet, by key.
   const held = useRef(new Map<string, { ids: string[]; title: string; timer: number }>());
   const [heldKeys, setHeldKeys] = useState<string[]>([]);

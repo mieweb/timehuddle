@@ -28,7 +28,8 @@ export const NOTICE_TEXT = {
 
 const NOTICE_PREFIX = 'notice:';
 const OTHER_CARD_ID = 'other-notifications';
-const NO_TEAM_CARD_ID = 'no-team-notifications';
+/** The one card of unread that no team holds: it has the same rows in every team's view. */
+export const NO_TEAM_CARD_ID = 'no-team-notifications';
 const TICKET_KEY_PREFIX = 'ticket:';
 
 /** Whether a conversation id is one of a team's notification topics, which no one can post into. */
