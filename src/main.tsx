@@ -311,7 +311,7 @@ const App: React.FC = () => {
         if (nData) {
           notif.onclick = () => {
             window.focus();
-            markTappedNotificationRead({ notificationId: n.id, type: nData.type });
+            markTappedNotificationRead({ notificationId: n.id });
             const url = nData.url as string | undefined;
             if (url?.startsWith('/app/')) {
               // Keep the query string — it carries the deep-link target

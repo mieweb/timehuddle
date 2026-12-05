@@ -5,9 +5,11 @@
  * The modal is triggered in two ways:
  *  1. Live SSE: a `shift-end-reminder` notification arrives on the WebSocket
  *     stream while the user's tab is open.
- *  2. Missed: on app load, we check the notification inbox for any unread
- *     `shift-end-reminder` notifications (i.e. the user was offline when the
- *     job fired). If found the modal pops up so they can still respond.
+ *  2. Missed: on app load, we check the notification inbox for a
+ *     `shift-end-reminder` of the open clock event that is still unanswered
+ *     (`shiftReminderResponse` is empty), whether or not it was read (i.e. the
+ *     user was offline when the job fired). If found the modal pops up so they
+ *     can still respond.
  *     If the 8-hour window has already elapsed, the server's `shift-missed-clockout`
  *     job will have auto-clocked them out, so no modal is shown in that case.
  *
@@ -34,10 +36,12 @@ import {
 import { AppModal } from '@ui/AppModal';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
-import { ApiError, clockApi, notificationApi, type Notification } from '../../lib/api';
+import { clockApi, notificationApi, type Notification } from '../../lib/api';
 import { subscribeNewNotifications } from '../../lib/ddp';
 import { useTeam } from '../../lib/TeamContext';
 import { useSession } from '../../lib/useSession';
+import { useNotificationInbox } from './NotificationInboxContext';
+import { answerShiftReminder, shiftReminderAnswerOf } from './shiftReminderAnswer';
 
 // ─── Context ──────────────────────────────────────────────────────────────────
 
@@ -62,6 +66,7 @@ export function useShiftReminder(): ShiftReminderCtx {
 export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useSession();
   const { activeClockEvent, clockReady } = useTeam();
+  const { notifications, loading: inboxLoading } = useNotificationInbox();
   const [pendingNotif, setPendingNotif] = useState<Notification | null>(null);
   const [respondingTo, setRespondingTo] = useState<'agree' | 'disagree' | null>(null);
   const [respondError, setRespondError] = useState<string | null>(null);
@@ -77,41 +82,26 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
     shownIds.current = new Set();
   }, [user?.id]);
 
-  // On mount (and whenever clock state is ready), check the notification inbox
-  // for any unread shift-end-reminder that was persisted while the tab was
-  // closed. This surfaces the "missed notification" modal on return.
+  // Once the inbox and clock state are ready, bring back a shift-end reminder the user
+  // never answered (it arrived while the tab was closed). Whether it is still pending
+  // is the clock event's own answer, not the notification's `read`: opening the
+  // notification, or Mark all read, must not hide it.
   //
-  // Guard: only show the modal if the user is *still clocked in* for that
-  // event. If the clock event is already closed (shift-missed-clockout fired
-  // while they were offline), the modal is meaningless and skipped.
+  // Guard: only for the event the user is *still clocked in* to. If it is already
+  // closed (shift-missed-clockout fired while they were offline), the modal is
+  // meaningless and skipped.
   useEffect(() => {
-    if (!user || !clockReady) return;
-    let cancelled = false;
-    notificationApi
-      .getInbox()
-      .then((notifications: Notification[]) => {
-        if (cancelled) return;
-        const missed = notifications.find(
-          (n: Notification) => !n.read && n.data?.type === 'shift-end-reminder',
-        );
-        if (!missed) return;
-        const clockEventId = missed.data?.clockEventId as string | undefined;
-        // Skip if the clock event is already closed — auto-clockout already ran
-        if (!activeClockEvent || activeClockEvent.id !== clockEventId) return;
-        const dedupeKey = clockEventId ?? missed.id;
-        if (shownIds.current.has(dedupeKey)) return;
-        shownIds.current.add(dedupeKey);
-        setPendingNotif(missed);
-        setRespondError(null);
-      })
-      .catch(() => {
-        /* silently ignore — the inbox may not be available yet */
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Re-run once clockReady flips to true so we have the authoritative clock state
-  }, [user?.id, clockReady]);
+    if (!user || !clockReady || inboxLoading || !activeClockEvent) return;
+    if (shiftReminderAnswerOf(activeClockEvent)) return;
+    const missed = notifications.find(
+      (n) => n.data?.type === 'shift-end-reminder' && n.data?.clockEventId === activeClockEvent.id,
+    );
+    if (!missed || shownIds.current.has(activeClockEvent.id)) return;
+    shownIds.current.add(activeClockEvent.id);
+    setPendingNotif(missed);
+    setRespondError(null);
+    // `shownIds` keeps a reminder from being offered twice, so re-running on every change is safe.
+  }, [user, clockReady, inboxLoading, activeClockEvent, notifications]);
 
   useEffect(() => {
     if (!user) return;
@@ -190,51 +180,31 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [pendingClockEventId, pendingTeamId, activeClockEvent?.id, clockReady, closeModal]);
 
-  // The server has deleted this reminder; the inbox list drops it too.
-  const dropReminderFromInbox = useCallback((id: string) => {
-    window.dispatchEvent(new CustomEvent('timehuddle:shiftReminderHandled', { detail: { id } }));
-  }, []);
+  // Answered on another device while this pop-up is open: its buttons would only overwrite that answer.
+  useEffect(() => {
+    if (
+      pendingClockEventId &&
+      activeClockEvent?.id === pendingClockEventId &&
+      shiftReminderAnswerOf(activeClockEvent)
+    ) {
+      closeModal();
+    }
+  }, [pendingClockEventId, activeClockEvent, closeModal]);
 
   const handleAction = useCallback(
     async (action: 'agree' | 'disagree') => {
       if (!pendingNotif) return;
-
-      // "Agree" needs the clock event; "Continue Working" answers the reminder itself.
-      const clockEventId = pendingNotif.data?.clockEventId as string | undefined;
-      if (action === 'agree' && !clockEventId) {
-        closeModal();
-        return;
-      }
-
       setRespondingTo(action);
       try {
-        if (action === 'agree') {
-          await notificationApi.agreeClockout(clockEventId!);
-          // Continue Working deletes the reminder server-side; agreeing keeps it, so mark it read.
-          notificationApi.markOneRead(pendingNotif.id).catch(() => {});
-        } else {
-          await notificationApi.respondShiftReminder(pendingNotif.id, 'disagree', clockEventId);
-          dropReminderFromInbox(pendingNotif.id);
-        }
+        await answerShiftReminder(pendingNotif, action);
         closeModal();
       } catch (err: unknown) {
-        // Already clocked out, or the reminder was answered elsewhere: nothing
-        // left to answer — dismiss silently. The Meteor wormhole surfaces these
-        // as a "not-found" / "already clocked out" reason on a 500.
-        if (
-          err instanceof ApiError &&
-          (err.status === 404 || /not[-\s]?found|already clocked out/i.test(err.message))
-        ) {
-          dropReminderFromInbox(pendingNotif.id);
-          closeModal();
-          return;
-        }
         setRespondError(err instanceof Error ? err.message : 'Failed to process response');
       } finally {
         setRespondingTo(null);
       }
     },
-    [pendingNotif, closeModal, dropReminderFromInbox],
+    [pendingNotif, closeModal],
   );
 
   return (

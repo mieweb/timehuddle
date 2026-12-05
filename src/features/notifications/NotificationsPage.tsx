@@ -25,12 +25,9 @@ import {
   type TeamInvitePreview,
   type TeamJoinRequestPreview,
 } from '../../lib/api';
-import { subscribeNewNotifications } from '../../lib/ddp';
-import { NOTIFICATION_READ_EVENT } from './notificationEvents';
-import { applyLiveNotification } from './liveInbox';
+import { useNotificationInbox } from './NotificationInboxContext';
 import { NOTIFICATION_STRINGS } from './notificationCopy';
 import { formatReadTime, formatReceivedTime, groupByDay, useToday } from './notificationTimes';
-import { useSession } from '../../lib/useSession';
 import { useRouter } from '../../ui/router';
 import { AppPage } from '../../ui/AppPage';
 import { EmptyState } from '../../ui/EmptyState';
@@ -89,60 +86,13 @@ function resolveNotificationTarget(
 
 export const NotificationsPage: React.FC = () => {
   const { navigate } = useRouter();
-  const { user } = useSession();
-
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { notifications, setNotifications, loading, reload } = useNotificationInbox();
   const [markAllLoading, setMarkAllLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [respondLoading, setRespondLoading] = useState(false);
   const { openModal: openShiftReminderModal } = useShiftReminder();
 
-  // Fetch inbox + subscribe to live updates (Meteor DDP, oplog-backed)
-  useEffect(() => {
-    if (!user) return;
-
-    setLoading(true);
-    notificationApi
-      .getInbox()
-      .then(setNotifications)
-      .catch(() => {})
-      .finally(() => setLoading(false));
-
-    return subscribeNewNotifications((n) => {
-      setNotifications((prev) => applyLiveNotification(prev, n));
-    });
-  }, [user]);
-
-  // A push tapped elsewhere in the app marks its row read (AppLayout's markPushRead).
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const { id, readAt } = (e as CustomEvent<{ id: string; readAt: string | null }>).detail;
-      setNotifications((prev) => prev.map((n) => (n.id === id ? withRead(n, readAt) : n)));
-    };
-    window.addEventListener(NOTIFICATION_READ_EVENT, handler);
-    return () => window.removeEventListener(NOTIFICATION_READ_EVENT, handler);
-  }, []);
-
-  // Remove notifications handled by the global ShiftReminderModal
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const { id } = (e as CustomEvent<{ id: string }>).detail;
-      setNotifications((prev) => prev.filter((n) => n.id !== id));
-    };
-    window.addEventListener('timehuddle:shiftReminderHandled', handler);
-    return () => window.removeEventListener('timehuddle:shiftReminderHandled', handler);
-  }, []);
-
-  useRefresh(
-    React.useCallback(async () => {
-      if (!user) return;
-      await notificationApi
-        .getInbox()
-        .then(setNotifications)
-        .catch(() => {});
-    }, [user]),
-  );
+  useRefresh(reload);
 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);

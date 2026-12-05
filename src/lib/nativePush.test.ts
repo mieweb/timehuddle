@@ -7,6 +7,7 @@ const push = vi.hoisted(() => ({
   register: vi.fn(),
   webSubscribe: vi.fn(),
   webSupported: vi.fn(() => true),
+  removeAllDeliveredNotifications: vi.fn(async () => {}),
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -65,5 +66,31 @@ describe('branch iPhone push policy', () => {
     expect(native.isPushSupported()).toBe(true);
     await native.subscribeToPush();
     expect(push.webSubscribe).toHaveBeenCalledOnce();
+  });
+});
+
+describe('syncAppBadge', () => {
+  it('clears the Android shade only once nothing is unread', async () => {
+    push.platform = 'android';
+    const { syncAppBadge } = await import('./nativePush');
+    syncAppBadge(3);
+    expect(push.removeAllDeliveredNotifications).not.toHaveBeenCalled();
+    syncAppBadge(0);
+    expect(push.removeAllDeliveredNotifications).toHaveBeenCalledOnce();
+  });
+
+  it('leaves an iPhone icon to the server, and sets or clears the browser badge', async () => {
+    const { syncAppBadge } = await import('./nativePush');
+    const setAppBadge = vi.fn(async () => {});
+    const clearAppBadge = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { setAppBadge, clearAppBadge });
+    syncAppBadge(4);
+    expect(setAppBadge).not.toHaveBeenCalled();
+    push.platform = 'web';
+    syncAppBadge(4);
+    expect(setAppBadge).toHaveBeenCalledWith(4);
+    syncAppBadge(0);
+    expect(clearAppBadge).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 });

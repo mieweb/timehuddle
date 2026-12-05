@@ -26,16 +26,12 @@ import {
 import { useState, type FormEvent } from 'react';
 
 import { huddleApi, type HuddleConversation } from '@lib/api';
-import { toDateString } from '@lib/timeUtils';
 import { AppModal } from '@ui/AppModal';
 
 import { topicTitle } from './superChatFeed';
 
 /** User-facing text for the conversation controls, kept in one place for translation. */
 export const CONVERSATION_TEXT = {
-  startHuddle: 'Start huddle',
-  startHuddleLabel: "Start today's huddle: closes the current workday and opens a new one",
-  huddleStarted: 'Huddle started',
   newConversation: 'New conversation',
   newConversationTitle: 'New conversation',
   kindLabel: 'Kind',
@@ -65,59 +61,6 @@ const T = CONVERSATION_TEXT;
 
 function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : T.failed;
-}
-
-// ─── Start huddle ──────────────────────────────────────────────────────────
-
-/**
- * Starts the team's huddle: the open workday closes and today's opens. Shown
- * as done once today's workday is already open, so it can't be pressed twice.
- */
-export function StartHuddleButton({
-  teamId,
-  openWorkday,
-  onStarted,
-}: {
-  teamId: string;
-  openWorkday: HuddleConversation | null;
-  onStarted: (workday: HuddleConversation) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const today = toDateString(new Date());
-  const startedToday = openWorkday?.dateKey === today;
-
-  const start = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      onStarted(await huddleApi.startWorkday(teamId, today));
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <span className="huddle-start flex items-center gap-2">
-      <Button
-        variant="secondary"
-        size="sm"
-        onClick={() => void start()}
-        disabled={startedToday || busy}
-        isLoading={busy}
-        aria-label={startedToday ? T.huddleStarted : T.startHuddleLabel}
-      >
-        {startedToday ? T.huddleStarted : T.startHuddle}
-      </Button>
-      {error && (
-        <Text as="span" variant="destructive" size="xs" role="alert">
-          {error}
-        </Text>
-      )}
-    </span>
-  );
 }
 
 // ─── Message a teammate directly ───────────────────────────────────────────

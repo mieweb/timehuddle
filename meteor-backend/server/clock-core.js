@@ -228,6 +228,8 @@ export function toPublicClockEvent(event, breaks) {
     isPaused,
     endTime,
     shiftReminderResponse: event.shiftReminderResponse ?? null,
+    // Set by "Agree to Clock Out"; sessions agreed before the response was recorded with it carry only this.
+    autoClockoutAgreed: event.autoClockoutAgreed === true,
     shiftAutoClockoutWorkSecs: event.shiftAutoClockoutWorkSecs ?? null,
     // Today's plan's revision, to say it changed; its items are read through
     // `clock.plan`, which checks the reader may see them (session-plan.js).

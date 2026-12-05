@@ -38,6 +38,7 @@ import { useClockDocumentTitle } from '../lib/useClockDocumentTitle';
 import { useOwnPresence } from '../lib/usePresence';
 import { useSession } from '../lib/useSession';
 import { RefreshProvider } from '../lib/RefreshContext';
+import { NotificationInboxProvider } from '../features/notifications/NotificationInboxContext';
 import { ShiftReminderProvider } from '../features/notifications/ShiftReminderContext';
 import { FeedbackModal } from '../features/feedback/FeedbackModal';
 import { ReportIssueModal } from '../features/feedback/ReportIssueModal';
@@ -574,7 +575,9 @@ export const AppLayout: React.FC = () => {
       <ToastProvider>
         <AppToasts />
         <TeamProvider>
-          <AppLayoutContent />
+          <NotificationInboxProvider>
+            <AppLayoutContent />
+          </NotificationInboxProvider>
         </TeamProvider>
       </ToastProvider>
     </RouterProvider>

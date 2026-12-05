@@ -28,7 +28,8 @@ import {
   renewCloseLease,
   settleClosedClock,
 } from './clock-core';
-import { clockOutUrl, createNotification, findTeam, notifyClockOut } from './notify-core';
+import { createNotification, findTeam, notifyClockOut } from './notify-core';
+import { huddleUrl } from './huddle-url-core';
 import {
   deliverScheduledPost,
   isPostStillAwaitingDelivery,
@@ -125,7 +126,7 @@ async function finishAutoClockOut(event, token) {
         type: 'auto-clock-out',
         clockEventId,
         teamId,
-        url: clockOutUrl({ userId, teamId, sessionPost }),
+        url: huddleUrl({ teamId, postId: sessionPost?._id.toHexString() }),
       },
     });
   }

@@ -1527,10 +1527,6 @@ export const huddleApi = {
   listConversations: (teamId: string) =>
     wormholeCall<{ conversations: HuddleConversation[] }>('huddle.conversations.list', { teamId }),
 
-  /** Start the team's huddle: close the open workday and open one for `dateKey` (my local date). */
-  startWorkday: (teamId: string, dateKey: string) =>
-    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
-
   /** Create a team conversation, or open (creating if needed) a direct one. */
   createConversation: (params: {
     teamId: string;
@@ -1842,6 +1838,10 @@ export interface ClockEvent {
   /** @deprecated No longer set by the API — use breaks[].endTime === null to find active break. */
   pausedAt?: number | null;
   endTime: number | null;
+  /** The member's answer to the shift-end reminder; null until they answer it. */
+  shiftReminderResponse?: 'agreed' | 'disagreed' | null;
+  /** Set by "Agree to Clock Out"; older sessions carry only this, not the response above. */
+  autoClockoutAgreed?: boolean | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
   /**
@@ -2128,9 +2128,9 @@ export type TeamInvitePreview = {
 };
 
 export const notificationApi = {
-  /** Fetch the user's notification inbox. */
-  getInbox: () =>
-    wormholeCall<{ notifications: Notification[] }>('notifications.getInbox', {}).then(
+  /** Fetch the user's notification inbox: the newest 200, and with `withUnread` every older unread one too. */
+  getInbox: (options: { withUnread?: boolean } = {}) =>
+    wormholeCall<{ notifications: Notification[] }>('notifications.getInbox', options).then(
       (r) => r.notifications,
     ),
 
@@ -2142,6 +2142,23 @@ export const notificationApi = {
 
   /** Mark all notifications as read. */
   markAllRead: () => wormholeCall<{ ok: boolean; readAt: string }>('notifications.markAllRead', {}),
+
+  /**
+   * Mark up to 200 notifications as read (already-read ones keep their first read time).
+   * `readAts` holds the stored read time of each id; `readAt` is this call's time.
+   */
+  markManyRead: (ids: string[]) =>
+    wormholeCall<{ ok: boolean; readAt: string; readAts: Record<string, string> }>(
+      'notifications.markManyRead',
+      { ids },
+    ),
+
+  /** The unread total, exact past the 200 the inbox loads, and its split by team. */
+  unreadCount: () =>
+    wormholeCall<{ total: number; byTeam: Record<string, number> }>(
+      'notifications.unreadCount',
+      {},
+    ),
 
   /** Bulk-delete notifications by ID. */
   deleteMany: (ids: string[]) =>
