@@ -439,7 +439,7 @@ const AppLayoutContent: React.FC = () => {
               }}
             >
               <SidebarContext.Provider value={{ isMobileOpen, openMobile, closeMobile }}>
-                <div className="flex h-dvh overflow-hidden bg-neutral-50 font-sans text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+                <div className="app-shell flex h-dvh overflow-hidden bg-neutral-50 font-sans text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
                   {/* Mobile backdrop */}
                   {isMobileOpen &&
                     createPortal(

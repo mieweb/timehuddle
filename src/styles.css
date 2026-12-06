@@ -35,8 +35,19 @@ html[data-theme='dark'] {
 
 /* Main scroll area on mobile — clears bottom nav + home indicator */
 @media not (min-width: 768px) {
-  .app-main-scroll {
+  :root:not([data-keyboard-open]) .app-main-scroll {
     padding-bottom: calc(var(--bottom-nav-height) + max(env(safe-area-inset-bottom), 0px));
+  }
+
+  /* Browsers can shrink only the visual viewport. Native keyboard plugins
+     resize the WebView itself and leave these variables unset. */
+  [data-keyboard-open] .app-shell {
+    height: var(--mieweb-visual-viewport-height, 100dvh);
+    margin-block-start: var(--mieweb-visual-viewport-offset-top, 0px);
+  }
+
+  [data-keyboard-open] .bottom-nav {
+    display: none;
   }
 }
 
