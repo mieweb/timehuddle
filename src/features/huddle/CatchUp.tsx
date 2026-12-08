@@ -19,6 +19,7 @@ import {
   ModalHeader,
   ModalTitle,
   Progress,
+  Spinner,
   Text,
 } from '@mieweb/ui';
 import { AppModal } from '@ui/AppModal';
@@ -58,6 +59,7 @@ export const CATCH_UP_TEXT = {
   next: (team: string, n: number) => `Next: ${team} (${n})`,
   allCaughtUp: 'You’re all caught up',
   failed: (title: string) => `Could not mark ${title} read. It is back in Catch up.`,
+  loading: 'Loading your notifications',
   loadFailed: 'Could not load your notifications',
   retry: 'Try again',
   buttonLabel: (n: number) => `Catch up, ${n} unread`,
@@ -110,7 +112,7 @@ export const CatchUp: React.FC<Props> = ({
   onOpenConversation,
   onOpenNotifications,
 }) => {
-  const { unread, markRead, loadError, reload } = useNotificationInbox();
+  const { unread, markRead, loading, loadError, reload } = useNotificationInbox();
   const [sortBy, setSortBy] = useState<SortBy>('mentions');
   // A card's id says what it is (`notice:requests`), not whose: every team has one. Held and
   // in-flight cards are therefore kept by team and id, so one team's must not hide another's.
@@ -332,7 +334,10 @@ export const CatchUp: React.FC<Props> = ({
           </Card>
         ) : (
           <div className="catch-up-empty flex flex-1 flex-col items-center justify-center gap-4 text-center">
-            {loadError ? (
+            {loading ? (
+              // The first load is still out: nothing is known yet, so not "all caught up".
+              <Spinner size="lg" label={CATCH_UP_TEXT.loading} />
+            ) : loadError ? (
               // The rows may be missing, so "all caught up" would be a guess.
               <>
                 <Text weight="semibold" size="lg" role="alert">

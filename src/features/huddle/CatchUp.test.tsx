@@ -10,6 +10,7 @@ import type { CatchUpCard } from './useNotificationTopics';
 const inbox = vi.hoisted(() => ({
   unread: { total: 3, byTeam: { t1: 2, t2: 1 } as Record<string, number> },
   markRead: vi.fn(),
+  loading: false,
   loadError: false,
   reload: vi.fn(),
 }));
@@ -46,6 +47,7 @@ vi.mock('@mieweb/ui', () => {
     ModalHeader: Slot,
     ModalTitle: Slot,
     Progress: () => null,
+    Spinner: ({ label }: { label?: string }) => <p role="status">{label}</p>,
     Text: Slot,
   };
 });
@@ -132,6 +134,7 @@ describe('CatchUp', () => {
     vi.useFakeTimers();
     inbox.markRead.mockReset().mockResolvedValue(undefined);
     inbox.unread = { total: 3, byTeam: { t1: 2, t2: 1 } };
+    inbox.loading = false;
     inbox.loadError = false;
   });
   afterEach(() => {
@@ -229,6 +232,13 @@ describe('CatchUp', () => {
     await act(async () => void vi.advanceTimersByTime(UNDO_WINDOW_MS));
     rerender(<CatchUp {...props} teamId="t2" open onOpenChange={vi.fn()} />);
     expect(screen.queryByRole('region')).toBeNull();
+  });
+
+  it('shows that it is loading, not "all caught up", until the first load finishes', () => {
+    inbox.loading = true;
+    renderCatchUp({ cards: [] });
+    expect(screen.getByText('Loading your notifications')).toBeTruthy();
+    expect(screen.queryByText(/all caught up/i)).toBeNull();
   });
 
   it('says the notifications could not be loaded, not "all caught up", and retries', () => {
