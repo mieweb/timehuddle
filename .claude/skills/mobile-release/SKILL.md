@@ -118,9 +118,34 @@ TestFlight upload).
 
 ```bash
 nvm use
-npm run testflight:ios   # dev backend, OTA_CHANNEL=testflight → opens Xcode
-npm run prod:ios         # prod backend, OTA_CHANNEL=production → opens Xcode
+npm run testflight:ios:dev  # "TimeHuddle Dev" app → timecore-dev (see below) → opens Xcode
+npm run prod:ios            # prod backend, OTA_CHANNEL=production → opens Xcode
+npm run testflight:ios      # older: dev backend inside the PRODUCTION app id (one install at a time)
 ```
+
+### Two TestFlight apps: TimeHuddle and TimeHuddle Dev
+
+|                         | Prod app                      | Dev app                          |
+| ----------------------- | ----------------------------- | -------------------------------- |
+| Bundle ID               | `com.mieweb.timehuddle`       | `com.mieweb.timehuddledev`       |
+| Name / link scheme      | TimeHuddle / `timehuddle`     | TimeHuddle Dev / `timehuddledev` |
+| Backend, update channel | `timecore-prod`, `production` | `timecore-dev`, `testflight`     |
+
+Testers install both side by side. The project itself builds the **prod** app; the dev
+identity is `ios/testflight-dev.xcconfig`, which Xcode applies over the project's settings
+through `XCODE_XCCONFIG_FILE`. `npm run testflight:ios:dev` and the DEV job of
+`testflight.yml` ask for it, so nothing about a prod build changes.
+
+- **Quit Xcode before `npm run testflight:ios:dev`.** An already-running Xcode ignores the
+  variable, and the archive would be the production app. The script refuses to start in that case.
+- The dev bundle ID needs its App ID (with **Push Notifications** on, the only capability
+  the app uses), an App Store Connect app record and a distribution profile in the match repo.
+- **timecore-dev needs two settings** (the `deploy` skill covers how to set them there):
+  `APNS_BUNDLE_ID=com.mieweb.timehuddledev` so pushes go to the dev app, and
+  `NATIVE_APP_SCHEME=timehuddledev` so native sign-in returns to it. TestFlight builds get
+  production push tokens, so `APNS_PRODUCTION` must be `true` there too. These settings
+  also stop timecore-dev pushing to, or signing in back to, any older build of the prod app
+  that points at it.
 
 Then in Xcode: bump **Build** (`CURRENT_PROJECT_VERSION`), and **Version** if it's a
 new marketing release. Run Product → Archive, then Distribute App → App Store Connect →

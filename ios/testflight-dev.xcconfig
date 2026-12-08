@@ -1,0 +1,12 @@
+// The identity of the "TimeHuddle Dev" TestFlight app, which runs against timecore-dev.
+//
+// Not referenced by the project: a dev build asks for it with XCODE_XCCONFIG_FILE, which Xcode
+// applies over the project's settings. So the project keeps building the production app
+// (com.mieweb.timehuddle) unless a dev build is asked for (npm run testflight:ios:dev, or the
+// DEV job of .github/workflows/testflight.yml).
+//
+// The scheme must match VITE_NATIVE_APP_SCHEME at build time and the backend's
+// NATIVE_APP_SCHEME, or sign-in and links would open the other app.
+PRODUCT_BUNDLE_IDENTIFIER = com.mieweb.timehuddledev
+TIMEHUDDLE_DISPLAY_NAME = TimeHuddle Dev
+TIMEHUDDLE_URL_SCHEME = timehuddledev

@@ -83,6 +83,7 @@ import { initAgenda } from './agenda';
 import { readBuildInfo } from '@timehuddle/build-info';
 import { bearerContextMiddleware } from './bearer-context';
 import { apiBodyLimitMiddleware } from './api-body-limit';
+import { nativeAuthLink } from './native-auth-link-core';
 
 // One-click role sign-in for local development and PR previews. Always
 // registered so a no-flag production request gets a real `forbidden` from the
@@ -404,7 +405,7 @@ function sendNativeAuthRedirect(res, token, resumeToken, extraParams = {}) {
   for (const [key, value] of Object.entries(extraParams)) {
     if (value) params.set(key, value);
   }
-  const deepLink = `timehuddle://auth?${params.toString()}`;
+  const deepLink = nativeAuthLink(params, process.env.NATIVE_APP_SCHEME);
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(
     `<!DOCTYPE html><html><head><meta charset="utf-8">` +
