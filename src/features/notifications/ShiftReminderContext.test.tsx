@@ -162,6 +162,24 @@ describe('ShiftReminderProvider', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
+  it('closes another team’s reminder that is already answered, now or on coming back to the app', async () => {
+    team.activeClockEvent = { id: 'other-team-shift' };
+    vi.mocked(clockApi.getStatus).mockResolvedValue({
+      event: { id: 'event-1', shiftReminderResponse: null },
+    } as never);
+    renderProvider();
+    act(() => live.push?.(reminder));
+    await waitFor(() => expect(clockApi.getStatus).toHaveBeenCalledWith('team-1'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Answered on another device while the pop-up is open: the next look sees it.
+    vi.mocked(clockApi.getStatus).mockResolvedValue({
+      event: { id: 'event-1', shiftReminderResponse: 'agreed' },
+    } as never);
+    act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
   it('keeps the reminder when only another team’s session is open', async () => {
     vi.mocked(clockApi.getStatus).mockResolvedValue({
       event: { id: 'event-1' },

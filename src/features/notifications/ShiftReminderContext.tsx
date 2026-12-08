@@ -165,18 +165,28 @@ export const ShiftReminderProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     if (!pendingClockEventId || !clockReady || activeClockEvent?.id === pendingClockEventId) return;
     let cancelled = false;
-    const sessionInTeam = pendingTeamId
-      ? clockApi.getStatus(pendingTeamId).then((status) => status?.event ?? null)
-      : clockApi.getActive();
-    sessionInTeam
-      .then((active) => {
-        if (!cancelled && active?.id !== pendingClockEventId) closeModal();
-      })
-      .catch(() => {
-        /* can't tell — leave the reminder up */
-      });
+    // Moot when the session is gone, or when it was answered (here or on another device): the
+    // buttons would only overwrite that answer.
+    const check = () => {
+      const sessionInTeam = pendingTeamId
+        ? clockApi.getStatus(pendingTeamId).then((status) => status?.event ?? null)
+        : clockApi.getActive();
+      sessionInTeam
+        .then((active) => {
+          if (cancelled) return;
+          if (active?.id !== pendingClockEventId || shiftReminderAnswerOf(active)) closeModal();
+        })
+        .catch(() => {
+          /* can't tell — leave the reminder up */
+        });
+    };
+    check();
+    // Another team's session is not in the live clock state, so ask again on coming back.
+    const onVisible = () => document.visibilityState === 'visible' && check();
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [pendingClockEventId, pendingTeamId, activeClockEvent?.id, clockReady, closeModal]);
 

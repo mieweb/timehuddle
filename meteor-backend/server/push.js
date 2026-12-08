@@ -21,6 +21,7 @@ import apn from '@parse/node-apn';
 import { initializeApp, getApps, cert } from 'firebase-admin';
 import { getMessaging } from 'firebase-admin/lib/messaging';
 import { rawDb } from './collections';
+import { createKeyedQueue } from './keyed-queue-core';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -185,6 +186,10 @@ async function sendApns(provider, userId, token, payload) {
   }
 }
 
+// Badge sends of one user run one after another, each counting only once the one before has
+// gone out. Two run together could count 1 then 0, and arrive 0 then 1: a badge left at 1.
+const inOrderForUser = createKeyedQueue();
+
 /**
  * Set the app icon badge on the user's iPhones without showing anything: an
  * APNs push with only a badge. Best-effort, never throws, and a no-op without
@@ -192,15 +197,17 @@ async function sendApns(provider, userId, token, payload) {
  */
 export async function syncBadge(userId) {
   try {
-    const provider = ensureApns();
-    const topic = process.env.APNS_BUNDLE_ID;
-    const doc = await deviceTokens().findOne({ userId });
-    const iosTokens = (doc?.tokens ?? []).filter((t) => t.platform === 'ios');
-    if (!provider || !topic || iosTokens.length === 0) return;
-    const note = new apn.Notification();
-    note.topic = topic;
-    note.badge = await unreadTotal(userId);
-    await Promise.allSettled(iosTokens.map((t) => provider.send(note, t.token)));
+    await inOrderForUser(userId, async () => {
+      const provider = ensureApns();
+      const topic = process.env.APNS_BUNDLE_ID;
+      const doc = await deviceTokens().findOne({ userId });
+      const iosTokens = (doc?.tokens ?? []).filter((t) => t.platform === 'ios');
+      if (!provider || !topic || iosTokens.length === 0) return;
+      const note = new apn.Notification();
+      note.topic = topic;
+      note.badge = await unreadTotal(userId);
+      await Promise.allSettled(iosTokens.map((t) => provider.send(note, t.token)));
+    });
   } catch (err) {
     console.error('[push] syncBadge failed:', err.message);
   }
@@ -267,15 +274,24 @@ export async function sendToUser(userId, payload, devices = { desktop: true, pho
   );
   if (totalTargets === 0) return;
 
-  // Counted after the notification was stored, so the badge includes it.
-  const nativePayload = tokens.length > 0 ? { ...payload, badge: await unreadTotal(userId) } : payload;
+  // Counted after the notification was stored, so the badge includes it, and in order with the
+  // user's other badge sends so an older count cannot arrive last.
   const tasks = [];
-  for (const entry of tokens) {
-    if (entry.platform === 'ios') {
-      tasks.push(sendApns(provider, userId, entry.token, nativePayload));
-    } else if (entry.platform === 'android') {
-      tasks.push(sendFcm(userId, entry.token, nativePayload));
-    }
+  if (tokens.length > 0) {
+    tasks.push(
+      inOrderForUser(userId, async () => {
+        const nativePayload = { ...payload, badge: await unreadTotal(userId) };
+        await Promise.allSettled(
+          tokens.flatMap((entry) =>
+            entry.platform === 'ios'
+              ? [sendApns(provider, userId, entry.token, nativePayload)]
+              : entry.platform === 'android'
+                ? [sendFcm(userId, entry.token, nativePayload)]
+                : []
+          )
+        );
+      })
+    );
   }
 
   const payloadStr = JSON.stringify({
