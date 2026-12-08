@@ -13,7 +13,7 @@ import {
 
 import { METEOR_BASE_URL } from './api';
 import type { MobileOS } from './device';
-import { NATIVE_APP_SCHEME, RELEASE_NATIVE_APP_SCHEME } from './nativeAppScheme';
+import { RELEASE_NATIVE_APP_SCHEME, nativeAppScheme } from './nativeAppScheme';
 
 export { APP_STORE_URL, PLAY_STORE_URL };
 
@@ -37,7 +37,7 @@ export function storeUrlFor(os: MobileOS): string {
  * else opens the app on its home page. Both apps register the scheme.
  */
 export function openInAppUrl(path: string): string {
-  return `${NATIVE_APP_SCHEME}://open${/^\/app(\/|$|\?)/.test(path) ? path : '/app'}`;
+  return `${nativeAppScheme()}://open${/^\/app(\/|$|\?)/.test(path) ? path : '/app'}`;
 }
 
 /**
@@ -46,7 +46,7 @@ export function openInAppUrl(path: string): string {
  * the browser can't tell whether the app is installed, but Android can.
  */
 export function androidAppLink(path: string): string {
-  const deepLink = openInAppUrl(path).slice(`${NATIVE_APP_SCHEME}://`.length);
+  const deepLink = openInAppUrl(path).slice(`${nativeAppScheme()}://`.length);
   const fallback = encodeURIComponent(PLAY_STORE_URL);
   // Branch identities are currently iOS-only; Android still registers the release scheme.
   return `intent://${deepLink}#Intent;scheme=${RELEASE_NATIVE_APP_SCHEME};package=${ANDROID_PACKAGE};S.browser_fallback_url=${fallback};end`;

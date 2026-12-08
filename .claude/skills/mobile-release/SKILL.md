@@ -140,12 +140,14 @@ through `XCODE_XCCONFIG_FILE`. `npm run testflight:ios:dev` and the DEV job of
   variable, and the archive would be the production app. The script refuses to start in that case.
 - The dev bundle ID needs its App ID (with **Push Notifications** on, the only capability
   the app uses), an App Store Connect app record and a distribution profile in the match repo.
-- **timecore-dev needs two settings** (the `deploy` skill covers how to set them there):
-  `APNS_BUNDLE_ID=com.mieweb.timehuddledev` so pushes go to the dev app, and
-  `NATIVE_APP_SCHEME=timehuddledev` so native sign-in returns to it. TestFlight builds get
-  production push tokens, so `APNS_PRODUCTION` must be `true` there too. These settings
-  also stop timecore-dev pushing to, or signing in back to, any older build of the prod app
-  that points at it.
+- **Social sign-in needs no setting.** Each app looks up its own bundle ID in
+  `NATIVE_APP_SCHEMES` (`packages/app-links`) and names its scheme when it starts a sign-in;
+  the backend returns only to a scheme in that list. Both apps can share timecore-dev and
+  the `testflight` OTA channel. A new shipped app needs its entry there.
+- **Push goes to one app per backend:** `APNS_BUNDLE_ID=com.mieweb.timehuddledev` on
+  timecore-dev sends pushes to the dev app (and `APNS_PRODUCTION` must be `true`, since
+  TestFlight builds get production push tokens). That stops pushes to any older build of
+  the prod app that points at timecore-dev.
 
 Then in Xcode: bump **Build** (`CURRENT_PROJECT_VERSION`), and **Version** if it's a
 new marketing release. Run Product → Archive, then Distribute App → App Store Connect →

@@ -84,13 +84,13 @@ graph LR
 
 ### timehuddledev (dev frontend)
 
-|                      |                                                                                 |
-| -------------------- | ------------------------------------------------------------------------------- |
-| pm2 app              | `timehuddle-frontend`: `npm run serve:dist`, cwd `~/timehuddle`, `PORT=80`      |
-| Backend it points at | `https://timecore-dev.os.mieweb.org` (`.env.production` overrides `.env`)       |
-| Last deploy          | 2026-11-30 → `abfc3007` (#905), manual; previous build kept in `/tmp/dist.prev` |
-| Starts on boot?      | **No.** There's no pm2 startup unit. After a reboot, run `sudo pm2 resurrect`   |
-| Logs                 | `/home/pdharamkar/.pm2/logs/timehuddle-frontend-{out,error}.log`                |
+|                      |                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------- |
+| pm2 app              | `timehuddle-frontend`: `npm run serve:dist`, cwd `~/timehuddle`, `PORT=80`             |
+| Backend it points at | `https://timecore-dev.os.mieweb.org` (`.env.production` overrides `.env`)              |
+| Last deploy          | 2026-12-08 → `df21c0ed` (#931, 1.4.0), manual; previous build kept in `/tmp/dist.prev` |
+| Starts on boot?      | **No.** There's no pm2 startup unit. After a reboot, run `sudo pm2 resurrect`          |
+| Logs                 | `/home/pdharamkar/.pm2/logs/timehuddle-frontend-{out,error}.log`                       |
 
 ### timecore-dev (dev backend)
 
@@ -103,7 +103,7 @@ graph LR
 | Starts on boot? | Yes (`pm2-root` enabled)                                                                                                                             |
 | History         | About 3,400 crash restarts between Oct 29 and Nov 2. Stable since then                                                                               |
 | Restart time    | Healthy about 20 s after `pm2 restart` (2026-11-22)                                                                                                  |
-| Last deploy     | 2026-11-30 → `abfc3007` (#905), manual, backup `~/backups/dev_20261130T201503`                                                                       |
+| Last deploy     | 2026-12-08 → `df21c0ed` (#931, 1.4.0), manual, backup `~/backups/dev_20261208T192506`; testflight OTA 1.4.0 published                                |
 
 ### huddle (prod frontend)
 

@@ -84,7 +84,7 @@ _log('main.tsx evaluated');
 
 import { App as CapApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
-import { isNativeAppUrl } from './lib/nativeAppScheme';
+import { isNativeAppUrl, nativeAppSchemeReady } from './lib/nativeAppScheme';
 import React, { lazy, Suspense } from 'react';
 import { Spinner } from '@mieweb/ui';
 import { createRoot } from 'react-dom/client';
@@ -164,7 +164,9 @@ let _deepLinkToken: string | null = null;
 let _pendingOAuthJoin: { join?: string; invite?: string; orgInvite?: string } | null = null;
 
 if (Capacitor.isNativePlatform()) {
-  void CapApp.addListener('appUrlOpen', ({ url }) => {
+  void CapApp.addListener('appUrlOpen', async ({ url }) => {
+    // A cold start by a link can fire this before the app knows its own scheme.
+    await nativeAppSchemeReady;
     try {
       const parsed = new URL(url);
       if (!isNativeAppUrl(parsed)) return;

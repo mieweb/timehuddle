@@ -19,6 +19,26 @@ export const ANDROID_PACKAGE = 'com.mieweb.timehuddle';
 /** TimeHuddle on Google Play (Android). */
 export const PLAY_STORE_URL = `https://play.google.com/store/apps/details?id=${ANDROID_PACKAGE}`;
 
+/**
+ * TimeHuddle's shipped native apps by bundle ID (Android: package name), and the URL scheme
+ * each registers. A native social sign-in finishes on the backend, which hands the session
+ * back through `<scheme>://auth`, so only these schemes may receive it.
+ */
+export const NATIVE_APP_SCHEMES = {
+  'com.mieweb.timehuddle': 'timehuddle',
+  'com.mieweb.timehuddledev': 'timehuddledev',
+};
+
+/**
+ * The scheme a native sign-in returns to: the requested one when a shipped app registers
+ * it, otherwise the production app's (what every build sent before apps named their own).
+ */
+export function nativeSignInScheme(requested) {
+  return Object.values(NATIVE_APP_SCHEMES).includes(requested)
+    ? requested
+    : NATIVE_APP_SCHEMES[ANDROID_PACKAGE];
+}
+
 /** The backend path that sends a phone on to its store. */
 export const GET_APP_PATH = '/get-app';
 

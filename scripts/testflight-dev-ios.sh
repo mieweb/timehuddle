@@ -21,6 +21,13 @@ CAPACITOR=1 \
   VITE_PUBLIC_APP_URL=https://timehuddledev.os.mieweb.org \
   VITE_NATIVE_APP_SCHEME=timehuddledev \
   npx vite build --mode testflight
+
+# Without .env.testflight (gitignored, so absent in a fresh worktree) the backend URL falls
+# back to localhost and the app on a phone cannot connect.
+if ! grep -rqF "https://timecore-dev.os.mieweb.org" dist --include='*.js'; then
+  echo "ERROR: the build does not point at timecore-dev. Copy .env.testflight into $ROOT_DIR." >&2
+  exit 1
+fi
 OTA_CHANNEL=testflight npx cap sync ios
 python3 scripts/patch-ios-spm.py
 

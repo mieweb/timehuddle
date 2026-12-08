@@ -1,24 +1,16 @@
 /**
  * native-auth-link-core — the link that brings a native sign-in (OAuth) back into the app.
  *
- * The app that receives it registers a custom URL scheme: `timehuddle` for the production app
- * and `timehuddledev` for the TimeHuddle Dev TestFlight app. A backend serves one of them,
- * chosen by NATIVE_APP_SCHEME, so the link opens the app that started the sign-in. Unset (or
- * not a valid scheme) it stays `timehuddle`, which is what every existing build registers.
+ * Each shipped app registers its own URL scheme (`timehuddle`, `timehuddledev`) and names it
+ * when it starts a sign-in, so one backend can serve both and send each back to the app that
+ * asked. Only the shipped apps' schemes are honoured (@timehuddle/app-links): anything else,
+ * including a build that names none, returns to `timehuddle`.
  *
  * No Meteor, so it is unit-tested (tests/native-auth-link-core.test.ts).
  */
-export const DEFAULT_NATIVE_APP_SCHEME = 'timehuddle';
-
-const VALID_SCHEME = /^[a-z][a-z0-9+.-]*$/;
-
-export function nativeAppScheme(configured) {
-  return typeof configured === 'string' && VALID_SCHEME.test(configured)
-    ? configured
-    : DEFAULT_NATIVE_APP_SCHEME;
-}
+import { nativeSignInScheme } from '@timehuddle/app-links';
 
 /** `<scheme>://auth?<params>`; `params` is a URLSearchParams. */
-export function nativeAuthLink(params, configuredScheme) {
-  return `${nativeAppScheme(configuredScheme)}://auth?${params.toString()}`;
+export function nativeAuthLink(params, requestedScheme) {
+  return `${nativeSignInScheme(requestedScheme)}://auth?${params.toString()}`;
 }

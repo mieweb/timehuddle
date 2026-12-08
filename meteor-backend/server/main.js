@@ -400,12 +400,12 @@ WebApp.connectHandlers.use('/api/whoami', proxyWhoamiHandler);
 // fail with "not connected to the internet"). An HTML page that performs a
 // page-level navigation to the deep link — plus a tap-link fallback — is
 // honored consistently across iOS and Android WebViews.
-function sendNativeAuthRedirect(res, token, resumeToken, extraParams = {}) {
+function sendNativeAuthRedirect(res, scheme, token, resumeToken, extraParams = {}) {
   const params = new URLSearchParams({ meteor_token: token, meteor_resume: resumeToken });
   for (const [key, value] of Object.entries(extraParams)) {
     if (value) params.set(key, value);
   }
-  const deepLink = nativeAuthLink(params, process.env.NATIVE_APP_SCHEME);
+  const deepLink = nativeAuthLink(params, scheme);
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(
     `<!DOCTYPE html><html><head><meta charset="utf-8">` +
@@ -423,10 +423,11 @@ function sendNativeAuthRedirect(res, token, resumeToken, extraParams = {}) {
 }
 
 // OAuth `state` round-trips through the third-party IdP unmodified, so it's
-// the only place to smuggle context (native flag + pending team/org join
-// links) through the redirect-away-and-back flow. Encoded as base64url JSON.
-function encodeOAuthState({ isNative, join, invite, orgInvite, link, connect } = {}) {
+// the only place to smuggle context (native flag and the app's link scheme,
+// pending team/org join links) through the redirect-away-and-back flow. Encoded as base64url JSON.
+function encodeOAuthState({ isNative, scheme, join, invite, orgInvite, link, connect } = {}) {
   const payload = { n: !!isNative, r: Random.secret() };
+  if (scheme) payload.s = scheme;
   if (link) payload.l = link;
   if (connect) payload.c = connect;
   if (join) payload.j = join;
@@ -440,6 +441,7 @@ function decodeOAuthState(state) {
     const payload = JSON.parse(Buffer.from(state || '', 'base64url').toString('utf8'));
     return {
       isNative: !!payload.n,
+      scheme: payload.s || null,
       join: payload.j || null,
       invite: payload.i || null,
       orgInvite: payload.o || null,
@@ -450,6 +452,7 @@ function decodeOAuthState(state) {
     // Legacy format (plain 'native_' prefix) — no join/invite context available.
     return {
       isNative: state?.startsWith('native_') ?? false,
+      scheme: null,
       join: null,
       invite: null,
       orgInvite: null,
@@ -475,6 +478,7 @@ WebApp.connectHandlers.use('/auth/github', (req, res, next) => {
   const isNative = reqParams.get('native') === '1';
   const credentialToken = encodeOAuthState({
     isNative,
+    scheme: reqParams.get('scheme'),
     join: reqParams.get('join'),
     invite: reqParams.get('invite'),
     orgInvite: reqParams.get('org_invite'),
@@ -569,7 +573,7 @@ WebApp.connectHandlers.use('/auth/github/callback', async (req, res) => {
     const primaryEmail = emails.find((e) => e.primary && e.verified)?.email || githubUser.email;
 
     const frontendUrl = process.env.CORS_ORIGINS?.split(',')[0] || 'http://localhost:3000';
-    const { isNative, join, invite, orgInvite, link } = decodeOAuthState(state);
+    const { isNative, scheme, join, invite, orgInvite, link } = decodeOAuthState(state);
 
     // Settings → Connect GitHub: stage the link, then return to Settings,
     // which confirms it as the signed-in user (see github-link.js).
@@ -622,7 +626,7 @@ WebApp.connectHandlers.use('/auth/github/callback', async (req, res) => {
 
     // Redirect back — native apps get a deep link, browsers get the frontend URL
     if (isNative) {
-      sendNativeAuthRedirect(res, token, stampedToken.token, {
+      sendNativeAuthRedirect(res, scheme, token, stampedToken.token, {
         join,
         invite,
         org_invite: orgInvite,
@@ -663,6 +667,7 @@ WebApp.connectHandlers.use('/auth/google', (req, res, next) => {
   const isNative = reqParams.get('native') === '1';
   const state = encodeOAuthState({
     isNative,
+    scheme: reqParams.get('scheme'),
     join: reqParams.get('join'),
     invite: reqParams.get('invite'),
     orgInvite: reqParams.get('org_invite'),
@@ -690,7 +695,7 @@ WebApp.connectHandlers.use('/auth/google', (req, res, next) => {
 WebApp.connectHandlers.use('/auth/google/callback', async (req, res) => {
   const callbackParams = Object.fromEntries(new URL(req.url, process.env.ROOT_URL).searchParams);
   const { code } = callbackParams;
-  const { isNative, join, invite, orgInvite } = decodeOAuthState(callbackParams.state);
+  const { isNative, scheme, join, invite, orgInvite } = decodeOAuthState(callbackParams.state);
 
   if (!code) {
     res.writeHead(400);
@@ -762,7 +767,7 @@ WebApp.connectHandlers.use('/auth/google/callback', async (req, res) => {
 
     // Redirect back — native apps get a deep link, browsers get the frontend URL
     if (isNative) {
-      sendNativeAuthRedirect(res, token, stampedToken.token, {
+      sendNativeAuthRedirect(res, scheme, token, stampedToken.token, {
         join,
         invite,
         org_invite: orgInvite,
@@ -804,6 +809,7 @@ WebApp.connectHandlers.use('/auth/apple', (req, res, next) => {
   const isNative = reqParams.get('native') === '1';
   const state = encodeOAuthState({
     isNative,
+    scheme: reqParams.get('scheme'),
     join: reqParams.get('join'),
     invite: reqParams.get('invite'),
     orgInvite: reqParams.get('org_invite'),
@@ -836,7 +842,7 @@ WebApp.connectHandlers.use('/auth/apple/callback', async (req, res) => {
     const code = params.get('code');
     const idToken = params.get('id_token');
     const userParam = params.get('user');
-    const { isNative, join, invite, orgInvite } = decodeOAuthState(params.get('state'));
+    const { isNative, scheme, join, invite, orgInvite } = decodeOAuthState(params.get('state'));
 
     if (!code && !idToken) {
       res.writeHead(400);
@@ -903,7 +909,7 @@ WebApp.connectHandlers.use('/auth/apple/callback', async (req, res) => {
 
     // Redirect back — native apps get a deep link, browsers get the frontend URL.
     if (isNative) {
-      sendNativeAuthRedirect(res, token, stampedToken.token, {
+      sendNativeAuthRedirect(res, scheme, token, stampedToken.token, {
         join,
         invite,
         org_invite: orgInvite,

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { APP_STORE_URL, PLAY_STORE_URL, storeUrlForUserAgent } from './index.js';
+import {
+  APP_STORE_URL,
+  PLAY_STORE_URL,
+  nativeSignInScheme,
+  storeUrlForUserAgent,
+} from './index.js';
 
 const IPHONE =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -25,5 +30,18 @@ describe('storeUrlForUserAgent', () => {
     expect(storeUrlForUserAgent(MAC)).toBeNull();
     expect(storeUrlForUserAgent('')).toBeNull();
     expect(storeUrlForUserAgent(undefined)).toBeNull();
+  });
+});
+
+describe('nativeSignInScheme', () => {
+  it('returns a sign-in to the shipped app that asked for it', () => {
+    expect(nativeSignInScheme('timehuddle')).toBe('timehuddle');
+    expect(nativeSignInScheme('timehuddledev')).toBe('timehuddledev');
+  });
+
+  it('sends anything else to the production app, never to an unknown scheme', () => {
+    for (const other of [undefined, null, '', 'timehuddle-dev-feature-a', 'javascript', 'evil']) {
+      expect(nativeSignInScheme(other)).toBe('timehuddle');
+    }
   });
 });

@@ -28,10 +28,10 @@ vi.mock('@capacitor/browser', () => ({
 }));
 
 vi.mock('../lib/nativeAppScheme', () => ({
-  RELEASE_NATIVE_APP_SCHEME: 'timehuddle',
-  get NATIVE_APP_SCHEME() {
-    return nativeMocks.scheme;
-  },
+  nativeAppScheme: () => nativeMocks.scheme,
+  nativeAppSchemeReady: Promise.resolve(),
+  canUseSharedOAuth: () =>
+    !nativeMocks.isNative || ['timehuddle', 'timehuddledev'].includes(nativeMocks.scheme),
 }));
 
 vi.mock('../lib/useSession', () => ({
@@ -106,7 +106,23 @@ describe('LoginForm native OAuth identity', () => {
 
     await waitFor(() => {
       expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
-        url: 'http://localhost:3100/auth/google?native=1',
+        url: 'http://localhost:3100/auth/google?native=1&scheme=timehuddle',
+        presentationStyle: 'fullscreen',
+      });
+    });
+  });
+
+  it('returns OAuth to the TimeHuddle Dev app that started it', async () => {
+    nativeMocks.isNative = true;
+    nativeMocks.scheme = 'timehuddledev';
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
+
+    await waitFor(() => {
+      expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
+        url: 'http://localhost:3100/auth/google?native=1&scheme=timehuddledev',
         presentationStyle: 'fullscreen',
       });
     });

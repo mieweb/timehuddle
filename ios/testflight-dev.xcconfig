@@ -5,8 +5,8 @@
 // (com.mieweb.timehuddle) unless a dev build is asked for (npm run testflight:ios:dev, or the
 // DEV job of .github/workflows/testflight.yml).
 //
-// The scheme must match VITE_NATIVE_APP_SCHEME at build time and the backend's
-// NATIVE_APP_SCHEME, or sign-in and links would open the other app.
+// The scheme must match this bundle ID's entry in NATIVE_APP_SCHEMES
+// (packages/app-links): the app looks itself up there to name the app a sign-in returns to.
 PRODUCT_BUNDLE_IDENTIFIER = com.mieweb.timehuddledev
 TIMEHUDDLE_DISPLAY_NAME = TimeHuddle Dev
 TIMEHUDDLE_URL_SCHEME = timehuddledev
