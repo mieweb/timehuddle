@@ -29,6 +29,8 @@ import {
   XIcon,
   type LucideIcon,
 } from '@mieweb/ui';
+import { useKeyboardInset } from '@mieweb/ui/hooks';
+import { Capacitor } from '@capacitor/core';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import React, { useState } from 'react';
 
@@ -79,6 +81,14 @@ const MORE_TILE_CLASS =
   'flex flex-col items-center gap-1.5 rounded-xl bg-neutral-50 py-4 text-neutral-700 transition-colors hover:bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700';
 
 export const BottomNav: React.FC = () => {
+  // Older native shells may receive this web bundle before the Keyboard plugin.
+  // The shared hook publishes one keyboard state for the bar and its clearance.
+  useKeyboardInset({
+    source:
+      Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Keyboard')
+        ? 'native'
+        : 'visual-viewport',
+  });
   const { pathname, navigate } = useRouter();
   const { isClockedIn, planGate } = useClockToggle();
   const { user } = useSession();

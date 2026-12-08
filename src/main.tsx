@@ -3,6 +3,8 @@ import './styles.css';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
+import { installIOSKeyboardAccessory } from './lib/iosKeyboardAccessory';
+
 // Confirms the OTA bundle booted — runs first, before any other bootstrap or
 // network/chunk fetch. If the native layer doesn't hear this within
 // appReadyTimeout it rolls back to the previous bundle.
@@ -36,6 +38,12 @@ if (Capacitor.isNativePlatform()) {
       console.error('[TimeHuddle] notifyAppReady failed:', err),
     );
   }
+}
+
+// Earlier native builds can load this bundle through an OTA update.
+if (Capacitor.getPlatform() === 'ios' && Capacitor.isPluginAvailable('Keyboard')) {
+  const uninstall = installIOSKeyboardAccessory();
+  import.meta.hot?.dispose(uninstall);
 }
 
 // ─── Eager theme + brand bootstrap ───────────────────────────────────────────
