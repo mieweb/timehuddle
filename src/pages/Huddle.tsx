@@ -1147,14 +1147,24 @@ export default function Huddle() {
   // while it is open. A notification topic takes no posts: it is only read.
   const activeConversationId = activeConversation?.id;
   const pageVisible = usePageVisible();
+  // The team and view being read, and the last one the open conversation was reset for (the
+  // reset effect further down updates it, after this render's effects below have run).
+  const scopeKey = `${contextTeamId}|${scope}`;
+  const scopeKeyRef = useRef(scopeKey);
+
   useEffect(() => {
     // Not while Catch up is open (its cards are what is being read, one at a time), not in a
     // tab nobody is looking at, and not while a phone shows the list with the conversation
     // still open behind it; it reads what it holds when the conversation is on screen again.
+    // Nor in the render that switches team or view: a notification topic's id (`notice:requests`)
+    // is the same in every team, and the open conversation is only cleared after this runs, so
+    // the new team's Requests would be read without being opened.
+    if (scopeKeyRef.current !== scopeKey) return;
     if (onScreen && pageVisible && conversationShown && !catchUpOpen && activeConversationId) {
       markConversationRead(activeConversationId);
     }
   }, [
+    scopeKey,
     onScreen,
     pageVisible,
     conversationShown,
@@ -1251,8 +1261,6 @@ export default function Huddle() {
   // Skipped until the teams are in: `scope` can only be trusted once
   // `personalTeamId` is known, and the flip it makes on arrival is the app
   // settling, not the reader moving.
-  const scopeKey = `${contextTeamId}|${scope}`;
-  const scopeKeyRef = useRef(scopeKey);
   // The grouping on screen now, for a send that finishes after it changed.
   const threadByRef = useRef(threadBy);
   useEffect(() => {
