@@ -1,8 +1,8 @@
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { SuperChatInbox, type SuperChatConversation } from '@mieweb/ui/components/SuperChat';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import { findConversationHeader, findListHeader } from './useInboxSlot';
+import { findConversationHeader, findListHeader, useIsShown } from './useInboxSlot';
 
 // SuperChat reads layout APIs jsdom doesn't implement.
 beforeAll(() => {
@@ -64,5 +64,30 @@ describe('SuperChatInbox portal targets', () => {
     const header = findConversationHeader(renderInbox());
     expect(header).not.toBeNull();
     expect(header?.tagName).toBe('HEADER');
+  });
+});
+
+describe('useIsShown', () => {
+  it('follows whether the element is on screen, as a phone hides the conversation pane', () => {
+    let report: (entry: { isIntersecting: boolean }) => void = () => {};
+    const original = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class {
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        report = (entry) => cb([entry]);
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver;
+    try {
+      const el = document.createElement('div');
+      const { result } = renderHook(() => useIsShown(el));
+      expect(result.current).toBe(false);
+      act(() => report({ isIntersecting: true }));
+      expect(result.current).toBe(true);
+      act(() => report({ isIntersecting: false }));
+      expect(result.current).toBe(false);
+    } finally {
+      globalThis.IntersectionObserver = original;
+    }
   });
 });

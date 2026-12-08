@@ -16,7 +16,7 @@ import { MongoInternals } from 'meteor/mongo';
 import { Notifications } from './collections';
 import { rawDb } from './collections';
 import { requireIdentity } from './auth-bridge.js';
-import { sendToUser } from './push';
+import { deleteNotifications, sendToUser, syncBadge } from './push';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -26,15 +26,32 @@ function toId(id) {
 }
 
 const INBOX_LIMIT = 200;
+const UNREAD_LIMIT = 1000;
+const MARK_MANY_LIMIT = 200;
+
+// Serves the unread count, which asks for one user's unread rows.
+async function ensureNotificationIndexes() {
+  await rawDb().collection('notifications').createIndex({ userId: 1, read: 1 }, { name: 'unread_by_user' });
+}
+
+Meteor.startup(async () => {
+  try {
+    await ensureNotificationIndexes();
+  } catch (error) {
+    console.error('[notifications] failed to create indexes:', error);
+  }
+});
 
 // Stamps readAt only on the first read, so reopening a notification keeps its read time.
-// Returns the time stamped on the rows that were still unread.
-async function markRead(filter) {
+// Returns the time stamped on the rows that were still unread, and refreshes
+// the phone's app icon badge when that changed the user's unread count.
+async function markRead(userId, filter = {}) {
   const readAt = new Date();
-  await rawDb().collection('notifications').updateMany(
-    { ...filter, read: { $ne: true } },
+  const { modifiedCount } = await rawDb().collection('notifications').updateMany(
+    { ...filter, userId, read: { $ne: true } },
     { $set: { read: true, readAt } }
   );
+  if (modifiedCount > 0) syncBadge(userId);
   return readAt;
 }
 
@@ -50,14 +67,52 @@ Meteor.publish('notifications.liveForUser', function () {
 // ─── Meteor Methods ───────────────────────────────────────────────────────────
 
 Meteor.methods({
-  async 'notifications.getInbox'() {
+  // The newest INBOX_LIMIT, and with `withUnread` also every older one still unread (up to
+  // UNREAD_LIMIT in all), so Catch up can show what the unread count counts.
+  async 'notifications.getInbox'({ withUnread } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const docs = await rawDb().collection('notifications')
+    const notifications = rawDb().collection('notifications');
+    const newest = await notifications
       .find({ userId })
       .sort({ createdAt: -1 })
-      .limit(200)
+      .limit(INBOX_LIMIT)
       .toArray();
+    // A shift's unanswered reminder is wanted however old or read: the pop-up and the Clock
+    // reminders topic are built from it while the shift is open. It is fetched on its own, so
+    // the limit on the ordinary rows can never leave it out.
+    const openShifts = withUnread
+      ? await rawDb()
+          .collection('clockevents')
+          .find({ userId, endTime: null, shiftReminderResponse: null, autoClockoutAgreed: { $ne: true } })
+          .project({ _id: 1 })
+          .toArray()
+      : [];
+    const [ordinary, reminders] = withUnread
+      ? await Promise.all([
+          notifications
+            .find({
+              userId,
+              $or: [{ _id: { $in: newest.map((n) => n._id) } }, { read: { $ne: true } }],
+            })
+            .sort({ createdAt: -1 })
+            .limit(UNREAD_LIMIT)
+            .toArray(),
+          openShifts.length === 0
+            ? []
+            : notifications
+                .find({
+                  userId,
+                  'data.type': 'shift-end-reminder',
+                  'data.clockEventId': { $in: openShifts.map((e) => String(e._id)) },
+                })
+                .toArray(),
+        ])
+      : [newest, []];
+    const seen = new Set(ordinary.map((n) => String(n._id)));
+    const docs = [...ordinary, ...reminders.filter((n) => !seen.has(String(n._id)))].sort(
+      (a, b) => b.createdAt - a.createdAt
+    );
     return {
       notifications: docs.map((n) => ({
         id: n._id.toHexString ? n._id.toHexString() : String(n._id),
@@ -77,18 +132,53 @@ Meteor.methods({
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!notificationId) throw new Meteor.Error('bad-request', 'notificationId required');
-    const filter = { _id: toId(notificationId), userId };
-    await markRead(filter);
+    const _id = toId(notificationId);
+    await markRead(userId, { _id });
     // Return what is stored: if another device read it first, that earlier time stands.
-    const doc = await rawDb().collection('notifications').findOne(filter, { projection: { readAt: 1 } });
+    const doc = await rawDb().collection('notifications').findOne({ _id, userId }, { projection: { readAt: 1 } });
     return { ok: true, readAt: doc?.readAt instanceof Date ? doc.readAt.toISOString() : null };
   },
 
   async 'notifications.markAllRead'() {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const readAt = await markRead({ userId });
+    const readAt = await markRead(userId);
     return { ok: true, readAt: readAt.toISOString() };
+  },
+
+  async 'notifications.markManyRead'({ ids }) {
+    const identity = await requireIdentity(this);
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MARK_MANY_LIMIT) {
+      throw new Meteor.Error('bad-request', `ids must be 1 to ${MARK_MANY_LIMIT} notification ids`);
+    }
+    const objectIds = ids.map(toId);
+    const readAt = await markRead(identity.userId, { _id: { $in: objectIds } });
+    // What is stored, per id: rows another device read first keep their earlier time.
+    const stored = await rawDb()
+      .collection('notifications')
+      .find({ _id: { $in: objectIds }, userId: identity.userId }, { projection: { readAt: 1 } })
+      .toArray();
+    const readAts = {};
+    for (const doc of stored) {
+      if (doc.readAt instanceof Date) readAts[String(doc._id)] = doc.readAt.toISOString();
+    }
+    return { ok: true, readAt: readAt.toISOString(), readAts };
+  },
+
+  // The user's unread total and its split by team, exact even past the 200 the inbox loads.
+  async 'notifications.unreadCount'() {
+    const identity = await requireIdentity(this);
+    const groups = await rawDb().collection('notifications').aggregate([
+      { $match: { userId: identity.userId, read: { $ne: true } } },
+      { $group: { _id: '$data.teamId', count: { $sum: 1 } } },
+    ]).toArray();
+    const byTeam = {};
+    let total = 0;
+    for (const { _id: teamId, count } of groups) {
+      total += count;
+      if (teamId) byTeam[teamId] = count;
+    }
+    return { total, byTeam };
   },
 
   async 'notifications.deleteMany'({ ids }) {
@@ -98,10 +188,7 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'ids array required');
     }
     const objectIds = ids.map((id) => toId(id));
-    const result = await rawDb().collection('notifications').deleteMany({
-      _id: { $in: objectIds },
-      userId,
-    });
+    const result = await deleteNotifications({ _id: { $in: objectIds }, userId });
     return { deletedCount: result.deletedCount };
   },
 
@@ -155,7 +242,7 @@ Meteor.methods({
         { $addToSet: { members: userId } }
       );
     }
-    await markRead({ _id: toId(notificationId) });
+    await markRead(userId, { _id: toId(notificationId) });
     return { ok: true };
   },
 
@@ -208,6 +295,8 @@ Meteor.methods({
         { $push: { tokens: { token, platform, addedAt: new Date() } } }
       );
       console.log(`[push] registered ${platform} token for user ${userId}`);
+      // A new phone shows the right number at once, not only after the next push or read.
+      if (platform === 'ios') syncBadge(userId);
     } else if (type === 'webpush') {
       if (!endpoint || !keys) throw new Meteor.Error('bad-request', 'endpoint and keys required');
       // Upsert by endpoint to avoid duplicates

@@ -5,13 +5,19 @@ import { clockApi, notificationApi, type Notification } from '../../lib/api';
 import { ShiftReminderProvider } from './ShiftReminderContext';
 
 const team = vi.hoisted(() => ({
-  activeClockEvent: { id: 'event-1' } as { id: string } | null,
+  activeClockEvent: { id: 'event-1' } as {
+    id: string;
+    shiftReminderResponse?: string;
+    autoClockoutAgreed?: boolean;
+  } | null,
   clockReady: true,
 }));
+const inbox = vi.hoisted(() => ({ notifications: [] as unknown[], loading: false }));
 const live = vi.hoisted(() => ({ push: null as ((n: Notification) => void) | null }));
 
 vi.mock('../../lib/useSession', () => ({ useSession: () => ({ user: { id: 'user-1' } }) }));
 vi.mock('../../lib/TeamContext', () => ({ useTeam: () => team }));
+vi.mock('./NotificationInboxContext', () => ({ useNotificationInbox: () => inbox }));
 vi.mock('../../lib/ddp', () => ({
   subscribeNewNotifications: (onNew: (n: Notification) => void) => {
     live.push = onNew;
@@ -65,6 +71,7 @@ describe('ShiftReminderProvider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     team.activeClockEvent = { id: 'event-1' };
+    inbox.notifications = [];
   });
   afterEach(cleanup);
 
@@ -72,6 +79,52 @@ describe('ShiftReminderProvider', () => {
     renderProvider();
     act(() => live.push?.(reminder));
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('brings back a reminder that was read but never answered', () => {
+    inbox.notifications = [{ ...reminder, read: true }];
+    renderProvider();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('does not bring back a reminder the shift already answered', () => {
+    inbox.notifications = [{ ...reminder, read: false }];
+    team.activeClockEvent = { id: 'event-1', shiftReminderResponse: 'agreed' };
+    renderProvider();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('does not bring back a reminder answered with "Agree to Clock Out", which sets only a flag', () => {
+    inbox.notifications = [{ ...reminder, read: false }];
+    team.activeClockEvent = { id: 'event-1', autoClockoutAgreed: true };
+    renderProvider();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('brings the reminder back when the inbox arrives after it was ready', () => {
+    const { rerender } = renderProvider();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    inbox.notifications = [{ ...reminder, read: false }];
+    rerender(
+      <ShiftReminderProvider>
+        <p>page</p>
+      </ShiftReminderProvider>,
+    );
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('closes the reminder when the same session is answered on another device', () => {
+    const { rerender } = renderProvider();
+    act(() => live.push?.(reminder));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    team.activeClockEvent = { id: 'event-1', shiftReminderResponse: 'disagreed' };
+    rerender(
+      <ShiftReminderProvider>
+        <p>page</p>
+      </ShiftReminderProvider>,
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   function endSessionInClockState() {
@@ -107,6 +160,24 @@ describe('ShiftReminderProvider', () => {
     );
     await waitFor(() => expect(clockApi.getStatus).toHaveBeenCalledWith('team-1'));
     expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('closes another team’s reminder that is already answered, now or on coming back to the app', async () => {
+    team.activeClockEvent = { id: 'other-team-shift' };
+    vi.mocked(clockApi.getStatus).mockResolvedValue({
+      event: { id: 'event-1', shiftReminderResponse: null },
+    } as never);
+    renderProvider();
+    act(() => live.push?.(reminder));
+    await waitFor(() => expect(clockApi.getStatus).toHaveBeenCalledWith('team-1'));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Answered on another device while the pop-up is open: the next look sees it.
+    vi.mocked(clockApi.getStatus).mockResolvedValue({
+      event: { id: 'event-1', shiftReminderResponse: 'agreed' },
+    } as never);
+    act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('keeps the reminder when only another team’s session is open', async () => {

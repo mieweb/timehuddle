@@ -2390,7 +2390,15 @@ Meteor.startup(async () => {
 
   Wormhole.expose('notifications.getInbox', {
     description: "Get the current user's notification inbox",
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        withUnread: {
+          type: 'boolean',
+          description: 'Also include every older notification that is still unread (up to 1000)',
+        },
+      },
+    },
   });
 
   Wormhole.expose('notifications.markOneRead', {
@@ -2406,6 +2414,22 @@ Meteor.startup(async () => {
 
   Wormhole.expose('notifications.markAllRead', {
     description: 'Mark all notifications as read for the current user',
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('notifications.markManyRead', {
+    description: 'Mark up to 200 notifications as read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Notification IDs' },
+      },
+      required: ['ids'],
+    },
+  });
+
+  Wormhole.expose('notifications.unreadCount', {
+    description: "Count the current user's unread notifications, in total and per team",
     inputSchema: { type: 'object', properties: {} },
   });
 

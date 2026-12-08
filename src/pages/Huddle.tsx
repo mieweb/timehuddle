@@ -82,12 +82,18 @@ import {
   topicTitle,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
+import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
+import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
+import {
+  isNoticeConversationId,
+  NOTICE_TEXT,
+  useNotificationTopics,
+} from '../features/huddle/useNotificationTopics';
 import {
   ConversationMenu,
   MessageDirectlyButton,
   NewConversationButton,
-  StartHuddleButton,
 } from '../features/huddle/ConversationControls';
 import type { MediaItem } from '../features/huddle/types';
 import { ScheduleDialog, ScheduledPostsButton } from '../features/huddle/ScheduleSend';
@@ -108,11 +114,12 @@ import { usePlanTicketStart } from '../features/clock/usePlanTicketStart';
 import { useSessionPlan } from '../features/clock/useSessionPlan';
 import { clockText } from '../features/clock/clockStrings';
 import { HuddleNotifyMenu } from '../features/huddle/HuddleNotifyMenu';
-import { useHuddleViewing } from '../features/huddle/useHuddleViewing';
+import { useHuddleViewing, usePageVisible } from '../features/huddle/useHuddleViewing';
 import {
   findConversationHeader,
   findListHeader,
   useInboxSlot,
+  useIsShown,
 } from '../features/huddle/useInboxSlot';
 import { LoadOlderSentinel } from '../features/huddle/LoadOlderSentinel';
 import { useFeedWindow } from '../features/huddle/useFeedWindow';
@@ -420,6 +427,12 @@ export default function Huddle() {
       }),
     );
   const teamOptions = teams.filter((t) => !t.isPersonal && isTeamMember(t, user?.id ?? null));
+  // Catch up follows the bell, which counts every organization, so its team chips do too.
+  const catchUpTeams = useMemo(
+    () => allTeams.filter((t) => !t.isPersonal && isTeamMember(t, user?.id ?? null)),
+    [allTeams, user?.id],
+  );
+  const catchUpTeamIds = useMemo(() => catchUpTeams.map((t) => t.id), [catchUpTeams]);
   const teamPickerValue = scope === 'me' ? PERSONAL_VIEW : (selectedTeamId ?? '');
   const teamPickerLabel =
     scope === 'me'
@@ -741,7 +754,6 @@ export default function Huddle() {
       await Promise.all([refreshActiveScope(), refreshTopics()]);
     }, [refreshActiveScope, refreshTopics]),
   );
-  const openWorkday = topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
   const myScheduledPosts = useMemo(
     () => activePosts.filter((p) => p.userId === user?.id && isAwaitingDelivery(p)),
     [activePosts, user?.id],
@@ -806,7 +818,7 @@ export default function Huddle() {
   // clock), the inbox shows a starter conversation instead: SuperChat's chat
   // input only exists inside an open conversation, and it is where the first
   // update gets posted.
-  const conversations = useMemo(() => {
+  const postConversations = useMemo(() => {
     const nothingGrouped = allConversations.length === 0 && !searchQuery.trim();
     // Conversation grouping already lists its open topics, posts or not.
     const topicsListed = threadBy === 'conversation' && allConversations.length > 0;
@@ -821,6 +833,21 @@ export default function Huddle() {
     }
     return searchConversations(allConversations, activePosts, searchQuery);
   }, [allConversations, activePosts, searchQuery, user, scope, threadBy, viewer, nowMinute]);
+  const [catchUpOpen, setCatchUpOpen] = useState(false);
+  // The team's notifications join the list as topics of their own, and count as
+  // unread on the conversations whose posts they are about (#914).
+  const {
+    conversations,
+    markConversationRead,
+    cards: catchUpCards,
+  } = useNotificationTopics({
+    teamId: scope === 'team' ? selectedTeamId : null,
+    teamIds: catchUpTeamIds,
+    naming: allTeams.find((t) => t.id === postingTeamId),
+    conversations: postConversations,
+    posts: activePosts,
+    query: searchQuery,
+  });
   // Links to teammates and tickets show as chips that open in the app.
   const renderPlugins = useMemo(
     () => [
@@ -904,12 +931,15 @@ export default function Huddle() {
     (videoId: string) => !!user?.id && videoOwners.current.get(videoId) === user.id,
     [user?.id],
   );
-  // A Pulse video is our card (▶ opens it in the media view), never folded
+  // A notification topic's message that takes an answer draws its buttons here;
+  // a Pulse video is our card (▶ opens it in the media view), never folded
   // into a gallery; an image is SuperChat's own tile, and two or more its
   // gallery.
   const renderMessageMedia = useCallback<SuperChatRenderMessageMedia>(
-    ({ attachment, open, launchId, maxSize }) =>
-      pulseVideoOfMedia(attachment) ? (
+    ({ message, attachment, open, launchId, maxSize }) =>
+      isNoticeActionsMedia(attachment) ? (
+        <NoticeActions notificationId={message.id} />
+      ) : pulseVideoOfMedia(attachment) ? (
         <PulseVideoPlayer
           maxSize={maxSize}
           video={attachment.id}
@@ -952,6 +982,7 @@ export default function Huddle() {
   const feedRef = useRef<HTMLDivElement>(null);
   const listHeaderEl = useInboxSlot(feedRef, findListHeader);
   const conversationHeaderEl = useInboxSlot(feedRef, findConversationHeader);
+  const conversationShown = useIsShown(conversationHeaderEl);
   // Pushes about this team are skipped while it's on screen (#784).
   useHuddleViewing(scope === 'team' ? selectedTeamId : null);
 
@@ -1112,6 +1143,36 @@ export default function Huddle() {
     await refreshTopics();
     openConversation(conversationThreadId(topicId));
   };
+  // Opening a conversation reads its notifications, and so does one arriving in it
+  // while it is open. A notification topic takes no posts: it is only read.
+  const activeConversationId = activeConversation?.id;
+  const pageVisible = usePageVisible();
+  // The team and view being read, and the last one the open conversation was reset for (the
+  // reset effect further down updates it, after this render's effects below have run).
+  const scopeKey = `${contextTeamId}|${scope}`;
+  const scopeKeyRef = useRef(scopeKey);
+
+  useEffect(() => {
+    // Not while Catch up is open (its cards are what is being read, one at a time), not in a
+    // tab nobody is looking at, and not while a phone shows the list with the conversation
+    // still open behind it; it reads what it holds when the conversation is on screen again.
+    // Nor in the render that switches team or view: a notification topic's id (`notice:requests`)
+    // is the same in every team, and the open conversation is only cleared after this runs, so
+    // the new team's Requests would be read without being opened.
+    if (scopeKeyRef.current !== scopeKey) return;
+    if (onScreen && pageVisible && conversationShown && !catchUpOpen && activeConversationId) {
+      markConversationRead(activeConversationId);
+    }
+  }, [
+    scopeKey,
+    onScreen,
+    pageVisible,
+    conversationShown,
+    catchUpOpen,
+    activeConversationId,
+    markConversationRead,
+  ]);
+  const noticeOpen = isNoticeConversationId(activeConversationId);
   // The topic behind the open thread, when it is one (Conversation grouping).
   const activeTopicId = topicIdOfThread(activeConversation?.id);
   const activeTopic = activeTopicId ? (topics.byId.get(activeTopicId) ?? null) : null;
@@ -1200,8 +1261,6 @@ export default function Huddle() {
   // Skipped until the teams are in: `scope` can only be trusted once
   // `personalTeamId` is known, and the flip it makes on arrival is the app
   // settling, not the reader moving.
-  const scopeKey = `${contextTeamId}|${scope}`;
-  const scopeKeyRef = useRef(scopeKey);
   // The grouping on screen now, for a send that finishes after it changed.
   const threadByRef = useRef(threadBy);
   useEffect(() => {
@@ -1594,6 +1653,16 @@ export default function Huddle() {
           dragged horizontally; clip creates no scroll container, so vertical
           scrolling is unchanged. */}
       <div ref={huddleRootRef} className="huddle flex h-full min-h-0 gap-0 max-md:overflow-x-clip">
+        <CatchUp
+          open={catchUpOpen}
+          onOpenChange={setCatchUpOpen}
+          cards={catchUpCards}
+          teams={catchUpTeams}
+          teamId={scope === 'team' ? selectedTeamId : null}
+          onTeamChange={selectTeamView}
+          onOpenConversation={(id) => openConversation(id)}
+          onOpenNotifications={() => navigate('/app/notifications')}
+        />
         {/* The filters live in the inbox's list header; until the inbox is on
             screen (loading, error, no team) they sit in a column the size of
             that list, so they don't jump when it appears. Phones open on the
@@ -1770,14 +1839,16 @@ export default function Huddle() {
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',
                           // Pulse sits in this row; say it's another way to post.
-                          placeholder: composerLocked
-                            ? DESTINATION_TEXT.lockedPlaceholder
-                            : postingTeamId
-                              ? 'Share an update, or post a Pulse…'
-                              : 'Share an update…',
+                          placeholder: noticeOpen
+                            ? NOTICE_TEXT.noReplies
+                            : composerLocked
+                              ? DESTINATION_TEXT.lockedPlaceholder
+                              : postingTeamId
+                                ? 'Share an update, or post a Pulse…'
+                                : 'Share an update…',
                           // A closed workday past the team's window takes no
                           // posts until the writer picks where this one goes.
-                          disabled: composerLocked,
+                          disabled: composerLocked || noticeOpen,
                           // 500 MB for a video (PulseVault), 100 MB for anything else.
                           maxFileSize: attachmentSizeLimit,
                           // Each file uploads as it's attached, in place; removing
@@ -1802,7 +1873,7 @@ export default function Huddle() {
                                 },
                               ]
                             : undefined,
-                          leadingSlot: (
+                          leadingSlot: noticeOpen ? undefined : (
                             // ChatComposer's leadingSlot wrapper has no gap of its own, and the
                             // CSS module lets its two children join the composer's row.
                             <>
@@ -1899,51 +1970,50 @@ export default function Huddle() {
                 )}
               {addBackPrompt}
               {listHeaderEl && createPortal(inboxControls, listHeaderEl)}
-              {/* A team's bell; the Personal view mixes teams, so it has none. */}
+              {/* Catch up is in every view; a team's bell is not, as the Personal view mixes teams. */}
               {conversationHeaderEl &&
-                scope === 'team' &&
-                selectedTeamId &&
                 createPortal(
                   <div className="huddle-conversation-actions flex items-center gap-1">
-                    {threadBy === 'conversation' &&
-                      (!activeTopic || activeTopic.kind === 'workday') && (
-                        <StartHuddleButton
-                          teamId={selectedTeamId}
-                          openWorkday={openWorkday}
-                          onStarted={(workday) => void openTopic(workday.id)}
-                        />
-                      )}
-                    {lockedWorkday && (
-                      <Badge
-                        variant="secondary"
-                        aria-label={lockedWorkdayNote}
-                        title={lockedWorkdayNote}
-                      >
-                        {DESTINATION_TEXT.closedBadge}
-                      </Badge>
-                    )}
-                    {otherAuthor && (
-                      <MessageDirectlyButton
-                        teamId={selectedTeamId}
-                        personId={otherAuthor.id}
-                        personName={otherAuthor.name}
-                        onOpened={(direct) => void openTopic(direct.id)}
-                      />
-                    )}
-                    {activeTopic && (
-                      <ConversationMenu
-                        conversation={activeTopic}
-                        canRenameForEveryone={
-                          activeTopic.kind === 'group' &&
-                          (activeTopic.createdBy === user?.id || viewerIsAdmin)
-                        }
-                        onChanged={() => void refreshTopics()}
-                      />
-                    )}
-                    <HuddleNotifyMenu
-                      teamId={selectedTeamId}
-                      teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
+                    <CatchUpButton
+                      teamId={scope === 'team' ? selectedTeamId : null}
+                      teamIds={catchUpTeamIds}
+                      onClick={() => setCatchUpOpen(true)}
                     />
+                    {scope === 'team' && selectedTeamId && (
+                      <>
+                        {lockedWorkday && (
+                          <Badge
+                            variant="secondary"
+                            aria-label={lockedWorkdayNote}
+                            title={lockedWorkdayNote}
+                          >
+                            {DESTINATION_TEXT.closedBadge}
+                          </Badge>
+                        )}
+                        {otherAuthor && (
+                          <MessageDirectlyButton
+                            teamId={selectedTeamId}
+                            personId={otherAuthor.id}
+                            personName={otherAuthor.name}
+                            onOpened={(direct) => void openTopic(direct.id)}
+                          />
+                        )}
+                        {activeTopic && (
+                          <ConversationMenu
+                            conversation={activeTopic}
+                            canRenameForEveryone={
+                              activeTopic.kind === 'group' &&
+                              (activeTopic.createdBy === user?.id || viewerIsAdmin)
+                            }
+                            onChanged={() => void refreshTopics()}
+                          />
+                        )}
+                        <HuddleNotifyMenu
+                          teamId={selectedTeamId}
+                          teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
+                        />
+                      </>
+                    )}
                   </div>,
                   conversationHeaderEl,
                 )}

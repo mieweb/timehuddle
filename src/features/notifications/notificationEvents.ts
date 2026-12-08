@@ -12,12 +12,9 @@ export const NOTIFICATION_READ_EVENT = 'timehuddle:notificationRead';
  * read in the inbox. Used by every pop-up path: native and web push taps, the
  * in-app banner, and an open tab's own desktop alert (src/main.tsx).
  */
-export function markTappedNotificationRead(data: { notificationId?: unknown; type?: unknown }) {
+export function markTappedNotificationRead(data: { notificationId?: unknown }) {
   const id = data.notificationId;
   if (typeof id !== 'string' || !id) return;
-  // The shift-end prompt opens from unread reminders and marks its own read
-  // once answered; reading it here first would stop the prompt opening.
-  if (data.type === 'shift-end-reminder') return;
   notificationApi
     .markOneRead(id)
     // An open Notifications page only hears about new rows; tell it this one is read.

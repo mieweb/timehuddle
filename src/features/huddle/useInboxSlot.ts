@@ -42,3 +42,22 @@ export function useInboxSlot(
   }, [root, find]);
   return slot;
 }
+
+/**
+ * Whether `el` is on screen. On a phone the inbox hides the conversation pane when its list
+ * is shown but keeps the conversation open, so "open" alone does not mean "being read".
+ * Without IntersectionObserver (tests) it counts as shown.
+ */
+export function useIsShown(el: HTMLElement | null): boolean {
+  const [shown, setShown] = useState(typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setShown(entry.isIntersecting));
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      setShown(false);
+    };
+  }, [el]);
+  return shown;
+}

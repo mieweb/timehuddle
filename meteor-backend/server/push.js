@@ -21,6 +21,7 @@ import apn from '@parse/node-apn';
 import { initializeApp, getApps, cert } from 'firebase-admin';
 import { getMessaging } from 'firebase-admin/lib/messaging';
 import { rawDb } from './collections';
+import { createKeyedQueue } from './keyed-queue-core';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -29,6 +30,11 @@ function pushSubscriptions() {
 }
 function deviceTokens() {
   return rawDb().collection('devicetokens');
+}
+
+/** What the app icon badge shows: the user's unread notifications. */
+export function unreadTotal(userId) {
+  return rawDb().collection('notifications').countDocuments({ userId, read: { $ne: true } });
 }
 
 // ─── APNs init ────────────────────────────────────────────────────────────────
@@ -118,7 +124,13 @@ async function sendFcm(userId, token, payload) {
     await getMessaging().send({
       token,
       notification: { title: payload.title, body: payload.body },
-      android: { notification: { sound: 'default', ...(payload.tag ? { tag: payload.tag } : {}) } },
+      android: {
+        notification: {
+          sound: 'default',
+          notificationCount: payload.badge,
+          ...(payload.tag ? { tag: payload.tag } : {}),
+        },
+      },
       data: payload.data
         ? Object.fromEntries(Object.entries(payload.data).map(([k, v]) => [k, String(v)]))
         : undefined,
@@ -151,7 +163,7 @@ async function sendApns(provider, userId, token, payload) {
   note.topic = bundleId;
   note.alert = { title: payload.title, body: payload.body };
   note.sound = 'default';
-  note.badge = 1;
+  note.badge = payload.badge;
   if (payload.tag) note.collapseId = payload.tag.slice(0, 64);
   if (payload.data) note.payload = payload.data;
 
@@ -172,6 +184,45 @@ async function sendApns(provider, userId, token, payload) {
   } catch (err) {
     console.error('[push] APNs send error:', err.message);
   }
+}
+
+// Badge sends of one user run one after another, each counting only once the one before has
+// gone out. Two run together could count 1 then 0, and arrive 0 then 1: a badge left at 1.
+const inOrderForUser = createKeyedQueue();
+
+/**
+ * Set the app icon badge on the user's iPhones without showing anything: an
+ * APNs push with only a badge. Best-effort, never throws, and a no-op without
+ * APNs or an iOS device (Android keeps its count from the next push).
+ */
+export async function syncBadge(userId) {
+  try {
+    await inOrderForUser(userId, async () => {
+      const provider = ensureApns();
+      const topic = process.env.APNS_BUNDLE_ID;
+      const doc = await deviceTokens().findOne({ userId });
+      const iosTokens = (doc?.tokens ?? []).filter((t) => t.platform === 'ios');
+      if (!provider || !topic || iosTokens.length === 0) return;
+      const note = new apn.Notification();
+      note.topic = topic;
+      note.badge = await unreadTotal(userId);
+      await Promise.allSettled(iosTokens.map((t) => provider.send(note, t.token)));
+    });
+  } catch (err) {
+    console.error('[push] syncBadge failed:', err.message);
+  }
+}
+
+/**
+ * Deletes notifications, then refreshes the app icon badge of everyone who lost an unread
+ * one — a deleted unread row leaves the count just as a read one does.
+ */
+export async function deleteNotifications(filter) {
+  const collection = rawDb().collection('notifications');
+  const affected = await collection.distinct('userId', { ...filter, read: { $ne: true } });
+  const result = await collection.deleteMany(filter);
+  affected.forEach((userId) => syncBadge(userId));
+  return result;
 }
 
 async function sendWebPush(sub, payloadStr) {
@@ -223,13 +274,24 @@ export async function sendToUser(userId, payload, devices = { desktop: true, pho
   );
   if (totalTargets === 0) return;
 
+  // Counted after the notification was stored, so the badge includes it, and in order with the
+  // user's other badge sends so an older count cannot arrive last.
   const tasks = [];
-  for (const entry of tokens) {
-    if (entry.platform === 'ios') {
-      tasks.push(sendApns(provider, userId, entry.token, payload));
-    } else if (entry.platform === 'android') {
-      tasks.push(sendFcm(userId, entry.token, payload));
-    }
+  if (tokens.length > 0) {
+    tasks.push(
+      inOrderForUser(userId, async () => {
+        const nativePayload = { ...payload, badge: await unreadTotal(userId) };
+        await Promise.allSettled(
+          tokens.flatMap((entry) =>
+            entry.platform === 'ios'
+              ? [sendApns(provider, userId, entry.token, nativePayload)]
+              : entry.platform === 'android'
+                ? [sendFcm(userId, entry.token, nativePayload)]
+                : []
+          )
+        );
+      })
+    );
   }
 
   const payloadStr = JSON.stringify({

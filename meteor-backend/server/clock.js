@@ -54,7 +54,9 @@ import { carryOverPins } from './carry-over';
 import { addRedmineReceipts } from './redmine-receipts';
 import { movePlanToShiftWorkday, startWorkdayOnClockIn } from './conversations';
 import { endSnoozeUntilClockIn } from './notification-prefs';
+import { deleteNotifications } from './push';
 import { emitActivity, ActivityType } from './activity-core';
+import { huddleUrl } from './huddle-url-core';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
 import {
   scheduleClockJobs,
@@ -602,7 +604,10 @@ Meteor.methods({
     if (event.userId !== userId) throw new Meteor.Error('forbidden', 'Not your clock event');
     if (event.endTime !== null) throw new Meteor.Error('not-found', 'Already clocked out');
 
-    await ClockEvents.updateAsync(event._id, { $set: { autoClockoutAgreed: true } });
+    // The reminder is answered by this too, so its response is recorded with the flag.
+    await ClockEvents.updateAsync(event._id, {
+      $set: { autoClockoutAgreed: true, shiftReminderResponse: 'agreed' },
+    });
     scheduleAutoClockout(clockEventId, userId, event.teamId, event.startTime).catch((err) =>
       console.error('[agenda] scheduleAutoClockout failed:', err)
     );
@@ -668,7 +673,7 @@ Meteor.methods({
       cancelClockJobsByName(clockEventId, 'shift-auto-clockout').catch(() => {});
     }
 
-    if (notification) await notifications.deleteOne({ _id: notification._id, userId });
+    if (notification) await deleteNotifications({ _id: notification._id, userId });
     return { ok: true };
   },
 
@@ -956,10 +961,8 @@ export async function clockStart(
   const userName = await userDisplayName(userId);
   const notifyAdmins = (team.admins ?? []).filter((id) => id !== userId);
   // With a plan attached, send admins to that Huddle post (it shows the plan);
-  // otherwise fall back to the clocked-in member's Work tab.
-  const clockInUrl = planPost
-    ? `/app/huddle?postId=${planPostId}&teamId=${teamId}`
-    : `/app/profile/${userId}?tab=work`;
+  // otherwise fall back to the team's Huddle.
+  const clockInUrl = huddleUrl({ teamId, postId: planPost ? planPostId : undefined });
   await Promise.all(
     notifyAdmins.map((adminId) =>
       createNotification({
