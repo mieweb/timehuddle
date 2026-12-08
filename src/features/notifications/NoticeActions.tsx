@@ -23,6 +23,7 @@ import {
   type TimesheetChangeRequest,
 } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
+import { TimesheetChangeDetails } from '../teams/TimesheetChangeDetails';
 import { useNotificationInbox } from './NotificationInboxContext';
 import { answerShiftReminder, shiftReminderAnswerOf } from './shiftReminderAnswer';
 
@@ -188,15 +189,23 @@ const TimesheetRequestActions: React.FC<{ requestId: string }> = ({ requestId })
     </div>
   );
   return (
-    <ActionBar
-      pending={pending}
-      outcome={outcome}
-      actions={actions}
-      busy={busy}
-      error={error ?? lookupError}
-    >
-      {declining ? reasonForm : undefined}
-    </ActionBar>
+    <>
+      {/* The reviewer sees what is being asked, and why, before deciding. */}
+      {request && (
+        <div className="mt-2 p-1">
+          <TimesheetChangeDetails request={request} />
+        </div>
+      )}
+      <ActionBar
+        pending={pending}
+        outcome={outcome}
+        actions={actions}
+        busy={busy}
+        error={error ?? lookupError}
+      >
+        {declining ? reasonForm : undefined}
+      </ActionBar>
+    </>
   );
 };
 

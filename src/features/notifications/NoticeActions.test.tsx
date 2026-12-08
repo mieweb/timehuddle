@@ -38,6 +38,15 @@ vi.mock('@mieweb/ui', () => ({
   ),
 }));
 
+// What the API returns for a request: its change and its explanation come with it.
+const request = (status: string) => ({
+  id: 'r1',
+  status,
+  action: 'update',
+  payload: {},
+  current: null,
+  description: '',
+});
 const note = (data: Record<string, unknown>) =>
   ({ id: 'n1', data: { teamId: 't1', ...data } }) as unknown as Notification;
 const show = (n: Notification) => {
@@ -63,11 +72,8 @@ describe('NoticeActions', () => {
   });
 
   it('approves a pending timesheet change and then says so', async () => {
-    vi.mocked(timesheetApprovalApi.get).mockResolvedValue({ id: 'r1', status: 'pending' } as never);
-    vi.mocked(timesheetApprovalApi.approve).mockResolvedValue({
-      id: 'r1',
-      status: 'approved',
-    } as never);
+    vi.mocked(timesheetApprovalApi.get).mockResolvedValue(request('pending') as never);
+    vi.mocked(timesheetApprovalApi.approve).mockResolvedValue(request('approved') as never);
     show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
     await screen.findByRole('button', { name: /approve/i });
     click(/approve/i);
@@ -77,11 +83,8 @@ describe('NoticeActions', () => {
   });
 
   it('asks for a reason before declining a timesheet change', async () => {
-    vi.mocked(timesheetApprovalApi.get).mockResolvedValue({ id: 'r1', status: 'pending' } as never);
-    vi.mocked(timesheetApprovalApi.reject).mockResolvedValue({
-      id: 'r1',
-      status: 'rejected',
-    } as never);
+    vi.mocked(timesheetApprovalApi.get).mockResolvedValue(request('pending') as never);
+    vi.mocked(timesheetApprovalApi.reject).mockResolvedValue(request('rejected') as never);
     show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
     await screen.findByRole('button', { name: /approve/i });
     click(/decline/i);
@@ -93,11 +96,24 @@ describe('NoticeActions', () => {
     expect(timesheetApprovalApi.reject).toHaveBeenCalledWith('r1', 'Wrong day');
   });
 
-  it('shows the outcome, not buttons, for a request someone already ruled on', async () => {
+  it('shows what a timesheet change asks for, and why, before the buttons', async () => {
     vi.mocked(timesheetApprovalApi.get).mockResolvedValue({
       id: 'r1',
-      status: 'rejected',
+      status: 'pending',
+      action: 'update',
+      payload: { startTime: Date.UTC(2026, 10, 20, 15, 0), endTime: Date.UTC(2026, 10, 20, 23, 0) },
+      current: { startTime: Date.UTC(2026, 10, 20, 14, 0), endTime: Date.UTC(2026, 10, 20, 23, 0) },
+      description: 'Forgot to clock in on time',
     } as never);
+    show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
+    await screen.findByText('Forgot to clock in on time');
+    expect(screen.getByText('Currently')).toBeTruthy();
+    expect(screen.getByText('Changing to')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /approve/i })).toBeTruthy();
+  });
+
+  it('shows the outcome, not buttons, for a request someone already ruled on', async () => {
+    vi.mocked(timesheetApprovalApi.get).mockResolvedValue(request('rejected') as never);
     show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
     await screen.findByText('Declined');
     expect(screen.queryByRole('button')).toBeNull();
@@ -183,11 +199,8 @@ describe('NoticeActions', () => {
   });
 
   it('loads the inbox again after an answer, since the server deletes the request’s notification', async () => {
-    vi.mocked(timesheetApprovalApi.get).mockResolvedValue({ id: 'r1', status: 'pending' } as never);
-    vi.mocked(timesheetApprovalApi.approve).mockResolvedValue({
-      id: 'r1',
-      status: 'approved',
-    } as never);
+    vi.mocked(timesheetApprovalApi.get).mockResolvedValue(request('pending') as never);
+    vi.mocked(timesheetApprovalApi.approve).mockResolvedValue(request('approved') as never);
     show(note({ type: 'timesheet-change-request', requestId: 'r1' }));
     await screen.findByRole('button', { name: /approve/i });
     click(/approve/i);
