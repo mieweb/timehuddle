@@ -205,8 +205,9 @@ test.describe('Notification deep links', () => {
 
     await page.goto(`/app/profile/${userId}`);
     const workTab = page.getByRole('tab', { name: 'Work' });
-    const feedTab = page.getByRole('tab', { name: 'Feed' });
-    await workTab.waitFor({ state: 'visible', timeout: 20000 });
+    const activityTab = page.getByRole('tab', { name: 'Activity' });
+    await expect(activityTab).toHaveAttribute('aria-selected', 'true', { timeout: 20000 });
+    await expect(page.getByRole('tab', { name: 'Feed' })).toHaveCount(0);
 
     await tapNotification(page, profileUrl);
     await expect(workTab).toHaveAttribute('aria-selected', 'true', { timeout: 10000 });
@@ -215,8 +216,8 @@ test.describe('Notification deep links', () => {
 
     // Switching by hand writes the URL too, so a repeat tap is a real change
     // and is acted on.
-    await feedTab.click();
-    await expect(feedTab).toHaveAttribute('aria-selected', 'true');
+    await activityTab.click();
+    await expect(activityTab).toHaveAttribute('aria-selected', 'true');
     expect(new URL(page.url()).searchParams.has('tab')).toBe(false);
 
     await tapNotification(page, profileUrl);

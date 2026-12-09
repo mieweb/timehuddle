@@ -1402,7 +1402,12 @@ export interface HuddlePost {
   clockEventId?: string;
   /** Joined its session because it was posted while clocked in: never the session's plan. */
   sessionUpdate?: boolean;
-  /** Resolved from `clockEventId` at read time; absent if the session is gone. */
+  /**
+   * Whether this is its session's plan, when the server worked it out from the
+   * whole visible session (a post read on its own by link). Absent in a feed,
+   * where the plan is the earliest eligible post among those loaded.
+   */
+  isSessionPlan?: boolean;
   session?: { startTime: number; endTime: number | null; conversationId?: string };
   /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
   timer?: {
@@ -1429,6 +1434,28 @@ export interface HuddlePost {
 export interface HuddleFeedPage {
   posts: HuddlePost[];
   hasMore: boolean;
+}
+
+/** The published post fields used by a profile, with its destination team. */
+export interface ProfileHuddlePost extends Pick<
+  HuddlePost,
+  | 'id'
+  | 'userId'
+  | 'teamId'
+  | 'content'
+  | 'attachments'
+  | 'createdAt'
+  | 'clockEventId'
+  | 'sessionUpdate'
+  | 'wrapUpAt'
+  | 'deliverAt'
+  | 'deliveredAt'
+> {
+  teamName: string;
+  isPersonal: boolean;
+  ticketCount: number;
+  /** Earliest eligible post across the session, including posts on older pages. */
+  isSessionPlan: boolean;
 }
 
 export interface HuddleComment {
@@ -1460,6 +1487,11 @@ export const huddleApi = {
       (r) => r.posts,
     ),
 
+  getLinkedPost: (teamId: string, postId: string) =>
+    wormholeCall<{ post: HuddlePost | null }>('huddle.getLinkedPost', { teamId, postId }).then(
+      ({ post }) => post,
+    ),
+
   /**
    * Published huddle posts for a team over wormhole REST, from `since` (ISO
    * date; the last 30 days when omitted). Used to refresh the feed the moment
@@ -1481,6 +1513,13 @@ export const huddleApi = {
    *  view), from `since` (the last 30 days when omitted). */
   getMyPosts: (since?: string) =>
     wormholeCall<HuddleFeedPage>('huddle.getMyPosts', since ? { since } : {}),
+
+  /** One profile author's posts from the Huddles this viewer can open. */
+  getProfilePosts: (userId: string, cursor?: string) =>
+    wormholeCall<{ posts: ProfileHuddlePost[]; nextCursor: string | null }>(
+      'huddle.getProfilePosts',
+      { userId, cursor },
+    ),
 
   /** The caller's own post for a calendar date (YYYY-MM-DD) in a team, or null. */
   getMyPostForDate: (teamId: string, postDate: string) =>
@@ -2853,6 +2892,16 @@ export const mediaApi = {
     wormholeCall<{ items: MediaItem[] }>('media.list', {}).then((r) =>
       r.items.map(withAbsoluteMediaItem),
     ),
+
+  listGallery: (beforeId?: string) =>
+    wormholeCall<{ items: MediaItem[]; nextBeforeId: string | null }>('media.list', {
+      gallery: true,
+      limit: 20,
+      beforeId,
+    }).then(({ items, nextBeforeId }) => ({
+      items: items.map(withAbsoluteMediaItem),
+      nextBeforeId,
+    })),
 
   listForUser: (userId: string) =>
     wormholeCall<{ items: MediaItem[] }>('media.listForUser', { userId }).then((r) =>

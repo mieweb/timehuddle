@@ -1,9 +1,7 @@
 /**
- * What a user's media library and profile Feed (media.list, media.listForUser
- * in uploads.js) leave out, with no Meteor or database: the media Huddle posts
- * carry or show — their own posts, and others' they added an upload to (an
- * admin's edit). Those belong to the post and its team, not to everyone who
- * may view the uploader's profile.
+ * Filters for media.list and media.listForUser in uploads.js. Both exclude
+ * uploads used in Huddle posts, including uploads an admin added to someone
+ * else's post. Those uploads belong to the post and its team.
  */
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
