@@ -165,24 +165,16 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
 test('a Personal post opens from the author’s profile while a regular team is selected', async ({
   page,
 }) => {
-  await loginAs(page, TEST_USERS.member1);
+  // On a fresh database the app provisions Personal after the login redirect.
+  const [personalResponse] = await Promise.all([
+    page.waitForResponse((res) => res.url().endsWith('/api/teams_ensurePersonal') && res.ok()),
+    loginAs(page, TEST_USERS.member1),
+  ]);
+  const { result } = (await personalResponse.json()) as { result: { team: { id: string } } };
   await selectSharedTestTeam(page);
-  const userId = await getUserIdByEmail(TEST_USERS.member1.email);
-  const client = await MongoClient.connect(mongoUrl);
-  let personalTeamId: string;
-  try {
-    const personal = await client
-      .db()
-      .collection('teams')
-      .findOne({ isPersonal: true, members: userId });
-    if (!personal) throw new Error('Missing personal team after sign-in');
-    personalTeamId = String(personal._id);
-  } finally {
-    await client.close();
-  }
 
   const text = `Personal field notes ${new ObjectId()}`;
-  const postId = await seedPost(page, { teamId: personalTeamId, text });
+  const postId = await seedPost(page, { teamId: result.team.id, text });
   try {
     await page.goto('/app/profile/member1');
     const activity = page.getByRole('tabpanel', { name: 'Activity' });
