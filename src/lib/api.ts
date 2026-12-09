@@ -2893,7 +2893,10 @@ export const mediaApi = {
       gallery: true,
       limit: 20,
       beforeId,
-    }).then(({ items, nextBeforeId }) => ({ items: items.map(withAbsoluteMediaItem), nextBeforeId })),
+    }).then(({ items, nextBeforeId }) => ({
+      items: items.map(withAbsoluteMediaItem),
+      nextBeforeId,
+    })),
 
   listForUser: (userId: string) =>
     wormholeCall<{ items: MediaItem[] }>('media.listForUser', { userId }).then((r) =>
