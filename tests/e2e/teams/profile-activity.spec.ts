@@ -15,9 +15,10 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
 }) => {
   test.setTimeout(60000);
 
-  const [authorId, viewerId] = await Promise.all([
+  const [authorId, viewerId, otherMemberId] = await Promise.all([
     getUserIdByEmail(TEST_USERS.member1.email),
     getUserIdByEmail(TEST_USERS.member2.email),
+    getUserIdByEmail(TEST_USERS.member3.email),
   ]);
   const client = await MongoClient.connect(mongoUrl);
   const db = client.db();
@@ -25,6 +26,8 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
   const posts = db.collection('huddlePosts');
   const sharedTeamId = new ObjectId();
   const privateTeamId = new ObjectId();
+  const directId = new ObjectId();
+  const groupId = new ObjectId();
   const now = new Date();
 
   function post(text: string) {
@@ -41,7 +44,11 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
     };
   }
 
-  const update = post('Field notes for #42 are in `field_log.md`.');
+  const update = {
+    ...post('Field notes for #42 are in `field_log.md`.'),
+    conversationId: directId.toHexString(),
+    audienceIds: [authorId, viewerId],
+  };
   const visibleText = 'Field notes for #42 are in field_log.md.';
   const filename = 'field-notes.pdf';
   const filePost = {
@@ -57,6 +64,11 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
   };
   const hidden = [
     { ...post('Update from the author-only team'), teamId: privateTeamId.toHexString() },
+    {
+      ...post('Update from another conversation on our shared team'),
+      conversationId: groupId.toHexString(),
+      audienceIds: [authorId, otherMemberId],
+    },
     { ...post('Unpublished draft'), status: 'draft' },
     {
       ...post('Awaiting delivery'),
@@ -72,7 +84,11 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
     if (!baseline) throw new Error('Missing TEST01 seed team');
     await teams.insertMany(
       [
-        { _id: sharedTeamId, name: 'Shared fieldwork', members: [authorId, viewerId] },
+        {
+          _id: sharedTeamId,
+          name: 'Shared fieldwork',
+          members: [authorId, viewerId, otherMemberId],
+        },
         { _id: privateTeamId, name: 'Private fieldwork', members: [authorId] },
       ].map((team) => ({
         ...team,
@@ -85,6 +101,27 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
         isPersonal: false,
       })),
     );
+    const conversation = {
+      teamId: sharedTeamId.toHexString(),
+      createdAt: now,
+      createdBy: authorId,
+    };
+    await db.collection('huddleConversations').insertMany([
+      {
+        ...conversation,
+        _id: directId,
+        kind: 'direct',
+        directKey: [conversation.teamId, ...[authorId, viewerId].sort()].join(':'),
+        memberIds: [authorId, viewerId],
+      },
+      {
+        ...conversation,
+        _id: groupId,
+        kind: 'group',
+        label: 'Field leads',
+        memberIds: [authorId, otherMemberId],
+      },
+    ]);
     await posts.insertMany(seeded);
     await loginAs(page, TEST_USERS.member2);
     await page.goto('/app/profile/member1');
@@ -104,13 +141,20 @@ test('profile Activity opens the author’s shared Huddle posts and excludes hid
     await expect(page).toHaveURL(
       (url) =>
         url.pathname === '/app/huddle' &&
-        url.searchParams.get('team') === sharedTeamId.toHexString(),
+        url.searchParams.get('team') === sharedTeamId.toHexString() &&
+        url.searchParams.get('conversation') === `conversation:${directId}`,
     );
+    await expect(page.getByRole('heading', { name: TEST_USERS.member1.name })).toBeVisible();
     await expect(inboxMessage(page, visibleText)).toBeVisible();
+    await expect(inboxMessage(page, filename)).toHaveCount(0);
+
+    await page.goBack();
+    await fileLink.click();
     await expect(inboxMessage(page, filename)).toBeVisible();
   } finally {
     try {
       await posts.deleteMany({ _id: { $in: seeded.map((p) => p._id) } });
+      await db.collection('huddleConversations').deleteMany({ teamId: sharedTeamId.toHexString() });
       await teams.deleteMany({ _id: { $in: [sharedTeamId, privateTeamId] } });
     } finally {
       await client.close();

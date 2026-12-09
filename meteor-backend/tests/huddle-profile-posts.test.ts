@@ -3,14 +3,16 @@ import { closeDb, createUserAndGetJwt, getDb, ObjectId, purgeUser, wormhole } fr
 
 const authorEmail = 'huddle-profile-author@test.dev';
 const readerEmail = 'huddle-profile-reader@test.dev';
+const adminEmail = 'huddle-profile-team-admin@test.dev';
 let author: Awaited<ReturnType<typeof createUserAndGetJwt>>;
 let reader: typeof author;
+let admin: typeof author;
 const sharedTeam = new ObjectId();
 const otherTeam = new ObjectId();
 let personalTeamId: string;
 
 interface Page {
-  posts: { id: string; content: { text: string }; teamName: string; isPersonal: boolean }[];
+  posts: { id: string; teamId: string; userId: string; content: { text: string }; teamName: string; isPersonal: boolean }[];
   nextCursor: string | null;
 }
 
@@ -19,15 +21,16 @@ function profile(jwt: string, cursor?: string) {
 }
 
 beforeAll(async () => {
-  await Promise.all([purgeUser(authorEmail), purgeUser(readerEmail)]);
+  await Promise.all([purgeUser(authorEmail), purgeUser(readerEmail), purgeUser(adminEmail)]);
   author = await createUserAndGetJwt({ email: authorEmail, name: 'Profile Author', password: 'Password1!' });
   reader = await createUserAndGetJwt({ email: readerEmail, name: 'Profile Reader', password: 'Password1!' });
+  admin = await createUserAndGetJwt({ email: adminEmail, name: 'Profile Team Admin', password: 'Password1!' });
   const db = await getDb();
   const personal = await wormhole<{ team: { id: string } }>('teams.ensurePersonal', {}, author.jwt);
   expect(personal.ok).toBe(true);
   personalTeamId = personal.result.team.id;
   await db.collection('teams').insertMany([
-    { _id: sharedTeam, name: 'Shared team', members: [author.userId, reader.userId], admins: [], code: String(sharedTeam) },
+    { _id: sharedTeam, name: 'Shared team', members: [author.userId, reader.userId, admin.userId], admins: [admin.userId], code: String(sharedTeam) },
     { _id: otherTeam, name: 'Other team', members: [author.userId], admins: [], code: String(otherTeam) },
   ]);
   const createdAt = new Date('2024-05-12T09:00:00.000Z');
@@ -47,14 +50,17 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const db = await getDb();
-  if (author && reader) {
+  if (author && reader && admin) {
     await db.collection('huddlePosts').deleteMany({ userId: { $in: [author.userId, reader.userId] } });
     await db.collection('teams').deleteMany({
-      isPersonal: true, members: { $in: [author.userId, reader.userId] },
+      isPersonal: true, members: { $in: [author.userId, reader.userId, admin.userId] },
     });
   }
   await db.collection('teams').deleteMany({ _id: { $in: [sharedTeam, otherTeam] } });
-  await Promise.all([purgeUser(authorEmail), purgeUser(readerEmail)]);
+  const destinations = [String(sharedTeam), personalTeamId].filter(Boolean);
+  await db.collection('huddleConversations').deleteMany({ teamId: { $in: destinations } });
+  await db.collection('notifications').deleteMany({ 'data.teamId': { $in: destinations } });
+  await Promise.all([purgeUser(authorEmail), purgeUser(readerEmail), purgeUser(adminEmail)]);
   await closeDb();
 });
 
@@ -114,8 +120,63 @@ describe('profile Huddle posts', () => {
       expect(result.ok).toBe(true);
       expect(result.result).toEqual({ posts: [], nextCursor: null });
     } finally {
-      await db.collection('teams').updateOne({ _id: sharedTeam }, { $set: { members: [author.userId, reader.userId] } });
+      await db.collection('teams').updateOne({ _id: sharedTeam }, { $set: { members: [author.userId, reader.userId, admin.userId] } });
       await db.collection('org_members').deleteMany({ orgId });
+    }
+  });
+
+  it('matches Huddle for workday, direct, group and Personal posts', async () => {
+    const teamId = String(sharedTeam);
+    async function createPost(text: string, destination: Record<string, string>) {
+      const sent = await wormhole<{ id: string }>('huddle.createPost', {
+        teamId, content: { text, mentions: [] }, ...destination,
+      }, author.jwt);
+      expect(sent.ok, sent.error).toBe(true);
+      return sent.result.id;
+    }
+    const privateIds: string[] = [];
+    for (const kind of ['direct', 'group']) {
+      const conversation = await wormhole<{ id: string }>('huddle.conversations.create', {
+        teamId, kind, memberIds: [reader.userId], ...(kind === 'group' && { label: 'Review' }),
+      }, author.jwt);
+      expect(conversation.ok, conversation.error).toBe(true);
+      privateIds.push(await createPost(kind, { conversationId: conversation.result.id }));
+    }
+    const workday = await createPost('workday update', {});
+    const personal = await createPost('personal update', { teamId: personalTeamId });
+    // Include the pre-conversation and ObjectId-team fixtures from setup.
+    const since = '2024-01-01T00:00:00.000Z';
+    for (const viewer of [author, reader, admin]) {
+      const teamFeed = await wormhole<Page>('huddle.getPosts', { teamId, since }, viewer.jwt);
+      expect(teamFeed.ok, teamFeed.error).toBe(true);
+      const page = await profile(viewer.jwt);
+      expect(page.ok, page.error).toBe(true);
+      const ids = page.result.posts.map((p) => p.id);
+      expect(ids).toContain(workday);
+      for (const id of privateIds) expect(ids.includes(id)).toBe(viewer !== admin);
+      expect(ids.includes(personal)).toBe(viewer === author);
+      expect(page.result.posts.filter((p) => p.teamId === teamId).map((p) => p.id).sort())
+        .toEqual(teamFeed.result.posts.filter((p) => p.userId === author.userId).map((p) => p.id).sort());
+      if (viewer === author) {
+        const own = await wormhole<Page>('huddle.getMyPosts', { since }, author.jwt);
+        expect(own.ok, own.error).toBe(true);
+        expect(page.result.posts.filter((p) => p.isPersonal).map((p) => p.id).sort())
+          .toEqual(own.result.posts.map((p) => p.id).sort());
+      }
+    }
+
+    // The old DM still names the reader in its audience after they leave.
+    // Keep the profile accessible via a different team to test post visibility.
+    const teams = (await getDb()).collection('teams');
+    try {
+      await teams.updateOne({ _id: otherTeam }, { $set: { members: [author.userId, reader.userId] } });
+      await teams.updateOne({ _id: sharedTeam }, { $set: { members: [author.userId, admin.userId] } });
+      const afterLeaving = await profile(reader.jwt);
+      expect(afterLeaving.ok, afterLeaving.error).toBe(true);
+      expect(afterLeaving.result.posts.map((p) => p.content.text)).toEqual(['other']);
+    } finally {
+      await teams.updateOne({ _id: sharedTeam }, { $set: { members: [author.userId, reader.userId, admin.userId] } });
+      await teams.updateOne({ _id: otherTeam }, { $set: { members: [author.userId] } });
     }
   });
 });
