@@ -829,6 +829,12 @@ export default function Huddle() {
   const archivedTarget =
     targetPost && (archivedPost || isOutsideFirstWindow(targetPost, user?.id)) ? targetPost : null;
   const linkIsArchived = !!archivedTarget;
+  // A scheduled post has no permanent conversation until it is delivered, and
+  // delivery may put it in another workday: its link keeps the id until then,
+  // but it is not archived (the thread still opens at the newest message).
+  const linkIsPendingDelivery =
+    !!targetPost && isAwaitingDelivery(targetPost) && !targetPost.conversationId;
+  const linkKeepsPostId = linkIsArchived || linkIsPendingDelivery;
   const waitingForPostTopics =
     !!targetPost &&
     !targetPost.clockEventId &&
@@ -1425,11 +1431,21 @@ export default function Huddle() {
     const offClock = match ? null : activePosts.find((p) => p.id === postParam && !p.clockEventId);
     const conversation = match?.id ?? (offClock && conversationThreadIdForPost(offClock, topics));
     if (!conversation) return;
-    // An archived post needs its id on reload. Opening another conversation
-    // clears it; a post a fresh visit already loads needs only its conversation.
-    setParams({ conversation, post: linkIsArchived ? postParam : null, postId: null, q: null });
+    // The post id stays on an archived post (a reload needs it) and on one still
+    // waiting for its conversation; opening another conversation clears it. A
+    // post a fresh visit already loads needs only its conversation. The search is
+    // cleared only when the link lands in another conversation: this effect also
+    // reruns whenever the conversations rebuild, and must not erase what the
+    // reader has typed since.
+    setParams({
+      conversation,
+      post: linkKeepsPostId ? postParam : null,
+      postId: null,
+      ...(conversation === conversationParam ? {} : { q: null }),
+    });
   }, [
     postParam,
+    conversationParam,
     targetPostLoaded,
     waitingForPostTopics,
     threadBy,
@@ -1437,7 +1453,7 @@ export default function Huddle() {
     activePosts,
     setParams,
     topics,
-    linkIsArchived,
+    linkKeepsPostId,
   ]);
 
   // A scoped lookup distinguishes a missing/private post from a transient
