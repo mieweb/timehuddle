@@ -1,4 +1,4 @@
-# Bring In Every GitHub Issue a Member Can Access — Plan
+# Search GitHub Issues and Sync Repositories to a Team — Plan
 
 Proposed solution for [#939](https://github.com/mieweb/timehuddle/issues/939). **Still being decided:** nothing here is built yet.
 
@@ -6,32 +6,7 @@ How Connect GitHub works today is in [github-connect.md](github-connect.md).
 
 ## Summary
 
-| Part | What changes                                                              | Fixes                                               | Code               |
-| ---- | ------------------------------------------------------------------------- | --------------------------------------------------- | ------------------ |
-| 1    | Search finds `repo-123` and `owner/repo-123` in repos a member only reads | `ui-870` and `mieweb/ui-870` finding nothing        | Backend search     |
-| 2    | Connect with a personal access token                                      | Private repos in orgs that haven't approved the app | Backend + Settings |
-| 3    | Say why an org's private repos are missing                                | Orgs that disappear without explanation             | Settings           |
-| 4    | Move the OAuth app to the mieweb org                                      | App owned by a personal account                     | None               |
-
-```mermaid
-flowchart TD
-  Member[Member connects GitHub] --> Choice{How?}
-  Choice -->|Connect GitHub| OAuth[OAuth app, owned by mieweb]
-  Choice -->|Personal access token| Token[Classic token with repo scope]
-  OAuth --> Restricted{Org restricts OAuth apps?}
-  Restricted -->|Approved or not restricted| Reach[Private and public repos]
-  Restricted -->|Not approved| PublicOnly[Public repos only, card explains why]
-  Token --> Reach
-  Reach --> Search[Search: words, repo-123, owner/repo-123, pasted link]
-  PublicOnly --> Search
-
-  classDef connect fill:#1f3a5f,stroke:#4a90d9,color:#fff
-  classDef gap fill:#5f1f1f,stroke:#d94a4a,color:#fff
-  classDef reach fill:#1f5f2e,stroke:#4ad96a,color:#fff
-  class OAuth,Token connect
-  class PublicOnly gap
-  class Reach,Search reach
-```
+Issue lookup and team synchronization are separate actions. Members can search with their own connection. To synchronize issues, link a specific repository to a specific TimeHuddle team. A GitHub App installation can make a repository available for linking. Installation alone never starts a team sync.
 
 ## 1. Find Issues by Repo and Number in Repos a Member Only Reads
 
@@ -45,23 +20,23 @@ Today `repo-123` looks only among the repos the member owns, collaborates on or 
 
 Where: `readQuery` and `byRepoName` in `meteor-backend/server/sources/github-hooks.js`, with unit tests in `meteor-backend/tests/github-hooks.test.ts`.
 
-## 2. Connect With a Personal Access Token
+## 2. Link a Repository to a Team
 
-For repos in orgs that restrict OAuth apps and haven't approved TimeHuddle.
+Store each link and its sync state against the TimeHuddle team ID and GitHub repository ID. Only an owner of the TimeHuddle organization that contains the destination team may link or unlink a repository. Enforce both actions on the server with `isOrgOwnerOfTeam(team, userId)`. Before linking, also verify that GitHub has granted the app access to the repository. Sync the issue title, number and GitHub link into that team's tickets. Apply the team's TimeHuddle access rules wherever those copies appear, including search and timer views. Each additional team requires its own link and confirmation.
 
-- Settings → Sources → GitHub offers **Use a personal access token** beside **Connect GitHub**, pasted like a Redmine API key.
-- A classic token with the `repo` scope. It reaches private repos in orgs that haven't approved TimeHuddle's OAuth app, the same way the GitHub CLI does.
-- On save, TimeHuddle asks GitHub's `/user` with the token and reads its scopes. A token GitHub refuses, or one without `repo`, is not saved, and the card says why.
-- Stored encrypted in the member's `github_links` row with `REDMINE_ENCRYPTION_KEY`, marked as a token, and never sent to the browser. Requests send it the way GitHub expects, so search, ticket pages and write-back work unchanged.
-- No refresh: a token GitHub stops accepting marks the connection rejected, and the card asks for a new one.
-- Disconnecting deletes the token from TimeHuddle. TimeHuddle can't revoke a personal token, so the card links to GitHub's token settings to delete it there.
-- The card says up front that the token can do whatever the member can on GitHub, that an org can block classic tokens, and that an org using SSO needs the token authorized for it.
+## 3. Explain Private Repository Visibility Before Sharing
 
-## 3. Say Why an Org's Private Repos Are Missing
+After the repository and destination team are selected, show their actual names and the fields to be shared. Require an explicit confirmation before saving the link or copying the first ticket. If repository visibility is unknown, show the same warning. Cancel leaves the repository unlinked.
 
-- The GitHub card explains that an org which restricts OAuth apps hides its private repos until an owner approves TimeHuddle.
-- It links to TimeHuddle's page in the member's GitHub settings, where they can request approval from the org.
-- It points to the personal access token as the other way in.
+> **Link {owner}/{repo} to {team}?**
+>
+> Everyone with access to this team's tickets in TimeHuddle can see the synced issue titles, numbers, and links, including people who cannot access this private repository on GitHub. Titles can reveal customer names or sensitive work. Future title changes will also appear in TimeHuddle. Opening the original issue still requires GitHub access.
+>
+> **Link repository and sync tickets** · **Cancel**
+
+Show the team and visibility explanation on the saved link as well. When an organization owner unlinks a repository, show the team, repository and affected ticket count. Offer **Unlink and keep ticket details**, **Unlink and remove ticket details**, or **Cancel**. Either unlink choice stops future sync. Keeping details leaves existing tickets visible under the team's permissions.
+
+Removing details preserves each TimeHuddle ticket's internal identity and its GitHub issue number. Keep every time record attached to the same ticket. Show only the number (for example, `#482`) wherever the ticket is referenced, including historical time entries. Clear synced titles, repository names, URLs and any other copied GitHub details from team-visible records, including stored display labels. The number has no link to GitHub. Use the internal ticket ID to preserve separate time histories when multiple repositories have an issue with the same number. Apply this only to tickets synced through the selected team's repository link. Cancel leaves the link and tickets intact.
 
 ## 4. Move the OAuth App to the mieweb Org
 
@@ -76,14 +51,13 @@ No code.
 
 - [ ] Is trying each picked account for `repo-123` acceptable? It can mean up to 12 extra requests to GitHub for one search.
 - [ ] Should a lone result found that way still be labelled with its owner?
-- [ ] Can a member have both an OAuth connection and a personal token, or one at a time? This plan assumes one at a time.
-- [ ] Fine-grained tokens are left out because each is tied to one account or org and needs that org's own approval. Revisit?
+- [ ] What happens when GitHub revokes installation access independently of unlinking?
 - [ ] Release note: add to 1.4.0, or bump to a new version?
 
 ## Checklist
 
 - [ ] Part 1: search by repo and number, with unit tests
-- [ ] Part 2: personal access token connection, with unit tests
-- [ ] Part 3: missing-org explanation on the GitHub card
+- [ ] Part 2: team-scoped GitHub App repository links and sync, with tests for team isolation and organization-owner authorization on link and unlink, including denial for team-only admins and owners of other organizations
+- [ ] Part 3: private repository warning, including confirmation, cancellation and unknown-visibility tests; verify that removing details retains ticket numbers and time entries, clears historical labels and keeps same-number tickets distinct
 - [ ] Part 4: OAuth app transferred to mieweb, `github-connect.md` updated
 - [ ] Release note
