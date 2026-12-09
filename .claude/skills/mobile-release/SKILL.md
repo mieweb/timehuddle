@@ -125,29 +125,10 @@ npm run testflight:ios      # older: dev backend inside the PRODUCTION app id (o
 
 ### Two TestFlight apps: TimeHuddle and TimeHuddle Dev
 
-|                         | Prod app                      | Dev app                          |
-| ----------------------- | ----------------------------- | -------------------------------- |
-| Bundle ID               | `com.mieweb.timehuddle`       | `com.mieweb.timehuddledev`       |
-| Name / link scheme      | TimeHuddle / `timehuddle`     | TimeHuddle Dev / `timehuddledev` |
-| Backend, update channel | `timecore-prod`, `production` | `timecore-dev`, `testflight`     |
-
-Testers install both side by side. The project itself builds the **prod** app; the dev
-identity is `ios/testflight-dev.xcconfig`, which Xcode applies over the project's settings
-through `XCODE_XCCONFIG_FILE`. `npm run testflight:ios:dev` and the DEV job of
-`testflight.yml` ask for it, so nothing about a prod build changes.
-
-- **Quit Xcode before `npm run testflight:ios:dev`.** An already-running Xcode ignores the
-  variable, and the archive would be the production app. The script refuses to start in that case.
-- The dev bundle ID needs its App ID (with **Push Notifications** on, the only capability
-  the app uses), an App Store Connect app record and a distribution profile in the match repo.
-- **Social sign-in needs no setting.** Each app looks up its own bundle ID in
-  `NATIVE_APP_SCHEMES` (`packages/app-links`) and names its scheme when it starts a sign-in;
-  the backend returns only to a scheme in that list. Both apps can share timecore-dev and
-  the `testflight` OTA channel. A new shipped app needs its entry there.
-- **Push goes to one app per backend:** `APNS_BUNDLE_ID=com.mieweb.timehuddledev` on
-  timecore-dev sends pushes to the dev app (and `APNS_PRODUCTION` must be `true`, since
-  TestFlight builds get production push tokens). That stops pushes to any older build of
-  the prod app that points at timecore-dev.
+Testers install **TimeHuddle** (`com.mieweb.timehuddle`, prod backend) and **TimeHuddle Dev**
+(`com.mieweb.timehuddledev`, `timecore-dev`, `testflight` channel) side by side. How each is
+built and archived, and why the Dev archive needs its identity put into the project, is in the
+**`ios-builds`** skill.
 
 Then in Xcode: bump **Build** (`CURRENT_PROJECT_VERSION`), and **Version** if it's a
 new marketing release. Run Product → Archive, then Distribute App → App Store Connect →

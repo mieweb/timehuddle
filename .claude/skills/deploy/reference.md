@@ -94,16 +94,16 @@ graph LR
 
 ### timecore-dev (dev backend)
 
-|                 |                                                                                                                                                      |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| pm2 app         | `timehuddle-meteor`: `npm start` = **`meteor run`** (dev mode, built from source on every start, slow), cwd `meteor-backend`, `PORT=3100`            |
-| Env source      | The pm2 dump only. There's no ecosystem file. `meteor-backend/.env.local` is **stale** (it says db `timeharbor`, but the live db is `timecore`)      |
-| DB              | MongoDB 8.0.21, `127.0.0.1:27017`, replica set `rs0`, no auth. Live db `timecore` (~42 MB). Leftover dbs: `timeharbor`, `timehuddle`, `staging_prod` |
-| Files           | `meteor-backend/data/uploads`, `meteor-backend/data/videos`                                                                                          |
-| Starts on boot? | Yes (`pm2-root` enabled)                                                                                                                             |
-| History         | About 3,400 crash restarts between Oct 29 and Nov 2. Stable since then                                                                               |
-| Restart time    | Healthy about 20 s after `pm2 restart` (2026-11-22)                                                                                                  |
-| Last deploy     | 2026-12-08 → `df21c0ed` (#931, 1.4.0), manual, backup `~/backups/dev_20261208T192506`; testflight OTA 1.4.0 published                                |
+|                 |                                                                                                                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pm2 app         | `timehuddle-meteor`: `npm start` = **`meteor run`** (dev mode, built from source on every start, slow), cwd `meteor-backend`, `PORT=3100`                                                           |
+| Env source      | The pm2 dump only. There's no ecosystem file. `meteor-backend/.env.local` is **stale** (it says db `timeharbor`, but the live db is `timecore`)                                                     |
+| DB              | MongoDB 8.0.21, `127.0.0.1:27017`, replica set `rs0`, no auth. Live db `timecore` (~42 MB). Leftover dbs: `timeharbor`, `timehuddle`, `staging_prod`                                                |
+| Files           | `meteor-backend/data/uploads`, `meteor-backend/data/videos`                                                                                                                                         |
+| Starts on boot? | Yes (`pm2-root` enabled)                                                                                                                                                                            |
+| History         | About 3,400 crash restarts between Oct 29 and Nov 2. Stable since then                                                                                                                              |
+| Restart time    | Healthy about 20 s after `pm2 restart` (2026-11-22)                                                                                                                                                 |
+| Last deploy     | 2026-12-08 → **branch** `feat/testflight-dev-app` `6faae86a` (sign-in scheme test), backup `~/backups/dev_20261208T205109`; testflight OTA 1.4.1 from that branch. Before: `df21c0ed` (#931, 1.4.0) |
 
 ### huddle (prod frontend)
 
