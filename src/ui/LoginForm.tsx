@@ -378,7 +378,9 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
   // Shared OAuth callbacks can only return to a shipped app. An isolated local
   // shell signs in directly (password/development role) rather than sending a
   // login token to another installed app.
-  const [nativeOAuthAllowed, setNativeOAuthAllowed] = useState(canUseSharedOAuth);
+  // On native, wait for the app's own identity: until then the scheme is the one the bundle
+  // was compiled with, which in a shared OTA can name the other app.
+  const [nativeOAuthAllowed, setNativeOAuthAllowed] = useState(() => !Capacitor.isNativePlatform());
   useEffect(() => {
     void nativeAppSchemeReady.then(() => setNativeOAuthAllowed(canUseSharedOAuth()));
   }, []);

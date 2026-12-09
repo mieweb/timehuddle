@@ -13,6 +13,7 @@ const ddpMocks = vi.hoisted(() => ({
 const nativeMocks = vi.hoisted(() => ({
   isNative: false,
   scheme: 'timehuddle',
+  ready: Promise.resolve(),
   openBrowser: vi.fn(),
 }));
 
@@ -29,7 +30,9 @@ vi.mock('@capacitor/browser', () => ({
 
 vi.mock('../lib/nativeAppScheme', () => ({
   nativeAppScheme: () => nativeMocks.scheme,
-  nativeAppSchemeReady: Promise.resolve(),
+  get nativeAppSchemeReady() {
+    return nativeMocks.ready;
+  },
   canUseSharedOAuth: () =>
     !nativeMocks.isNative || ['timehuddle', 'timehuddledev'].includes(nativeMocks.scheme),
 }));
@@ -93,6 +96,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   nativeMocks.isNative = false;
   nativeMocks.scheme = 'timehuddle';
+  nativeMocks.ready = Promise.resolve();
   window.history.replaceState(null, '', '/');
 });
 
@@ -102,7 +106,7 @@ describe('LoginForm native OAuth identity', () => {
     vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
 
     render(<LoginForm />);
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
 
     await waitFor(() => {
       expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
@@ -118,7 +122,7 @@ describe('LoginForm native OAuth identity', () => {
     vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
 
     render(<LoginForm />);
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
 
     await waitFor(() => {
       expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
@@ -126,6 +130,19 @@ describe('LoginForm native OAuth identity', () => {
         presentationStyle: 'fullscreen',
       });
     });
+  });
+
+  it('offers native OAuth only once the app knows which app it is', async () => {
+    nativeMocks.isNative = true;
+    let identify!: () => void;
+    nativeMocks.ready = new Promise((resolve) => (identify = resolve));
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull();
+    identify();
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeTruthy();
   });
 
   it('uses direct sign-in instead of OAuth in an isolated native app', async () => {
