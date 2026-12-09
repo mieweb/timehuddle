@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   APP_STORE_URL,
   PLAY_STORE_URL,
+  isShippedAppId,
   nativeSignInScheme,
   storeUrlForUserAgent,
 } from './index.js';
@@ -42,6 +43,16 @@ describe('nativeSignInScheme', () => {
   it('sends anything else to the production app, never to an unknown scheme', () => {
     for (const other of [undefined, null, '', 'timehuddle-dev-feature-a', 'javascript', 'evil']) {
       expect(nativeSignInScheme(other)).toBe('timehuddle');
+    }
+  });
+});
+
+describe('isShippedAppId', () => {
+  it('knows the shipped apps and nothing else', () => {
+    expect(isShippedAppId('com.mieweb.timehuddle')).toBe(true);
+    expect(isShippedAppId('com.mieweb.timehuddledev')).toBe(true);
+    for (const other of [undefined, null, '', 'com.mieweb.timehuddle.dev.feature-a', 'toString']) {
+      expect(isShippedAppId(other)).toBe(false);
     }
   });
 });

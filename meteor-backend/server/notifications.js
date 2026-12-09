@@ -13,6 +13,7 @@
  */
 import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
+import { isShippedAppId } from '@timehuddle/app-links';
 import { Notifications } from './collections';
 import { rawDb } from './collections';
 import { requireIdentity } from './auth-bridge.js';
@@ -269,7 +270,7 @@ Meteor.methods({
     return { ok: true };
   },
 
-  async 'notifications.pushSubscribe'({ type, token, platform, endpoint, keys, expirationTime }) {
+  async 'notifications.pushSubscribe'({ type, token, platform, appId, endpoint, keys, expirationTime }) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!type) throw new Meteor.Error('bad-request', 'type required (native or webpush)');
@@ -292,7 +293,18 @@ Meteor.methods({
       );
       await rawDb().collection('devicetokens').updateOne(
         { userId },
-        { $push: { tokens: { token, platform, addedAt: new Date() } } }
+        {
+          $push: {
+            tokens: {
+              token,
+              platform,
+              // Which app the token belongs to, so APNs delivers to it (push.js); a token
+              // without one goes to APNS_BUNDLE_ID, as every token did before.
+              ...(isShippedAppId(appId) ? { appId } : {}),
+              addedAt: new Date(),
+            },
+          },
+        }
       );
       console.log(`[push] registered ${platform} token for user ${userId}`);
       // A new phone shows the right number at once, not only after the next push or read.

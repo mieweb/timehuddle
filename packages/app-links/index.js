@@ -39,6 +39,11 @@ export function nativeSignInScheme(requested) {
     : NATIVE_APP_SCHEMES[ANDROID_PACKAGE];
 }
 
+/** True for the bundle ID (Android: package name) of a shipped native app. */
+export function isShippedAppId(id) {
+  return Object.hasOwn(NATIVE_APP_SCHEMES, id ?? '');
+}
+
 /** The backend path that sends a phone on to its store. */
 export const GET_APP_PATH = '/get-app';
 

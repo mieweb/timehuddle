@@ -2512,6 +2512,7 @@ Meteor.startup(async () => {
         type: { type: 'string', enum: ['native', 'webpush'] },
         token: { type: 'string' },
         platform: { type: 'string', enum: ['ios', 'android'] },
+        appId: { type: 'string' },
         endpoint: { type: 'string' },
         keys: { type: 'object' },
       },

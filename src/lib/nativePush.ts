@@ -7,6 +7,7 @@
  *
  * Usage: import { isPushSupported, subscribeToPush, unsubscribeFromPush } from './nativePush'
  */
+import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 
@@ -115,20 +116,32 @@ export async function subscribeToPush(): Promise<void> {
       .catch(reject);
   });
 
+  const res = await saveNativeToken(token);
+
+  if (!res.ok) throw new Error(`Server push-subscribe failed: HTTP ${res.status}`);
+  setNativePushRegistered(true);
+}
+
+/**
+ * Hands this phone's push token to the server, with the app it belongs to: one server can
+ * serve two apps (TimeHuddle and TimeHuddle Dev), and Apple only delivers to the right one.
+ */
+async function saveNativeToken(token: string): Promise<Response> {
   const platform = Capacitor.getPlatform() as 'ios' | 'android';
-  const token2 = localStorage.getItem('meteor_resume_token') || sessionToken.get();
-  const res = await fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
+  const appId = await App.getInfo().then(
+    ({ id }) => id,
+    () => undefined,
+  );
+  const authToken = localStorage.getItem('meteor_resume_token') || sessionToken.get();
+  return fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
     method: 'POST',
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...(token2 ? { Authorization: `Bearer ${token2}` } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
     },
-    body: JSON.stringify({ type: 'native', token, platform }),
+    body: JSON.stringify({ type: 'native', token, platform, appId }),
   });
-
-  if (!res.ok) throw new Error(`Server push-subscribe failed: HTTP ${res.status}`);
-  setNativePushRegistered(true);
 }
 
 // ─── Native registration state ─────────────────────────────────────────────
@@ -337,17 +350,7 @@ async function _registerAndSaveToken(): Promise<void> {
       .catch(reject);
   });
 
-  const platform = Capacitor.getPlatform() as 'ios' | 'android';
-  const authToken = localStorage.getItem('meteor_resume_token') || sessionToken.get();
-  const res = await fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
-    body: JSON.stringify({ type: 'native', token, platform }),
-  });
+  const res = await saveNativeToken(token);
 
   if (!res.ok) {
     console.warn(`[nativePush] push-subscribe failed: HTTP ${res.status}`);
