@@ -1,25 +1,33 @@
 #!/usr/bin/env bash
 # Open Xcode on the "TimeHuddle Dev" TestFlight app (com.mieweb.timehuddledev → timecore-dev).
 #
-# The project itself still builds the production app. This asks for the dev identity from
-# ios/testflight-dev.xcconfig through XCODE_XCCONFIG_FILE, which Xcode only reads when this
-# command starts it. Build/archive/upload remain a separate, explicit action in Xcode.
+# The project itself builds the production app, and the Xcode 27 window ignores
+# XCODE_XCCONFIG_FILE. So this writes the Dev identity from ios/testflight-dev.xcconfig into
+# project.pbxproj for this archive only; undo it afterwards and never commit it. Build, archive
+# and upload remain a separate, explicit action in Xcode.
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# An Xcode that is already running would ignore the variable and archive the production app.
+PBXPROJ=ios/App/App.xcodeproj/project.pbxproj
+XCCONFIG=ios/testflight-dev.xcconfig
+
+# An Xcode that is already open keeps the project it loaded, the production identity.
 if pgrep -x Xcode >/dev/null; then
   echo "ERROR: Xcode is already running. Quit it (Cmd+Q) and run this again." >&2
-  echo "       Otherwise it would build the production app, not TimeHuddle Dev." >&2
   exit 1
 fi
 
+dev_setting() { sed -n "s/^$1 = //p" "$XCCONFIG"; }
+DEV_BUNDLE_ID="$(dev_setting PRODUCT_BUNDLE_IDENTIFIER)"
+DEV_NAME="$(dev_setting TIMEHUDDLE_DISPLAY_NAME)"
+DEV_SCHEME="$(dev_setting TIMEHUDDLE_URL_SCHEME)"
+
 CAPACITOR=1 \
   VITE_PUBLIC_APP_URL=https://timehuddledev.os.mieweb.org \
-  VITE_NATIVE_APP_SCHEME=timehuddledev \
+  VITE_NATIVE_APP_SCHEME="$DEV_SCHEME" \
   npx vite build --mode testflight
 
 # Without .env.testflight (gitignored, so absent in a fresh worktree) the backend URL falls
@@ -31,7 +39,17 @@ fi
 OTA_CHANNEL=testflight npx cap sync ios
 python3 scripts/patch-ios-spm.py
 
-XCODE="$(dirname "$(xcode-select -p)")/MacOS/Xcode"
-echo "Opening Xcode as com.mieweb.timehuddledev (TimeHuddle Dev) ..."
-XCODE_XCCONFIG_FILE="$ROOT_DIR/ios/testflight-dev.xcconfig" \
-  "$XCODE" "$ROOT_DIR/ios/App/App.xcodeproj" >/dev/null 2>&1 &
+sed -i '' \
+  -e "s/PRODUCT_BUNDLE_IDENTIFIER = com.mieweb.timehuddle;/PRODUCT_BUNDLE_IDENTIFIER = $DEV_BUNDLE_ID;/" \
+  -e "s/TIMEHUDDLE_DISPLAY_NAME = TimeHuddle;/TIMEHUDDLE_DISPLAY_NAME = \"$DEV_NAME\";/" \
+  -e "s/TIMEHUDDLE_URL_SCHEME = timehuddle;/TIMEHUDDLE_URL_SCHEME = $DEV_SCHEME;/" \
+  "$PBXPROJ"
+# Debug and Release each carry the three settings.
+if [ "$(grep -cE "PRODUCT_BUNDLE_IDENTIFIER = $DEV_BUNDLE_ID;|TIMEHUDDLE_URL_SCHEME = $DEV_SCHEME;" "$PBXPROJ")" -ne 4 ]; then
+  echo "ERROR: could not set the Dev identity in $PBXPROJ; archiving would build the production app." >&2
+  exit 1
+fi
+
+echo "Opening Xcode as $DEV_BUNDLE_ID ($DEV_NAME) ..."
+open "$ROOT_DIR/ios/App/App.xcodeproj"
+echo "After uploading, undo the identity change: git checkout -- $PBXPROJ (never commit it)."

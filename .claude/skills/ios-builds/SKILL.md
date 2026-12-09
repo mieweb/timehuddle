@@ -70,23 +70,17 @@ them to `xcodebuild` on the command line, which is why it gets its own bundle ID
 
 **Build and upload (the way that worked, 2026-12-08):**
 
-1. Build the web bundle and sync iOS for the dev backend. Close Xcode, then run
-   `npm run testflight:ios:dev`, which also opens Xcode.
-2. **The Xcode window ignores `XCODE_XCCONFIG_FILE`** (Xcode 27): it still shows
-   `com.mieweb.timehuddle`, and archiving would upload to the prod app. Put the Dev identity
-   into the project for this archive only:
-   ```bash
-   sed -i '' -e 's/PRODUCT_BUNDLE_IDENTIFIER = com.mieweb.timehuddle;/PRODUCT_BUNDLE_IDENTIFIER = com.mieweb.timehuddledev;/' \
-     -e 's/TIMEHUDDLE_DISPLAY_NAME = TimeHuddle;/TIMEHUDDLE_DISPLAY_NAME = "TimeHuddle Dev";/' \
-     -e 's/TIMEHUDDLE_URL_SCHEME = timehuddle;/TIMEHUDDLE_URL_SCHEME = timehuddledev;/' \
-     ios/App/App.xcodeproj/project.pbxproj
-   ```
-   Check **App target → Signing & Capabilities → Bundle Identifier** shows
+1. Close Xcode, then run `npm run testflight:ios:dev`. It builds the web bundle for the dev
+   backend, syncs iOS, writes the Dev identity from `ios/testflight-dev.xcconfig` into
+   `project.pbxproj` (the Xcode 27 window ignores `XCODE_XCCONFIG_FILE`, so without this
+   archiving would upload to the prod app) and opens Xcode.
+2. Check **App target → Signing & Capabilities → Bundle Identifier** shows
    `com.mieweb.timehuddledev` before going on.
 3. Raise **Build** (`CURRENT_PROJECT_VERSION`) above the last upload of _this_ app
    (TestFlight tab of Timehuddle Dev). Destination **Any iOS Device (arm64)**, then
    **Product → Archive → Distribute App → TestFlight & App Store**.
-4. **Undo step 2:** `git checkout -- ios/App/App.xcodeproj/project.pbxproj`. Never commit it.
+4. **Undo the identity change:** `git checkout -- ios/App/App.xcodeproj/project.pbxproj`. Never
+   commit it.
 5. In App Store Connect → Timehuddle Dev → TestFlight: answer export compliance if asked;
    the build goes to the internal group automatically once processed.
 
