@@ -5,4 +5,4 @@
 [submodule "vendor/ui"]
 	path = vendor/ui
 	url = https://github.com/mieweb/ui.git
-	branch = timehuddle/next
+	branch = main
