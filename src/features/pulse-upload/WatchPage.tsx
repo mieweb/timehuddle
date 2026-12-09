@@ -18,6 +18,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { resolveMediaUrl, videoApi, type VideoPublicInfo } from '@lib/api';
 import { Logo } from '../../ui/Logo';
 import { ARTIFACT_ID, artifactPath, posterPath, videoLabel } from './artifact';
+import { readVideoPosition, saveVideoPosition } from './videoPlaybackPosition';
+import { getVideoFullscreenTarget } from './videoPresentation';
 import { VideoMenu } from './VideoMenu';
 
 /** User-facing copy, kept together for translation. */
@@ -121,7 +123,14 @@ export function WatchPage({ videoId }: { videoId: string }) {
             // As in Huddle's media view: the clip edge to edge under the
             // player's touch-first controls, its name over the top.
             layout="overlay"
+            getPlaybackFullscreenTarget={getVideoFullscreenTarget}
             items={[videoId]}
+            getInitialPlaybackTimeMs={(id) => readVideoPosition(info?.viewerId, id)}
+            onPlaybackPositionChange={
+              info && info.viewerId !== undefined
+                ? (id, timeMs) => saveVideoPosition(info.viewerId, id, timeMs)
+                : undefined
+            }
             getId={(id) => id}
             getMedia={(id) => ({
               kind: 'video',

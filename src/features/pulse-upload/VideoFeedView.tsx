@@ -12,7 +12,10 @@ import { createPortal } from 'react-dom';
 
 import { resolveMediaUrl } from '@lib/api';
 import { useEscapeWithin } from '@lib/useEscapeWithin';
+import { useSession } from '@lib/useSession';
 import { artifactPath, posterPath, videoLabel } from './artifact';
+import { readVideoPosition, saveVideoPosition } from './videoPlaybackPosition';
+import { getVideoFullscreenTarget } from './videoPresentation';
 import { VideoMenu } from './VideoMenu';
 
 /** User-facing copy, kept together for translation. */
@@ -43,6 +46,7 @@ interface VideoFeedViewProps {
 }
 
 export function VideoFeedView({ videos, openId, onClose, onRenamed }: VideoFeedViewProps) {
+  const { user } = useSession();
   const open = openId !== null && videos.some((video) => video.id === openId);
   // Focus starts on the video it opens on, not Back, so the arrow keys move
   // through the feed at once.
@@ -97,8 +101,14 @@ export function VideoFeedView({ videos, openId, onClose, onRenamed }: VideoFeedV
           <ArrowLeftIcon className="h-5 w-5 rtl:rotate-180" />
         </Button>
         <MediaFeed
+          key={user?.id}
+          getInitialPlaybackTimeMs={(video) => readVideoPosition(user?.id, video.id)}
+          onPlaybackPositionChange={(video, timeMs) =>
+            saveVideoPosition(user?.id, video.id, timeMs)
+          }
           className="h-full"
           layout="overlay"
+          getPlaybackFullscreenTarget={getVideoFullscreenTarget}
           items={videos}
           getId={(video) => video.id}
           getMedia={(video) => ({

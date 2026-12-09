@@ -2612,6 +2612,8 @@ async function readPulseStatus(
 /** What a video's watch page shows (`videos.publicInfo`). */
 export interface VideoPublicInfo {
   videoId: string;
+  /** The caller's own identity for local playback progress, or null for a guest. */
+  viewerId: string | null;
   /** Its name, or null when it has none. */
   name: string | null;
   addedAt: string | null;

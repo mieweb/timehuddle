@@ -100,6 +100,11 @@ import { ScheduleDialog, ScheduledPostsButton } from '../features/huddle/Schedul
 import { SCHEDULE_TEXT, type PostSchedule } from '../features/huddle/postSchedule';
 import { PulseButton } from '../features/pulse-upload/PulseButton';
 import { pulseArtifactId, videoLabel } from '../features/pulse-upload/artifact';
+import {
+  readVideoPosition,
+  saveVideoPosition,
+} from '../features/pulse-upload/videoPlaybackPosition';
+import { getVideoFullscreenTarget } from '../features/pulse-upload/videoPresentation';
 import { PulseVideoPlayer, VIDEO_CARD_SIZE } from '../features/pulse-upload/PulseVideoPlayer';
 import { VideoMenu } from '../features/pulse-upload/VideoMenu';
 import { noteVideoNames, useVideoNamesVersion } from '../features/pulse-upload/videoNames';
@@ -961,7 +966,12 @@ export default function Huddle() {
       // Mobile first: each clip edge to edge, and on a phone the media view
       // takes the whole screen above the message box.
       layout: 'overlay',
+      getPlaybackFullscreenTarget: getVideoFullscreenTarget,
       muted: false,
+      getInitialPlaybackTimeMs: ({ attachment }) =>
+        readVideoPosition(user?.id, pulseVideoOfMedia(attachment)),
+      onPlaybackPositionChange: ({ attachment }, timeMs) =>
+        saveVideoPosition(user?.id, pulseVideoOfMedia(attachment), timeMs),
       // A Pulse video's menu; an image or an uploaded file has none.
       renderActions: ({ attachment }) =>
         pulseVideoOfMedia(attachment) ? (
@@ -974,7 +984,7 @@ export default function Huddle() {
           />
         ) : null,
     }),
-    [ownsVideo],
+    [ownsVideo, user?.id],
   );
 
   // SuperChatInbox has no slot for its list header, so the page's filters are
@@ -1789,6 +1799,7 @@ export default function Huddle() {
                   <PlanStartProvider value={planStart}>
                     <WorkingTimersProvider value={workingTimers}>
                       <SuperChatInbox
+                        key={user.id}
                         // One box for the thread's cards, ours and SuperChat's.
                         mediaMaxSize={VIDEO_CARD_SIZE}
                         // An edited message's × says what the message box's does.

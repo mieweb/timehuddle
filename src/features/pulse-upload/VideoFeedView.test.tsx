@@ -1,13 +1,18 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React, { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { videoApi, type VideoPublicInfo } from '@lib/api';
 import { VideoFeedView, type FeedVideo } from './VideoFeedView';
+import { WatchPage } from './WatchPage';
 
 vi.mock('@lib/api', () => ({
   resolveMediaUrl: (path: string) => path,
+  videoApi: { publicInfo: vi.fn() },
   METEOR_BASE_URL: 'http://localhost:3100',
 }));
+
+vi.mock('@lib/useSession', () => ({ useSession: () => ({ user: { id: 'viewer-1' } }) }));
 
 const FIRST = '0b7e7c1e-5a3f-4c1d-9e2a-6f1d2c3b4a59';
 const SECOND = '1c8f8d2f-6b4a-4d2e-8f3b-7a2e3d4c5b6a';
@@ -41,6 +46,43 @@ describe('VideoFeedView', () => {
     expect(screen.getByRole('article', { name: 'Sprint demo' }).getAttribute('data-active')).toBe(
       'true',
     );
+  });
+
+  it('continues from a ticket attachment on its public watch page for the same viewer', async () => {
+    localStorage.clear();
+    const attachment = render(
+      <VideoFeedView videos={[VIDEOS[0]]} openId={FIRST} onClose={() => {}} />,
+    );
+    const clip = document.querySelector('video')!;
+    Object.defineProperty(clip, 'readyState', { configurable: true, value: 1 });
+    fireEvent.loadedMetadata(clip);
+    clip.currentTime = 21.375;
+    fireEvent.seeked(clip);
+    attachment.unmount();
+
+    // Video can load before the public page learns who is watching.
+    let resolveInfo!: (value: VideoPublicInfo) => void;
+    vi.mocked(videoApi.publicInfo).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveInfo = resolve;
+      }),
+    );
+    const { container } = render(<WatchPage videoId={FIRST} />);
+    const reopened = container.querySelector('video')!;
+    Object.defineProperty(reopened, 'readyState', { configurable: true, value: 1 });
+    fireEvent.loadedMetadata(reopened);
+    expect(reopened.currentTime).toBe(0);
+    await act(async () =>
+      resolveInfo({
+        viewerId: 'viewer-1',
+        videoId: FIRST,
+        name: null,
+        author: null,
+        canRename: false,
+        addedAt: null,
+      }),
+    );
+    await waitFor(() => expect(reopened.currentTime).toBe(21.375));
   });
 
   it('closes on Back and returns focus to the ▶ that opened it', () => {

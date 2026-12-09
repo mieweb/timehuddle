@@ -122,6 +122,7 @@ describe('publicVideoInfo', () => {
   it('shows anyone with the link the name and date, but not who added it', () => {
     expect(publicVideoInfo({ id: ID, item, viewerId: null, owner, canRename: true })).toEqual({
       videoId: ID,
+      viewerId: null,
       name: 'Standup',
       addedAt: item.uploadedAt,
       author: null,
@@ -131,6 +132,7 @@ describe('publicVideoInfo', () => {
 
   it('shows someone signed in who added it, and Rename only when it says so', () => {
     expect(publicVideoInfo({ id: ID, item, viewerId: 'u2', owner })).toMatchObject({
+      viewerId: 'u2',
       author: { name: 'Dev Owner', image: '/uploads/profile/u1.jpg' },
       canRename: false,
     });
