@@ -29,6 +29,8 @@ export function useConversationTopics(
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   // Whether the last load failed: nothing can be called "unknown" then, and the list is asked for again.
   const [failedFor, setFailedFor] = useState<string | null>(null);
+  // The same fact for the retry effect below, which must not rerun when it is set.
+  const failedRef = useRef<string | null>(null);
   // Answers for a team the reader has since left are dropped.
   const teamRef = useRef(teamId);
   teamRef.current = teamId;
@@ -43,17 +45,22 @@ export function useConversationTopics(
       if (teamRef.current !== teamId) return;
       setConversations(list);
       setLoadedFor(teamId);
+      failedRef.current = null;
       setFailedFor(null);
     } catch (err) {
       // The feed still works without names; the next refresh tries again.
       console.error('[Huddle] Failed to load conversations:', err);
-      if (teamRef.current === teamId) setFailedFor(teamId);
+      if (teamRef.current === teamId) {
+        failedRef.current = teamId;
+        setFailedFor(teamId);
+      }
     }
   }, [teamId]);
 
   useEffect(() => {
     setConversations([]);
     setLoadedFor(null);
+    failedRef.current = null;
     setFailedFor(null);
     void refresh();
   }, [refresh]);
@@ -73,7 +80,7 @@ export function useConversationTopics(
   }, [teamId]);
   useEffect(() => {
     if (!teamId) return;
-    if (failedFor === teamId) {
+    if (failedRef.current === teamId) {
       void refresh();
       return;
     }
@@ -86,7 +93,7 @@ export function useConversationTopics(
     if (!unknown?.conversationId) return;
     asked.current.add(unknown.conversationId);
     void refresh();
-  }, [teamId, loadedFor, failedFor, posts, conversations, refresh]);
+  }, [teamId, loadedFor, posts, conversations, refresh]);
 
   const topics = useMemo(
     () => toConversationTopics(conversations, postWindowHours),

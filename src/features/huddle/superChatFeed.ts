@@ -679,6 +679,9 @@ function sessionPostIds(posts: HuddlePost[]): Set<string> {
     // An update posted while clocked in is in the session but never its plan.
     if (!post.clockEventId || post.sessionUpdate) continue;
     if (post.wrapUpAt) ids.add(post.id);
+    // The server saw the whole session: trust it over the posts loaded here.
+    if (post.isSessionPlan === false) continue;
+    if (post.isSessionPlan) ids.add(post.id);
     const current = plans.get(post.clockEventId);
     if (!current || new Date(post.createdAt).getTime() < new Date(current.createdAt).getTime()) {
       plans.set(post.clockEventId, post);

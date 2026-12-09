@@ -1402,7 +1402,12 @@ export interface HuddlePost {
   clockEventId?: string;
   /** Joined its session because it was posted while clocked in: never the session's plan. */
   sessionUpdate?: boolean;
-  /** Resolved from `clockEventId` at read time; absent if the session is gone. */
+  /**
+   * Whether this is its session's plan, when the server worked it out from the
+   * whole visible session (a post read on its own by link). Absent in a feed,
+   * where the plan is the earliest eligible post among those loaded.
+   */
+  isSessionPlan?: boolean;
   session?: { startTime: number; endTime: number | null; conversationId?: string };
   /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
   timer?: {

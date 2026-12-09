@@ -461,8 +461,10 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [userId],
   );
 
-  const setSelectedTeamId = useCallback(
-    (id: string, team?: Team) => {
+  // `explicit` is a pick by the reader; the default team chosen for a reader
+  // with none is not, and must leave an open link's view alone.
+  const selectTeam = useCallback(
+    (id: string, team: Team | undefined, explicit: boolean) => {
       // A just-created or just-joined team isn't in the list until the next
       // fetch; without this its URL would read as forbidden in the meantime.
       if (team && !teams.some((t) => t.id === team.id)) setTeams((prev) => [...prev, team]);
@@ -479,7 +481,11 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (urlOrgId && orgId !== urlOrgId) patch.org = null;
         // An explicit team pick leaves the open Huddle (including Personal).
         // Drop its post anchor with its thread so the new team opens normally.
-        if (pathname === '/app/huddle' && (id !== selectedTeamId || params.get('view') === 'me')) {
+        if (
+          explicit &&
+          pathname === '/app/huddle' &&
+          (id !== selectedTeamId || params.get('view') === 'me')
+        ) {
           Object.assign(patch, { view: null, conversation: null, post: null, postId: null });
         }
         setParams(patch);
@@ -497,6 +503,10 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       replace,
       setParams,
     ],
+  );
+  const setSelectedTeamId = useCallback(
+    (id: string, team?: Team) => selectTeam(id, team, true),
+    [selectTeam],
   );
 
   // A team opened from a link becomes the remembered one too, so following a
@@ -590,9 +600,9 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const firstOwnTeam = scopedTeams.find((team) => isTeamMember(team, userId));
     if (!hasSelected && firstOwnTeam) {
-      setSelectedTeamId(firstOwnTeam.id);
+      selectTeam(firstOwnTeam.id, undefined, false);
     }
-  }, [selectedTeamId, scopedTeams, setSelectedTeamId, userId, restoredForUser, urlTeamId]);
+  }, [selectedTeamId, scopedTeams, selectTeam, userId, restoredForUser, urlTeamId]);
 
   const selectedTeam = useMemo(
     () => scopedTeams.find((t) => t.id === selectedTeamId) ?? null,

@@ -1,9 +1,13 @@
-import { Alert, Button, MediaFeed } from '@mieweb/ui';
+import { Alert, Button, MediaFeed, Text, UploadIcon } from '@mieweb/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { mediaApi, resolveMediaUrl, type MediaItem } from '../../lib/api';
 import { useRefresh } from '../../lib/RefreshContext';
+import { useFileUploadLauncher } from '../../lib/useFileUploadLauncher';
 import { posterPath, pulseArtifactId } from '../pulse-upload/artifact';
+import { isVideoFile, uploadVideoTo, VIDEO_FILE_ACCEPT } from '../pulse-upload/videoFile';
+
+const UPLOAD_ACCEPT = `image/*,.gif,${VIDEO_FILE_ACCEPT}`;
 
 const labels = {
   feed: 'Media library',
@@ -12,6 +16,10 @@ const labels = {
   error: 'Could not load your media.',
   moreError: 'Could not load older uploads. Try again.',
   loadMore: 'Load older uploads',
+  upload: 'Upload',
+  uploadAria: 'Upload an image or video to your media library',
+  uploading: (percent: number) => `Uploading… ${percent}%`,
+  uploadFailed: 'Upload failed. Please try again.',
 };
 
 function galleryMedia(item: MediaItem) {
@@ -61,8 +69,49 @@ export function MediaLibrary() {
   }, [load]);
   useRefresh(load);
 
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const uploadFile = async (file: File) => {
+    setUploadError(null);
+    setUploadProgress(0);
+    const onProgress = (fraction: number) => setUploadProgress(Math.round(fraction * 100));
+    try {
+      // A video is filed in the library by the time this resolves.
+      if (isVideoFile(file)) await uploadVideoTo({ kind: 'library' }, file, onProgress);
+      else await mediaApi.uploadImage(file, onProgress);
+      await load();
+    } catch (err) {
+      setUploadError(isVideoFile(file) && err instanceof Error ? err.message : labels.uploadFailed);
+    } finally {
+      setUploadProgress(null);
+    }
+  };
+  const { inputProps: uploadInputProps, openFileDialog } = useFileUploadLauncher({
+    accept: UPLOAD_ACCEPT,
+    onFile: uploadFile,
+  });
+
   return (
     <>
+      <div className="media-library-upload flex items-center justify-end gap-3">
+        {uploadProgress !== null && (
+          <Text variant="muted" size="sm" role="status" aria-live="polite">
+            {labels.uploading(uploadProgress)}
+          </Text>
+        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-label={labels.uploadAria}
+          leftIcon={<UploadIcon className="h-4 w-4" aria-hidden="true" />}
+          disabled={uploadProgress !== null}
+          onClick={openFileDialog}
+        >
+          {labels.upload}
+        </Button>
+        <input {...uploadInputProps} type="file" />
+      </div>
+      {uploadError && <Alert variant="danger">{uploadError}</Alert>}
       <MediaFeed
         items={items}
         getId={(item) => item.id}

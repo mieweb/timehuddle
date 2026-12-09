@@ -88,6 +88,12 @@ Meteor.startup(async () => {
   } catch (error) {
     console.error('[huddle] failed to create the upload discard index:', error);
   }
+  try {
+    // media.list's gallery cursor: one owner's uploads, newest id first.
+    await rawDb().collection('mediaitems').createIndex({ userId: 1, _id: -1 });
+  } catch (error) {
+    console.error('[huddle] failed to create the media library index:', error);
+  }
   Meteor.setInterval(() => {
     sweepUnusedUploads().catch((err) => console.error('[huddle] failed to sweep unused uploads:', err));
   }, DISCARD_SWEEP_INTERVAL_MS);
@@ -180,6 +186,23 @@ function requireSince(since) {
   const sinceDate = resolveSince(since);
   if (!sinceDate) throw new Meteor.Error('bad-request', 'since must be an ISO date string');
   return sinceDate;
+}
+
+// Older replies can lack sessionUpdate. A session's plan is its first eligible
+// post among the ones `visible` allows, wherever that post sits in the feed.
+async function sessionPlanPostIds(visible, sessions) {
+  if (!sessions.length) return new Set();
+  const plans = await rawDb().collection('huddlePosts').aggregate([
+    { $match: { ...visible, ...SESSION_POST_FILTER, clockEventId: { $in: sessions } } },
+    { $sort: { clockEventId: 1, createdAt: 1, _id: 1 } },
+    {
+      $group: {
+        _id: { team: { $toString: '$teamId' }, session: '$clockEventId' },
+        postId: { $first: '$_id' },
+      },
+    },
+  ]).toArray();
+  return new Set(plans.map((plan) => String(plan.postId)));
 }
 
 // A profile can span several teams and years. Page by creation time with the
@@ -1075,14 +1098,28 @@ Meteor.methods({
     }
     const team = await getTeam(teamId);
     if (!team?.members?.includes(userId)) return { post: null };
-    const post = await rawDb().collection('huddlePosts').findOne({
-      _id: { $in: [postId, toId(postId)] },
-      teamId: { $in: [teamId, toId(teamId)] },
+    const teamIds = { $in: [teamId, toId(teamId)] };
+    const visible = {
+      teamId: teamIds,
       ...PUBLISHED,
       ...(team.isPersonal ? { userId } : {}),
       $and: [visibleTo(userId), audienceFilter(userId)],
+    };
+    const post = await rawDb().collection('huddlePosts').findOne({
+      _id: { $in: [postId, toId(postId)] },
+      ...visible,
     });
-    return { post: post ? await enrichPost({ ...post, teamId }) : null };
+    if (!post) return { post: null };
+    // Huddle labels a session's earliest eligible post the plan; this post may
+    // be shown without the rest of its session.
+    const eligible = post.clockEventId && !post.sessionUpdate;
+    const planIds = await sessionPlanPostIds(visible, eligible ? [post.clockEventId] : []);
+    return {
+      post: {
+        ...(await enrichPost({ ...post, teamId })),
+        isSessionPlan: planIds.has(String(post._id)),
+      },
+    };
   },
 
   async 'huddle.getPosts'({ teamId, since, withPosts = true }) {
@@ -1216,23 +1253,12 @@ Meteor.methods({
     const nextCursor = docs.length > limit
       ? BSON.EJSON.stringify({ createdAt: last.createdAt, _id: last._id })
       : null;
-    // Older replies can lack sessionUpdate. Find the first eligible post in
-    // the whole visible session, including when the plan is on another page.
+    // Including when the plan is on another page.
     const candidates = page.filter((post) => post.clockEventId && !post.sessionUpdate);
-    const sessions = [...new Set(candidates.map((post) => post.clockEventId))];
-    const plans = sessions.length
-      ? await collection.aggregate([
-          { $match: { ...visiblePosts, ...SESSION_POST_FILTER, clockEventId: { $in: sessions } } },
-          { $sort: { clockEventId: 1, createdAt: 1, _id: 1 } },
-          {
-            $group: {
-              _id: { team: { $toString: '$teamId' }, session: '$clockEventId' },
-              postId: { $first: '$_id' },
-            },
-          },
-        ]).toArray()
-      : [];
-    const planIds = new Set(plans.map((plan) => String(plan.postId)));
+    const planIds = await sessionPlanPostIds(
+      visiblePosts,
+      [...new Set(candidates.map((post) => post.clockEventId))],
+    );
     const posts = page.map((post) => {
       const teamId = String(post.teamId);
       const team = teamsById.get(teamId);

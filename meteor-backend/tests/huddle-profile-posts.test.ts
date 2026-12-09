@@ -157,6 +157,31 @@ describe('profile Huddle posts', () => {
     }
   });
 
+  it('flags a linked post as its session’s plan only when it is the earliest eligible one', async () => {
+    const collection = (await getDb()).collection('huddlePosts');
+    const clockEventId = new ObjectId().toHexString();
+    const base = Date.now();
+    const post = (text: string, offset: number) => ({
+      _id: new ObjectId(), userId: author.userId, teamId: String(sharedTeam), clockEventId,
+      createdAt: new Date(base + offset), content: { text, mentions: [] },
+    });
+    const [plan, reply] = [post('Plan for this shift', 1), post('Unmarked historical reply', 2)];
+    await collection.insertMany([{ ...post('Timer update', 0), sessionUpdate: true }, plan, reply]);
+    const flagOf = async (id: ObjectId) => {
+      const link = await wormhole<{ post: { isSessionPlan: boolean } }>('huddle.getLinkedPost', {
+        teamId: String(sharedTeam), postId: String(id),
+      }, reader.jwt);
+      expect(link.ok, link.error).toBe(true);
+      return link.result.post.isSessionPlan;
+    };
+    try {
+      expect(await flagOf(plan._id)).toBe(true);
+      expect(await flagOf(reply._id)).toBe(false);
+    } finally {
+      await collection.deleteMany({ clockEventId });
+    }
+  });
+
   it('paginates posts with tied timestamps even if the cursor post is removed', async () => {
     const db = await getDb();
     const createdAt = new Date('2025-01-02T03:04:05Z');

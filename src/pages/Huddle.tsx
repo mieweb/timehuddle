@@ -123,7 +123,7 @@ import {
 } from '../features/huddle/useInboxSlot';
 import { LoadOlderSentinel } from '../features/huddle/LoadOlderSentinel';
 import { useLinkedHuddlePost } from '../features/huddle/useLinkedHuddlePost';
-import { useFeedWindow } from '../features/huddle/useFeedWindow';
+import { useFeedWindow, WINDOW_INITIAL_DAYS, windowSince } from '../features/huddle/useFeedWindow';
 import { useStoredSidebarWidth } from '../features/huddle/useStoredSidebarWidth';
 import {
   GROUP_MENTION_OPTIONS,
@@ -298,8 +298,13 @@ export default function Huddle() {
   const paramsRef = useRef(params);
   paramsRef.current = params;
   const lastViewRef = useRef<Record<string, string | null>>({});
+  // The team the remembered view was read in, and the one selected now (set once
+  // useTeam has answered): a post or conversation id means nothing in another team.
+  const lastViewTeamRef = useRef<string | null>(null);
+  const currentTeamRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (VIEW_PARAMS.some((key) => paramsRef.current.has(key))) return;
+    if (lastViewTeamRef.current !== currentTeamRef.current) return;
     setParams(lastViewRef.current);
   }, [setParams]);
   // A hidden <Activity> keeps its DOM, so playing media would carry on, audible,
@@ -314,6 +319,7 @@ export default function Huddle() {
     if (!onScreen) return;
     // The search draft, not the URL's `q`: the URL follows it after a pause, and
     // leaving inside that pause would otherwise lose what was typed.
+    lastViewTeamRef.current = currentTeamRef.current;
     lastViewRef.current = {
       conversation: params.get('conversation'),
       post: params.get('post') || params.get('postId'),
@@ -368,6 +374,7 @@ export default function Huddle() {
     teamsReady,
     activeClockEvent,
   } = useTeam();
+  currentTeamRef.current = contextTeamId;
   // An organization owner can open a team they haven't joined, but its feed is
   // members-only: the team has no Huddle here until they join it.
   const unjoinedTeam = selectedTeam && !isSelectedTeamMember ? selectedTeam : null;
@@ -1223,12 +1230,14 @@ export default function Huddle() {
     // Nor in the render that switches team or view: a notification topic's id (`notice:requests`)
     // is the same in every team, and the open conversation is only cleared after this runs, so
     // the new team's Requests would be read without being opened.
-    if (scopeKeyRef.current !== scopeKey) return;
+    // Nor while an older post hides the messages after it: they haven't been seen.
+    if (scopeKeyRef.current !== scopeKey || hasNewerMessages) return;
     if (onScreen && pageVisible && conversationShown && !catchUpOpen && activeConversationId) {
       markConversationRead(activeConversationId);
     }
   }, [
     scopeKey,
+    hasNewerMessages,
     onScreen,
     pageVisible,
     conversationShown,
@@ -1406,9 +1415,15 @@ export default function Huddle() {
     const offClock = match ? null : activePosts.find((p) => p.id === postParam && !p.clockEventId);
     const conversation = match?.id ?? (offClock && conversationThreadIdForPost(offClock, topics));
     if (!conversation) return;
-    // A post outside the feed window needs its id on reload. Opening another
-    // conversation clears it; an in-window post needs only its conversation.
-    setParams({ conversation, post: archivedPost ? postParam : null, postId: null, q: null });
+    // A post outside the feed's first window needs its id on reload, whether it
+    // came from a lookup or from a window the reader widened. Opening another
+    // conversation clears it; a post a fresh visit already loads needs only its
+    // conversation.
+    const postDate = activePosts.find((p) => p.id === postParam)?.createdAt;
+    const needsPostId =
+      !!archivedPost ||
+      (!!postDate && Date.parse(postDate) < Date.parse(windowSince(WINDOW_INITIAL_DAYS)));
+    setParams({ conversation, post: needsPostId ? postParam : null, postId: null, q: null });
   }, [
     postParam,
     targetPostLoaded,
