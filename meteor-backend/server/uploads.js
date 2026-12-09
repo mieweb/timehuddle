@@ -1,6 +1,6 @@
 import { WebApp } from 'meteor/webapp';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isObjectIdHex, isValidId } from './collections';
 import { resolveToken, requireIdentity } from './auth-bridge';
 import { requireProfileAccess } from './profile-access';
 import { artifactIsEvidenceUnderReview } from './timesheet-change-requests';
@@ -747,16 +747,28 @@ function toPublicMediaItem(m, names = new Map()) {
 }
 
 Meteor.methods({
-  async 'media.list'({ limit } = {}) {
-    const identity = await requireIdentity(this);
-    const userId = identity.userId;
+  async 'media.list'({ limit, gallery = false, beforeId } = {}) {
+    const { userId } = await requireIdentity(this);
+    if (beforeId != null && (!gallery || !isObjectIdHex(beforeId))) {
+      throw new Meteor.Error('bad-request', 'Invalid gallery cursor');
+    }
     const safeLimit = Math.min(Math.max(1, limit ?? 50), 100);
     const docs = await rawDb().collection('mediaitems')
-      .find({ userId, ...(await libraryItemsFilter(userId)) })
-      .sort({ uploadedAt: -1 })
-      .limit(safeLimit)
+      .find({
+        userId,
+        ...(await libraryItemsFilter(userId)),
+        ...(gallery ? { type: { $in: ['image', 'video'] } } : {}),
+        // The library filter can already constrain _id to exclude post attachments.
+        ...(beforeId ? { $and: [{ _id: { $lt: new ObjectId(beforeId) } }] } : {}),
+      })
+      // Gallery pages use immutable IDs, including for old uploads with no timestamp.
+      .sort(gallery ? { _id: -1 } : { uploadedAt: -1 })
+      .limit(gallery ? safeLimit + 1 : safeLimit)
       .toArray();
-    return { items: await toPublicMediaItems(docs) };
+    const page = docs.slice(0, safeLimit);
+    const items = await toPublicMediaItems(page);
+    if (!gallery) return { items };
+    return { items, nextBeforeId: docs.length > safeLimit ? items.at(-1).id : null };
   },
 
   async 'media.listForUser'({ userId: targetUserId, limit } = {}) {

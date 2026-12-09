@@ -52,11 +52,7 @@ function postPreview(post: ProfileHuddlePost, compact: boolean) {
   const attachments = post.attachments.map(
     (item) => item.name || item.filename || labels[item.type] || labels.file,
   );
-  const kind = post.wrapUpAt
-    ? labels.wrapUp
-    : post.clockEventId && !post.sessionUpdate
-      ? labels.plan
-      : null;
+  const kind = post.wrapUpAt ? labels.wrapUp : post.isSessionPlan ? labels.plan : null;
   const detail = [post.teamName, kind, isAwaitingDelivery(post) && labels.scheduled]
     .filter(Boolean)
     .join(' · ');

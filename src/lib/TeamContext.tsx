@@ -477,10 +477,26 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else if (urlTeamId || urlOrgId || carriesTeamScope(pathname, params)) {
         const patch: QueryPatch = { team: id, teamId: null };
         if (urlOrgId && orgId !== urlOrgId) patch.org = null;
+        // An explicit team pick leaves the open Huddle (including Personal).
+        // Drop its post anchor with its thread so the new team opens normally.
+        if (pathname === '/app/huddle' && (id !== selectedTeamId || params.get('view') === 'me')) {
+          Object.assign(patch, { view: null, conversation: null, post: null, postId: null });
+        }
         setParams(patch);
       }
     },
-    [teams, rememberTeam, pathTeamId, urlTeamId, urlOrgId, pathname, params, replace, setParams],
+    [
+      teams,
+      rememberTeam,
+      pathTeamId,
+      urlTeamId,
+      urlOrgId,
+      selectedTeamId,
+      pathname,
+      params,
+      replace,
+      setParams,
+    ],
   );
 
   // A team opened from a link becomes the remembered one too, so following a

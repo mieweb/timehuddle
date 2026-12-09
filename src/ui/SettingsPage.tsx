@@ -65,6 +65,7 @@ import { QuietTimeSettings } from '../features/notifications/QuietTimeSettings';
 import { TicketPreferences } from '../features/timers/TicketPreferences';
 import { OrganizationSettings } from '../features/org/OrganizationSettings';
 import { GitHubSourceCard } from '../features/settings/GitHubSourceCard';
+import { MediaLibrary } from '../features/settings/MediaLibrary';
 import { GITHUB_SOURCE_STRINGS } from '../features/settings/settingsCopy';
 import { TeamSettings, useManageableTeams } from '../features/settings/TeamSettings';
 import {
@@ -1223,7 +1224,7 @@ const AdminNote: React.FC = () => (
 const APP_VERSION = import.meta.env.VITE_APP_VERSION || '1.0.0';
 
 export const SettingsPage: React.FC = () => {
-  const { refetch } = useSession();
+  const { user, refetch } = useSession();
   const { navigate } = useRouter();
   const { organizations, selectedOrgId, enterprises, selectedEnterpriseId } = useTeam();
   const manageableTeams = useManageableTeams();
@@ -1286,6 +1287,7 @@ export const SettingsPage: React.FC = () => {
         <ProfileEditor refreshTrigger={refreshTrigger} />
       </Section>
     ),
+    media: user && <MediaLibrary key={user.id} />,
     appearance: (
       <Section title="Theme">
         <DarkModeRow />

@@ -1449,6 +1449,8 @@ export interface ProfileHuddlePost extends Pick<
   teamName: string;
   isPersonal: boolean;
   ticketCount: number;
+  /** Earliest eligible post across the session, including posts on older pages. */
+  isSessionPlan: boolean;
 }
 
 export interface HuddleComment {
@@ -1478,6 +1480,11 @@ export const huddleApi = {
   getPostsByTicket: (ticketId: string) =>
     wormholeCall<{ posts: HuddlePost[] }>('huddle.getPostsByTicket', { ticketId }).then(
       (r) => r.posts,
+    ),
+
+  getLinkedPost: (teamId: string, postId: string) =>
+    wormholeCall<{ post: HuddlePost | null }>('huddle.getLinkedPost', { teamId, postId }).then(
+      ({ post }) => post,
     ),
 
   /**
@@ -2880,6 +2887,13 @@ export const mediaApi = {
     wormholeCall<{ items: MediaItem[] }>('media.list', {}).then((r) =>
       r.items.map(withAbsoluteMediaItem),
     ),
+
+  listGallery: (beforeId?: string) =>
+    wormholeCall<{ items: MediaItem[]; nextBeforeId: string | null }>('media.list', {
+      gallery: true,
+      limit: 20,
+      beforeId,
+    }).then(({ items, nextBeforeId }) => ({ items: items.map(withAbsoluteMediaItem), nextBeforeId })),
 
   listForUser: (userId: string) =>
     wormholeCall<{ items: MediaItem[] }>('media.listForUser', { userId }).then((r) =>

@@ -20,13 +20,15 @@ export function useConversationTopics(
 ): {
   conversations: HuddleConversation[];
   topics: ConversationTopics;
+  ready: boolean;
+  failed: boolean;
   refresh: () => Promise<void>;
 } {
   const [conversations, setConversations] = useState<HuddleConversation[]>([]);
   // The team the list was last loaded for; until then a post can't be "unknown".
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   // Whether the last load failed: nothing can be called "unknown" then, and the list is asked for again.
-  const failed = useRef(false);
+  const [failedFor, setFailedFor] = useState<string | null>(null);
   // Answers for a team the reader has since left are dropped.
   const teamRef = useRef(teamId);
   teamRef.current = teamId;
@@ -41,18 +43,18 @@ export function useConversationTopics(
       if (teamRef.current !== teamId) return;
       setConversations(list);
       setLoadedFor(teamId);
-      failed.current = false;
+      setFailedFor(null);
     } catch (err) {
       // The feed still works without names; the next refresh tries again.
       console.error('[Huddle] Failed to load conversations:', err);
-      if (teamRef.current === teamId) failed.current = true;
+      if (teamRef.current === teamId) setFailedFor(teamId);
     }
   }, [teamId]);
 
   useEffect(() => {
     setConversations([]);
     setLoadedFor(null);
-    failed.current = false;
+    setFailedFor(null);
     void refresh();
   }, [refresh]);
 
@@ -71,7 +73,7 @@ export function useConversationTopics(
   }, [teamId]);
   useEffect(() => {
     if (!teamId) return;
-    if (failed.current) {
+    if (failedFor === teamId) {
       void refresh();
       return;
     }
@@ -84,11 +86,17 @@ export function useConversationTopics(
     if (!unknown?.conversationId) return;
     asked.current.add(unknown.conversationId);
     void refresh();
-  }, [teamId, loadedFor, posts, conversations, refresh]);
+  }, [teamId, loadedFor, failedFor, posts, conversations, refresh]);
 
   const topics = useMemo(
     () => toConversationTopics(conversations, postWindowHours),
     [conversations, postWindowHours],
   );
-  return { conversations, topics, refresh };
+  return {
+    conversations,
+    topics,
+    ready: !!teamId && loadedFor === teamId,
+    failed: !!teamId && failedFor === teamId,
+    refresh,
+  };
 }

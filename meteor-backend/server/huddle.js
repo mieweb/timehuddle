@@ -65,6 +65,11 @@ Meteor.startup(async () => {
     const posts = rawDb().collection('huddlePosts');
     await posts.createIndex({ teamId: 1, createdAt: -1 });
     await posts.createIndex({ userId: 1, createdAt: -1, _id: -1 });
+    await posts.createIndex(
+      { clockEventId: 1, createdAt: 1, _id: 1 },
+      { partialFilterExpression: { clockEventId: { $exists: true } } },
+    );
+    await rawDb().collection('teams').createIndex({ members: 1 });
     // agenda.js's overdue-delivery sweep: undelivered posts by due time.
     await posts.createIndex(
       { deliveredAt: 1, deliverAt: 1 },
@@ -1063,6 +1068,23 @@ async function requireOwnScheduledPost(userId, postId) {
 }
 
 Meteor.methods({
+  async 'huddle.getLinkedPost'({ teamId, postId } = {}) {
+    const { userId } = await requireIdentity(this);
+    if (typeof teamId !== 'string' || !teamId || typeof postId !== 'string' || !postId) {
+      return { post: null };
+    }
+    const team = await getTeam(teamId);
+    if (!team?.members?.includes(userId)) return { post: null };
+    const post = await rawDb().collection('huddlePosts').findOne({
+      _id: { $in: [postId, toId(postId)] },
+      teamId: { $in: [teamId, toId(teamId)] },
+      ...PUBLISHED,
+      ...(team.isPersonal ? { userId } : {}),
+      $and: [visibleTo(userId), audienceFilter(userId)],
+    });
+    return { post: post ? await enrichPost({ ...post, teamId }) : null };
+  },
+
   async 'huddle.getPosts'({ teamId, since, withPosts = true }) {
     // requireIdentity, not this.userId: this is the REST feed refresh the
     // composer runs right after creating a post (huddle.createPost is REST for
@@ -1159,23 +1181,27 @@ Meteor.methods({
     const before = profileCursorFilter(cursor);
     await requireProfileAccess(viewerId, userId);
 
-    // Profile access (including an org admin's) does not grant entry to a
-    // Huddle. Apply the team feed's membership check for every page.
-    const teamScopes = [
-      { isPersonal: { $ne: true }, $or: [{ members: viewerId }, { admins: viewerId }] },
-    ];
-    if (userId === viewerId) teamScopes.push({ isPersonal: true, members: viewerId });
+    // The Huddle page opens a team only after the viewer has joined it.
+    const teamScope = { members: viewerId };
+    if (userId !== viewerId) teamScope.isPersonal = { $ne: true };
     const teams = await rawDb().collection('teams')
-      .find({ $or: teamScopes }, { projection: { name: 1, isPersonal: 1 } }).toArray();
+      .find(teamScope, { projection: { name: 1, isPersonal: 1 } }).toArray();
     const teamsById = new Map(teams.map((team) => [String(team._id), team]));
     // Team references on legacy posts can be ObjectIds instead of strings.
     const teamIds = [...teamsById.keys()].flatMap((id) =>
       /^[a-f0-9]{24}$/i.test(id) ? [id, toId(id)] : [id],
     );
     const limit = 20;
-    const docs = await rawDb().collection('huddlePosts')
+    const collection = rawDb().collection('huddlePosts');
+    const visiblePosts = {
+      userId,
+      teamId: { $in: teamIds },
+      ...PUBLISHED,
+      $and: [visibleTo(viewerId), audienceFilter(viewerId)],
+    };
+    const docs = await collection
       .find(
-        { userId, teamId: { $in: teamIds }, ...PUBLISHED, $and: [visibleTo(viewerId), audienceFilter(viewerId), before] },
+        { ...visiblePosts, ...before },
         { projection: {
           teamId: 1, userId: 1, content: 1, ticketIds: 1, ticketId: 1, createdAt: 1,
           'attachments.mediaId': 1, 'attachments.url': 1, 'attachments.type': 1, 'attachments.filename': 1,
@@ -1190,6 +1216,23 @@ Meteor.methods({
     const nextCursor = docs.length > limit
       ? BSON.EJSON.stringify({ createdAt: last.createdAt, _id: last._id })
       : null;
+    // Older replies can lack sessionUpdate. Find the first eligible post in
+    // the whole visible session, including when the plan is on another page.
+    const candidates = page.filter((post) => post.clockEventId && !post.sessionUpdate);
+    const sessions = [...new Set(candidates.map((post) => post.clockEventId))];
+    const plans = sessions.length
+      ? await collection.aggregate([
+          { $match: { ...visiblePosts, ...SESSION_POST_FILTER, clockEventId: { $in: sessions } } },
+          { $sort: { clockEventId: 1, createdAt: 1, _id: 1 } },
+          {
+            $group: {
+              _id: { team: { $toString: '$teamId' }, session: '$clockEventId' },
+              postId: { $first: '$_id' },
+            },
+          },
+        ]).toArray()
+      : [];
+    const planIds = new Set(plans.map((plan) => String(plan.postId)));
     const posts = page.map((post) => {
       const teamId = String(post.teamId);
       const team = teamsById.get(teamId);
@@ -1205,6 +1248,7 @@ Meteor.methods({
         createdAt: new Date(post.createdAt).toISOString(),
         clockEventId: post.clockEventId,
         sessionUpdate: post.sessionUpdate === true,
+        isSessionPlan: planIds.has(String(post._id)),
         wrapUpAt: post.wrapUpAt ? new Date(post.wrapUpAt).toISOString() : undefined,
         deliverAt: post.deliverAt ? new Date(post.deliverAt).toISOString() : undefined,
         deliveredAt: post.deliveredAt ? new Date(post.deliveredAt).toISOString() : undefined,

@@ -5,6 +5,7 @@ import {
   BuildingIcon,
   ChartIcon,
   HistoryIcon,
+  ImageIcon,
   KeyIcon,
   LinkIcon,
   PaletteIcon,
@@ -19,6 +20,7 @@ import { Ticket as TicketIcon } from 'lucide-react';
 
 export type SettingsSectionId =
   | 'profile'
+  | 'media'
   | 'appearance'
   | 'notifications'
   | 'tickets'
@@ -46,6 +48,12 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
     label: 'Profile',
     description: 'Your name, bio and who you report to.',
     icon: UserIcon,
+  },
+  {
+    id: 'media',
+    label: 'Media library',
+    description: 'Your standalone image and video uploads.',
+    icon: ImageIcon,
   },
   {
     id: 'appearance',

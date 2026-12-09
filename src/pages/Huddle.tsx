@@ -122,6 +122,7 @@ import {
   useIsShown,
 } from '../features/huddle/useInboxSlot';
 import { LoadOlderSentinel } from '../features/huddle/LoadOlderSentinel';
+import { useLinkedHuddlePost } from '../features/huddle/useLinkedHuddlePost';
 import { useFeedWindow } from '../features/huddle/useFeedWindow';
 import { useStoredSidebarWidth } from '../features/huddle/useStoredSidebarWidth';
 import {
@@ -157,7 +158,7 @@ const PERSONAL_VIEW = 'personal';
 const VIEW_PARAMS = ['conversation', 'post', 'postId', 'view', 'q'];
 // Key of the Personal view's feed window; team feeds are keyed by team id.
 const ME_FEED_KEY = 'me';
-// How far back a link that can't be dated (a post, a session) is chased before it reads as not found.
+// How far back to look for a conversation link without a post id.
 const LINK_SEARCH_MAX_DAYS = 360;
 /** The composer's attachment cap (ChatComposer's default). */
 const COMPOSER_MAX_FILES = 10;
@@ -177,6 +178,15 @@ const SEND_ELSEWHERE_TEXT = {
   title: "This post won't show in the thread you're reading",
   description: (destination: string) => `It goes to ${destination}.`,
   send: 'Send and open it',
+} as const;
+
+const POST_LINK_TEXT = {
+  loadError: 'Couldn’t load this post.',
+  loadingTopic: 'Loading conversation for this post',
+  topicError: 'Couldn’t load the conversation for this post.',
+  retry: 'Retry',
+  recent: 'Show recent messages',
+  openInbox: 'Open Huddle',
 } as const;
 
 /** The grouping for someone who hasn't picked one (or had picked the retired Day). */
@@ -306,6 +316,7 @@ export default function Huddle() {
     // leaving inside that pause would otherwise lose what was typed.
     lastViewRef.current = {
       conversation: params.get('conversation'),
+      post: params.get('post') || params.get('postId'),
       view: params.get('view'),
       q: searchQuery,
     };
@@ -333,7 +344,7 @@ export default function Huddle() {
     (next: InboxGrouping) => {
       _setThreadBy(next);
       // The open conversation belongs to the old grouping.
-      setParams({ conversation: null });
+      setParams({ conversation: null, post: null, postId: null });
       try {
         localStorage.setItem(THREAD_BY_KEY, next);
       } catch {
@@ -371,17 +382,23 @@ export default function Huddle() {
   // without `?view=me` a reloaded or shared link would fall back to the team
   // feed, where a Personal conversation reads as not found.
   const showMe = params.get('view') === 'me';
-  // A team change from anywhere (header switcher, org switch) leaves the
-  // Personal view. Compared with the previous value so loading a `?view=me`
-  // link, which also settles the team, doesn't immediately clear it.
-  // The context's team, not the feed's: a team opened without being joined has no
-  // feed, but selecting it is not the reader moving, so it must not leave the view.
-  const personalScopeTeamRef = useRef(contextTeamId);
+  // A team switch while reading Personal leaves that view. When Huddle resumes
+  // behind an explicit Personal post link, the team can already have changed on
+  // another page. In that case the link selects the destination.
+  const previousScope = useRef({ team: contextTeamId, visible: false });
   useEffect(() => {
-    if (personalScopeTeamRef.current === contextTeamId) return;
-    personalScopeTeamRef.current = contextTeamId;
-    if (showMe) setParams({ view: null });
-  }, [contextTeamId, showMe, setParams]);
+    const previous = previousScope.current;
+    previousScope.current = { team: contextTeamId, visible: teamsReady };
+    if (previous.team !== contextTeamId && showMe && (previous.visible || !postParam)) {
+      setParams({ view: null });
+    }
+  }, [contextTeamId, showMe, postParam, teamsReady, setParams]);
+  useEffect(
+    () => () => {
+      previousScope.current.visible = false;
+    },
+    [],
+  );
   const personalTeamId = allTeams.find((t) => t.isPersonal)?.id ?? null;
   const scope: 'team' | 'me' =
     showMe || (selectedTeamId !== null && selectedTeamId === personalTeamId) ? 'me' : 'team';
@@ -442,10 +459,10 @@ export default function Huddle() {
     // DropdownItem doesn't close its menu on its own.
     setTeamMenuOpen(false);
     if (value === PERSONAL_VIEW) {
-      setParams({ view: 'me' }, 'push');
+      setParams({ view: 'me', conversation: null, post: null, postId: null }, 'push');
       return;
     }
-    setParams({ view: null }, 'push');
+    setParams({ view: null, conversation: null, post: null, postId: null }, 'push');
     setSelectedTeamId(value);
   };
   // How far back each feed reaches. The team feed and the Personal view keep
@@ -614,12 +631,25 @@ export default function Huddle() {
     }
   }, [selectedTeamId, teamSince, teamFeedKey, syncPosts, settleTeam]);
 
+  const feedLoading = scope === 'me' ? myPostsLoading : loading;
+  const feedError = scope === 'me' ? myPostsError : error;
+  const windowPosts = scope === 'me' ? myPosts : posts;
+  const windowTarget = postParam
+    ? windowPosts.find((post) => post.id === postParam && post.teamId === postingTeamId)
+    : undefined;
+  const { result: linkedPostResult, retry: retryLinkedPost } = useLinkedHuddlePost(
+    onScreen && teamsReady && !feedLoading && !feedError && !windowTarget ? postingTeamId : null,
+    postParam,
+    user?.id,
+  );
+  const archivedPost = linkedPostResult?.state === 'found' ? linkedPostResult.post : null;
   // Wire pull-to-refresh (swipe down) to the REST refetch for whichever scope
   // is active.
   const refreshActiveScope = useCallback(async () => {
+    retryLinkedPost();
     if (scope === 'me') await refreshMyPosts();
     else await refreshFeed();
-  }, [scope, refreshMyPosts, refreshFeed]);
+  }, [scope, refreshMyPosts, refreshFeed, retryLinkedPost]);
   // A timer or today's plan posted from another page: read it now, not when DDP says.
   useHuddleRefreshRequests(refreshActiveScope);
 
@@ -738,15 +768,19 @@ export default function Huddle() {
 
   // The posts driving the inbox: one team's feed, or (in the "Me" scope) the
   // caller's personal team.
-  const activePosts = scope === 'me' ? myPosts : posts;
+  const activePosts = useMemo(
+    () => (archivedPost ? [...windowPosts, archivedPost] : windowPosts),
+    [windowPosts, archivedPost],
+  );
   // The conversation topics (#866) the posts belong to, with the names I see.
   const postWindowHours = allTeams.find((t) => t.id === postingTeamId)?.resolvedSettings
     .huddleClosedWorkdayHours?.value;
-  const { topics, refresh: refreshTopics } = useConversationTopics(
-    postingTeamId,
-    activePosts,
-    postWindowHours,
-  );
+  const {
+    topics,
+    ready: topicsReady,
+    failed: topicsFailed,
+    refresh: refreshTopics,
+  } = useConversationTopics(postingTeamId, activePosts, postWindowHours);
   // Pull-to-refresh reloads the conversations' names too: a rename by someone
   // else reaches no live feed.
   useRefresh(
@@ -779,7 +813,15 @@ export default function Huddle() {
   // Personal fetches its own posts.
   // A boolean, not the array itself: that gets a fresh identity on every DDP
   // change event.
-  const targetPostLoaded = postParam !== null && activePosts.some((p) => p.id === postParam);
+  const targetPost = windowTarget ?? archivedPost;
+  const targetPostLoaded = !!targetPost;
+  const waitingForPostTopics =
+    !!targetPost &&
+    !targetPost.clockEventId &&
+    !targetPost.conversationId &&
+    isAwaitingDelivery(targetPost) &&
+    !topicsReady;
+  const topicLookupFailed = waitingForPostTopics && topicsFailed;
 
   // Team admins (and org owners) get the extra session-title detail (hours,
   // no-wrap-up warning). Not in Personal: `isAdmin` there reflects the
@@ -1135,8 +1177,30 @@ export default function Huddle() {
   const activeConversation = conversationParam
     ? linkedConversation
     : defaultConversation(conversations, threadBy, nowMinute, topics.openWorkdayId);
+  // SuperChat opens at the newest bubble. For a linked post before the window
+  // the intervening messages haven't been read; show its end of the thread
+  // until the reader chooses the recent messages or sends one.
+  const archivedIndex =
+    archivedPost && linkedConversation
+      ? linkedConversation.thread.findIndex((message) => message.id === archivedPost.id)
+      : -1;
+  const hasNewerMessages =
+    !!linkedConversation &&
+    archivedIndex >= 0 &&
+    linkedConversation.thread.slice(archivedIndex + 1).some((message) => message.type !== 'system');
+  const inboxConversations = useMemo(
+    () =>
+      hasNewerMessages
+        ? conversations.map((conversation) =>
+            conversation.id === conversationParam
+              ? { ...conversation, thread: conversation.thread.slice(0, archivedIndex + 1) }
+              : conversation,
+          )
+        : conversations,
+    [conversations, conversationParam, hasNewerMessages, archivedIndex],
+  );
   const openConversation = (conversationId: string) =>
-    setParams({ conversation: conversationId }, 'push');
+    setParams({ conversation: conversationId, post: null, postId: null }, 'push');
   // A topic just made or started: reload the list first, so its thread is
   // there to open rather than a not-found.
   const openTopic = async (topicId: string) => {
@@ -1276,23 +1340,17 @@ export default function Huddle() {
     setParams({ conversation: null });
   }, [scopeKey, teamsReady, setParams]);
 
-  const feedLoading = scope === 'me' ? myPostsLoading : loading;
-  const feedError = scope === 'me' ? myPostsError : error;
-
-  // A link to something older than the loaded window isn't missing yet: widen
+  // A conversation link without a post id can still need an older window: widen
   // until it turns up. Only `hasMore === false` (or, for a day link, a window
   // that now covers its date) says it isn't there — `null` just means no fetch
   // has reported yet. Widening stops on its own at LINK_SEARCH_MAX_DAYS, and
   // after a failed load, leaving the list footer to carry on by hand.
   const { hasMore, loadingOlder, loadFailed, loadOlder } = feedWindow;
-  const conversationMissing = !!conversationParam && !linkedConversation;
-  const postMissing = !!postParam && !targetPostLoaded;
+  const conversationMissing = !postParam && !!conversationParam && !linkedConversation;
   const dayStart = dayConversationStart(conversationParam);
   const conversationSearched =
     hasMore === false || (dayStart !== null && Date.parse(feedWindow.since) <= dayStart);
-  const postSearched = hasMore === false;
-  const searchingForLink =
-    (conversationMissing && !conversationSearched) || (postMissing && !postSearched);
+  const searchingForLink = conversationMissing && !conversationSearched;
   const linkSearchStopped = loadFailed || feedWindow.days >= LINK_SEARCH_MAX_DAYS;
   const linkStateSettled = scopeKeyRef.current === scopeKey && !feedLoading && !feedError;
   const resolvingLink = searchingForLink && !linkSearchStopped && linkStateSettled;
@@ -1342,20 +1400,32 @@ export default function Huddle() {
   // Post link → the conversation that holds it (see `targetPostLoaded`).
   // Searched in every conversation, not just the ones the search box shows.
   useEffect(() => {
-    if (!postParam || !targetPostLoaded || threadBy !== 'session') return;
+    if (!postParam || !targetPostLoaded || waitingForPostTopics || threadBy !== 'session') return;
     const match = allConversations.find((c) => c.thread.some((m) => m.id === postParam));
     // A post made off the clock has no Session thread: its conversation holds it.
     const offClock = match ? null : activePosts.find((p) => p.id === postParam && !p.clockEventId);
     const conversation = match?.id ?? (offClock && conversationThreadIdForPost(offClock, topics));
     if (!conversation) return;
-    setParams({ conversation, post: null, postId: null, q: null });
-  }, [postParam, targetPostLoaded, threadBy, allConversations, activePosts, setParams, topics]);
+    // A post outside the feed window needs its id on reload. Opening another
+    // conversation clears it; an in-window post needs only its conversation.
+    setParams({ conversation, post: archivedPost ? postParam : null, postId: null, q: null });
+  }, [
+    postParam,
+    targetPostLoaded,
+    waitingForPostTopics,
+    threadBy,
+    allConversations,
+    activePosts,
+    setParams,
+    topics,
+    archivedPost,
+  ]);
 
-  // A deleted post, or one from a team this link didn't carry, never resolves
-  // above — without this the inbox would quietly show its default conversation
-  // while the URL still named the post. Same timing guard as the conversation
-  // case, so a post still arriving over DDP isn't called missing.
-  const postUnavailable = postMissing && postSearched && linkStateSettled;
+  // A scoped lookup distinguishes a missing/private post from a transient
+  // failure. In neither case show a different conversation in its place.
+  const resolvingPost = !!postParam && !targetPostLoaded && !linkedPostResult && !feedError;
+  const postUnavailable = linkedPostResult?.state === 'missing';
+  const postLookupFailed = linkedPostResult?.state === 'error';
 
   // Posting from the inbox's chat input → huddle.createPost. Rejecting tells
   // SuperChat to put the typed text back, so only a failed upload or create
@@ -1537,8 +1607,9 @@ export default function Huddle() {
     const openLanding = async (postLoaded: boolean) => {
       if (!postLoaded) return;
       const opensThread = !!landing && landing !== conversationId;
+      const leavesArchive = archivedPost && !sendSchedule;
       // Nothing to do: it landed in the thread being read, and nothing hides it.
-      if (!opensThread && !confirmedElsewhere) return;
+      if (!opensThread && !confirmedElsewhere && !leavesArchive) return;
       // The new workday may not be in the topics yet.
       if (opensThread && landedTopicId && !topics.byId.has(landedTopicId)) await refreshTopics();
       // The live URL: hidden behind another page, Huddle's own render (and
@@ -1554,6 +1625,12 @@ export default function Huddle() {
       // A search that would hide the post stays on the screen otherwise.
       if (confirmedElsewhere) setSearchQuery('');
       if (opensThread) openConversation(landing);
+      else if (
+        leavesArchive &&
+        new URLSearchParams(liveLocation().search).get('post') === archivedPost.id
+      ) {
+        setParams({ post: null, postId: null });
+      }
     };
 
     // The Personal view reads its own cross-team list, not the team feed —
@@ -1702,9 +1779,15 @@ export default function Huddle() {
 
           {(scope === 'me' || selectedTeamId) && (
             <>
-              {(feedLoading || resolvingLink) && (
+              {(feedLoading ||
+                resolvingLink ||
+                resolvingPost ||
+                (waitingForPostTopics && !topicLookupFailed)) && (
                 <div className="huddle-loading flex items-center justify-center py-16">
-                  <Spinner size="lg" label="Loading posts" />
+                  <Spinner
+                    size="lg"
+                    label={waitingForPostTopics ? POST_LINK_TEXT.loadingTopic : 'Loading posts'}
+                  />
                 </div>
               )}
 
@@ -1721,7 +1804,39 @@ export default function Huddle() {
               )}
 
               {!conversationUnavailable && postUnavailable && (
-                <NoAccessState kind="not-found" resource="post" />
+                <NoAccessState
+                  kind="not-found"
+                  resource="post"
+                  action={{
+                    label: POST_LINK_TEXT.openInbox,
+                    onClick: () => setParams({ post: null, postId: null, conversation: null }),
+                  }}
+                />
+              )}
+
+              {(postLookupFailed || topicLookupFailed) && (
+                <Alert variant="danger" className="m-3">
+                  {topicLookupFailed ? POST_LINK_TEXT.topicError : POST_LINK_TEXT.loadError}
+                  <Button
+                    size="sm"
+                    variant="link"
+                    onClick={topicLookupFailed ? refreshTopics : retryLinkedPost}
+                  >
+                    {POST_LINK_TEXT.retry}
+                  </Button>
+                </Alert>
+              )}
+
+              {hasNewerMessages && (
+                <ButtonGroup>
+                  <Button
+                    size="sm"
+                    variant="link"
+                    onClick={() => setParams({ post: null, postId: null }, 'push')}
+                  >
+                    {POST_LINK_TEXT.recent}
+                  </Button>
+                </ButtonGroup>
               )}
 
               {linkSearchPaused && (
@@ -1782,6 +1897,9 @@ export default function Huddle() {
                   it opens the starter conversation (see `conversations`). */}
               {!feedLoading &&
                 !resolvingLink &&
+                !resolvingPost &&
+                !waitingForPostTopics &&
+                !postLookupFailed &&
                 !feedError &&
                 !conversationUnavailable &&
                 !postUnavailable &&
@@ -1796,7 +1914,7 @@ export default function Huddle() {
                         // Posting uploads each picked File; a base64 copy of a large
                         // video is more than a browser string, or a phone, can hold.
                         attachmentDataUrls={false}
-                        conversations={conversations}
+                        conversations={inboxConversations}
                         activeConversationId={activeConversation?.id}
                         onConversationOpened={(conversation) => openConversation(conversation.id)}
                         currentParticipantId={user.id}

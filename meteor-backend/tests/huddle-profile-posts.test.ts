@@ -12,7 +12,15 @@ const otherTeam = new ObjectId();
 let personalTeamId: string;
 
 interface Page {
-  posts: { id: string; teamId: string; userId: string; content: { text: string }; teamName: string; isPersonal: boolean }[];
+  posts: {
+    id: string;
+    teamId: string;
+    userId: string;
+    content: { text: string };
+    teamName: string;
+    isPersonal: boolean;
+    isSessionPlan: boolean;
+  }[];
   nextCursor: string | null;
 }
 
@@ -75,6 +83,78 @@ describe('profile Huddle posts', () => {
       'delivered', 'other', 'personal', 'scheduled', 'shared',
     ]);
     expect(own.result.posts.find((p) => p.content.text === 'personal')?.isPersonal).toBe(true);
+  });
+
+  it('excludes a team the viewer administers without having joined it', async () => {
+    const db = await getDb();
+    const teams = db.collection('teams');
+    await teams.updateOne({ _id: otherTeam }, { $set: { admins: [admin.userId] } });
+    try {
+      const page = await profile(admin.jwt);
+      expect(page.ok, page.error).toBe(true);
+      expect(page.result.posts.map((p) => p.content.text).sort()).toEqual(['delivered', 'shared']);
+
+      const other = await db.collection('huddlePosts').findOne({ teamId: String(otherTeam), userId: author.userId });
+      expect(other).toBeTruthy();
+      const params = { teamId: String(otherTeam), postId: String(other!._id) };
+      const link = await wormhole<{ post: unknown }>('huddle.getLinkedPost', params, admin.jwt);
+      expect(link.ok, link.error).toBe(true);
+      expect(link.result.post).toBeNull();
+    } finally {
+      await teams.updateOne({ _id: otherTeam }, { $set: { admins: [] } });
+    }
+  });
+
+  it('opens a visible older post whose 24-hex id was stored as a string', async () => {
+    const post = {
+      _id: new ObjectId().toHexString(),
+      userId: author.userId,
+      teamId: sharedTeam,
+      content: { text: 'Older field notes', mentions: [] },
+      createdAt: new Date('2021-03-17T09:00:00Z'),
+    };
+    const posts = (await getDb()).collection<typeof post>('huddlePosts');
+    await posts.insertOne(post);
+    try {
+      const link = await wormhole<{ post: { id: string; teamId: string } }>('huddle.getLinkedPost', {
+        teamId: String(sharedTeam), postId: post._id,
+      }, reader.jwt);
+      expect(link.ok, link.error).toBe(true);
+      expect(link.result.post).toMatchObject({ id: post._id, teamId: String(sharedTeam) });
+    } finally {
+      await posts.deleteOne({ _id: post._id });
+    }
+  });
+
+  it('identifies only the earliest eligible post even when the plan is on the next page', async () => {
+    const collection = (await getDb()).collection('huddlePosts');
+    const clockEventId = new ObjectId().toHexString();
+    const base = Date.now();
+    const post = (text: string, offset: number) => ({
+      _id: new ObjectId(), userId: author.userId, teamId: String(sharedTeam), clockEventId,
+      createdAt: new Date(base + offset), content: { text, mentions: [] },
+    });
+    const plan = { ...post('Plan for this shift', 3), teamId: sharedTeam };
+    const replies = Array.from({ length: 20 }, (_, i) => post('Unmarked historical reply', 4 + i));
+    await collection.insertMany([
+      { ...post('Private', 0), audienceIds: [author.userId] },
+      { ...post('Draft', 1), status: 'draft' },
+      { ...post('Timer update', 2), sessionUpdate: true },
+      plan,
+      ...replies,
+    ]);
+    try {
+      const first = await profile(reader.jwt);
+      expect(first.ok, first.error).toBe(true);
+      expect(first.result.posts.map((p) => p.id)).toEqual(replies.map((p) => String(p._id)).reverse());
+      expect(first.result.posts.every((p) => p.isSessionPlan === false)).toBe(true);
+      expect(first.result.nextCursor).toBeTypeOf('string');
+      const second = await profile(reader.jwt, first.result.nextCursor!);
+      expect(second.ok, second.error).toBe(true);
+      expect(second.result.posts.filter((p) => p.isSessionPlan).map((p) => p.id)).toEqual([String(plan._id)]);
+    } finally {
+      await collection.deleteMany({ clockEventId });
+    }
   });
 
   it('paginates posts with tied timestamps even if the cursor post is removed', async () => {
