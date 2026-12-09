@@ -54,7 +54,7 @@ Path params use `matchPath('/app/tickets/:ticketId', pathname)`, which returns `
 | Dashboard                       | `tab=me\|team`, `view=timesheet`, `member`, `request`                                        |
 | Huddle                          | `view=me` (Personal), `conversation`, `q`; `post` resolves to the `conversation` holding it  |
 | Tickets → My Week               | `view=week`, `date=YYYY-MM-DD` (today when absent)                                           |
-| Profile                         | `tab` (Feed when absent)                                                                     |
+| Profile                         | `tab=work` opens Work. Activity opens by default and for old `tab=feed` links.               |
 | People `/app/organization`      | `tab=members\|invitations\|chart` (admins; Members when absent), `q`, `role`                 |
 | Settings → Usage                | `period`, `usageOrg` — not `org`, which is the app-wide scope                                |
 | Settings                        | `section`; `github=taken\|expired`, `github_confirm=<code>` (Connect GitHub, read once)      |

@@ -1987,6 +1987,18 @@ Meteor.startup(async () => {
     },
   });
 
+  Wormhole.expose('huddle.getProfilePosts', {
+    description: "A profile author's posts in Huddles the caller can read, newest first.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        userId: { type: 'string' },
+        cursor: { type: 'string', description: 'nextCursor from the previous page' },
+      },
+      required: ['userId'],
+    },
+  });
+
   // Post authoring over REST as well as DDP. On mobile the WebView drops the
   // DDP socket whenever the app is backgrounded (recording a Pulse video, for
   // one), so these writes must not depend on a live socket.

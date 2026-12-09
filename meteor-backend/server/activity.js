@@ -76,8 +76,7 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'userId is required');
     }
 
-    // Same rule as `users.get`: this is the profile's Activity tab, so
-    // disagreeing would leave an authorized profile with an unavailable one.
+    // Reading another user's work event log requires profile access.
     await requireProfileAccess(
       userId,
       targetUserId,

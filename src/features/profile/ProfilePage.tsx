@@ -72,16 +72,13 @@ import { NoAccessState, type NoAccessKind } from '../../ui/NoAccessState';
 import { useQueryParam, useRouter } from '../../ui/router';
 import { settingsPath } from '../settings/settingsSections';
 import { ProfileActivityFeed } from './ProfileActivityFeed';
-import { ProfileFeed } from './ProfileFeed';
 import { ProfileWorkSnapshot } from './ProfileWorkSnapshot';
 import { WorkSummaryTags } from './WorkSummaryTags';
 import { TodayStatusCard } from '../timers/TodayStatusCard';
 
 type ProfilePageProps = { userId: string; username?: never } | { username: string; userId?: never };
 
-/** The tabs `?tab=` may name; anything else is treated as absent. */
-const PROFILE_TABS = ['feed', 'work', 'activity'] as const;
-type ProfileTab = (typeof PROFILE_TABS)[number];
+const PROFILE_TAB_LABELS = { activity: 'Activity', work: 'Work' };
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({ userId, username }) => {
   const { user: sessionUser } = useSession();
@@ -103,13 +100,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ userId, username }) =>
   // Background image state
   const [backgroundUrl, setBackgroundUrl] = useState<string | null>(null);
   const [backgroundUploading, setBackgroundUploading] = useState(false);
-  // Active tab — `?tab=` (Feed when absent). Switching pushes, so Back
-  // returns to the previous tab and a notification's `?tab=work` is just a link.
+  // Activity also handles legacy ?tab=feed links. Push tab changes so Back
+  // returns to the previous tab after opening Work.
   const [tabParam, setTabParam] = useQueryParam('tab', { mode: 'push' });
-  // A stale or hand-edited `?tab=` falls back to Feed rather than rendering
-  // a Tabs with no matching content.
-  const activeTab = PROFILE_TABS.includes(tabParam as ProfileTab) ? tabParam! : 'feed';
-  const setActiveTab = (tab: string) => setTabParam(tab === 'feed' ? null : tab);
+  const activeTab = tabParam === 'work' ? 'work' : 'activity';
+  const setActiveTab = (tab: string) => setTabParam(tab === 'work' ? 'work' : null);
 
   // One loader for the first paint and for pull-to-refresh, so a refresh that
   // fails lands on the same no-access or error state instead of emptying the
@@ -402,24 +397,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ userId, username }) =>
         />
       )}
 
-      {/* Tab rail — Feed | Work | Activity */}
       {profile && (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="mb-4 w-full">
-            <TabsTrigger value="feed" className="flex-1">
-              Feed
+            <TabsTrigger value="activity" className="flex-1">
+              {PROFILE_TAB_LABELS.activity}
             </TabsTrigger>
             <TabsTrigger value="work" className="flex-1">
-              Work
-            </TabsTrigger>
-            <TabsTrigger value="activity" className="flex-1">
-              Activity
+              {PROFILE_TAB_LABELS.work}
             </TabsTrigger>
           </TabsList>
 
-          {/* Feed tab */}
-          <TabsContent value="feed">
-            <ProfileFeed userId={profile.id} isOwn={isOwn} />
+          <TabsContent value="activity">
+            <ProfileActivityFeed key={profile.id} userId={profile.id} />
           </TabsContent>
 
           {/* Work tab */}
@@ -562,11 +552,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ userId, username }) =>
                 </ul>
               </Card>
             )}
-          </TabsContent>
-
-          {/* Activity tab */}
-          <TabsContent value="activity">
-            <ProfileActivityFeed userId={profile.id} />
           </TabsContent>
         </Tabs>
       )}

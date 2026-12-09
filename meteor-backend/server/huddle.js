@@ -1,6 +1,7 @@
 import { Meteor } from 'meteor/meteor';
 import { rawDb, isValidId } from './collections';
 import { requireIdentity } from './auth-bridge';
+import { requireProfileAccess } from './profile-access';
 import { resolveSince } from './huddle-window-core';
 import { priorSeconds } from './timer-updates-core';
 import { optionalRedmineBaseUrl } from './redmine-client';
@@ -35,7 +36,7 @@ import {
   keepForPost,
   sweepDiscardedUploads,
 } from './post-attachments-core.js';
-import { ObjectId } from 'mongodb';
+import { BSON, ObjectId } from 'mongodb';
 import { resolvePostConversation, shiftWorkdayId } from './conversations';
 import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './conversations-core';
 
@@ -63,7 +64,7 @@ Meteor.startup(async () => {
   try {
     const posts = rawDb().collection('huddlePosts');
     await posts.createIndex({ teamId: 1, createdAt: -1 });
-    await posts.createIndex({ userId: 1, createdAt: -1 });
+    await posts.createIndex({ userId: 1, createdAt: -1, _id: -1 });
     // agenda.js's overdue-delivery sweep: undelivered posts by due time.
     await posts.createIndex(
       { deliveredAt: 1, deliverAt: 1 },
@@ -174,6 +175,29 @@ function requireSince(since) {
   const sinceDate = resolveSince(since);
   if (!sinceDate) throw new Meteor.Error('bad-request', 'since must be an ISO date string');
   return sinceDate;
+}
+
+// A profile can span several teams and years. Page by creation time with the
+// post id breaking ties, preserving BSON types across the REST boundary.
+function profileCursorFilter(cursor) {
+  if (cursor === undefined) return {};
+  if (typeof cursor === 'string' && cursor.length <= 512) {
+    try {
+      const { createdAt, _id } = BSON.EJSON.parse(cursor);
+      if (createdAt instanceof Date && Number.isFinite(createdAt.getTime()) &&
+          (_id instanceof ObjectId || typeof _id === 'string')) {
+        // An expression compares string and ObjectId keys in BSON sort order,
+        // including when older posts used a different id type on the same date.
+        return { $or: [
+          { createdAt: { $lt: createdAt } },
+          { createdAt, $expr: { $lt: ['$_id', { $literal: _id }] } },
+        ] };
+      }
+    } catch {
+      // A malformed cursor gets the same client error over REST and DDP.
+    }
+  }
+  throw new Meteor.Error('bad-request', 'Invalid profile posts cursor');
 }
 
 /** Whether `filter` matches any post created before the window — i.e. there is more to load. */
@@ -1125,6 +1149,68 @@ Meteor.methods({
       posts.map((post) => enrichPost({ ...post, teamId: String(post.teamId) })),
     );
     return { posts: enriched, hasMore };
+  },
+
+  async 'huddle.getProfilePosts'({ userId, cursor } = {}) {
+    const { userId: viewerId } = await requireIdentity(this);
+    if (typeof userId !== 'string' || !userId) {
+      throw new Meteor.Error('bad-request', 'userId is required');
+    }
+    const before = profileCursorFilter(cursor);
+    await requireProfileAccess(viewerId, userId);
+
+    // Profile access (including an org admin's) does not grant entry to a
+    // Huddle. Apply the team feed's membership check for every page.
+    const teamScopes = [
+      { isPersonal: { $ne: true }, $or: [{ members: viewerId }, { admins: viewerId }] },
+    ];
+    if (userId === viewerId) teamScopes.push({ isPersonal: true, members: viewerId });
+    const teams = await rawDb().collection('teams')
+      .find({ $or: teamScopes }, { projection: { name: 1, isPersonal: 1 } }).toArray();
+    const teamsById = new Map(teams.map((team) => [String(team._id), team]));
+    // Team references on legacy posts can be ObjectIds instead of strings.
+    const teamIds = [...teamsById.keys()].flatMap((id) =>
+      /^[a-f0-9]{24}$/i.test(id) ? [id, toId(id)] : [id],
+    );
+    const limit = 20;
+    const docs = await rawDb().collection('huddlePosts')
+      .find(
+        { userId, teamId: { $in: teamIds }, ...PUBLISHED, $and: [visibleTo(viewerId), audienceFilter(viewerId), before] },
+        { projection: {
+          teamId: 1, userId: 1, content: 1, ticketIds: 1, ticketId: 1, createdAt: 1,
+          'attachments.mediaId': 1, 'attachments.url': 1, 'attachments.type': 1, 'attachments.filename': 1,
+          clockEventId: 1, sessionUpdate: 1, wrapUpAt: 1, deliverAt: 1, deliveredAt: 1,
+        } },
+      )
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .toArray();
+    const page = docs.slice(0, limit);
+    const last = page.at(-1);
+    const nextCursor = docs.length > limit
+      ? BSON.EJSON.stringify({ createdAt: last.createdAt, _id: last._id })
+      : null;
+    const posts = page.map((post) => {
+      const teamId = String(post.teamId);
+      const team = teamsById.get(teamId);
+      return {
+        id: String(post._id),
+        userId: post.userId,
+        teamId,
+        teamName: team.name,
+        isPersonal: team.isPersonal === true,
+        content: post.content ?? { text: '', mentions: [] },
+        attachments: post.attachments ?? [],
+        ticketCount: post.ticketIds?.length ?? (post.ticketId ? 1 : 0),
+        createdAt: new Date(post.createdAt).toISOString(),
+        clockEventId: post.clockEventId,
+        sessionUpdate: post.sessionUpdate === true,
+        wrapUpAt: post.wrapUpAt ? new Date(post.wrapUpAt).toISOString() : undefined,
+        deliverAt: post.deliverAt ? new Date(post.deliverAt).toISOString() : undefined,
+        deliveredAt: post.deliveredAt ? new Date(post.deliveredAt).toISOString() : undefined,
+      };
+    });
+    return { posts, nextCursor };
   },
 
   async 'huddle.createPost'({ teamId, content, ticketIds, ticketId, attachments, postDate, clockEventId, wrapUp, draft, deliverAt, conversationId }) {

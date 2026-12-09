@@ -1431,6 +1431,26 @@ export interface HuddleFeedPage {
   hasMore: boolean;
 }
 
+/** The published post fields used by a profile, with its destination team. */
+export interface ProfileHuddlePost extends Pick<
+  HuddlePost,
+  | 'id'
+  | 'userId'
+  | 'teamId'
+  | 'content'
+  | 'attachments'
+  | 'createdAt'
+  | 'clockEventId'
+  | 'sessionUpdate'
+  | 'wrapUpAt'
+  | 'deliverAt'
+  | 'deliveredAt'
+> {
+  teamName: string;
+  isPersonal: boolean;
+  ticketCount: number;
+}
+
 export interface HuddleComment {
   id: string;
   postId: string;
@@ -1481,6 +1501,13 @@ export const huddleApi = {
    *  view), from `since` (the last 30 days when omitted). */
   getMyPosts: (since?: string) =>
     wormholeCall<HuddleFeedPage>('huddle.getMyPosts', since ? { since } : {}),
+
+  /** One profile author's posts from the Huddles this viewer can open. */
+  getProfilePosts: (userId: string, cursor?: string) =>
+    wormholeCall<{ posts: ProfileHuddlePost[]; nextCursor: string | null }>(
+      'huddle.getProfilePosts',
+      { userId, cursor },
+    ),
 
   /** The caller's own post for a calendar date (YYYY-MM-DD) in a team, or null. */
   getMyPostForDate: (teamId: string, postDate: string) =>

@@ -73,7 +73,7 @@ const MARKDOWN_IMAGE = /(`+|~{3,})[\s\S]*?\1|\\[\s\S]|!\[[^\]]*\]\(([^()\s]+)\)/
  * since those show under the text with the post's other media. An image
  * that isn't one of its attachments stays where it was written.
  */
-export function shownBody(post: HuddlePost): string {
+export function shownBody(post: Pick<HuddlePost, 'content' | 'attachments'>): string {
   const text = post.content.text;
   if (!text || post.attachments.length === 0) return text;
   const attached = new Set(post.attachments.map((att) => mediaPathOf(att.url)));
@@ -453,7 +453,7 @@ const THREAD_TEXT = {
 } as const;
 
 /** A scheduled post whose time hasn't come (and wasn't sent early). */
-export function isAwaitingDelivery(post: HuddlePost): boolean {
+export function isAwaitingDelivery(post: Pick<HuddlePost, 'deliverAt' | 'deliveredAt'>): boolean {
   return !!post.deliverAt && !post.deliveredAt;
 }
 
