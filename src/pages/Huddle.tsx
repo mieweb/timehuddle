@@ -123,7 +123,7 @@ import {
 } from '../features/huddle/useInboxSlot';
 import { LoadOlderSentinel } from '../features/huddle/LoadOlderSentinel';
 import { useLinkedHuddlePost } from '../features/huddle/useLinkedHuddlePost';
-import { useFeedWindow, WINDOW_INITIAL_DAYS, windowSince } from '../features/huddle/useFeedWindow';
+import { isOutsideFirstWindow, useFeedWindow } from '../features/huddle/useFeedWindow';
 import { useStoredSidebarWidth } from '../features/huddle/useStoredSidebarWidth';
 import {
   GROUP_MENTION_OPTIONS,
@@ -822,6 +822,13 @@ export default function Huddle() {
   // change event.
   const targetPost = windowTarget ?? archivedPost;
   const targetPostLoaded = !!targetPost;
+  // One condition for every archived-link behavior: keeping `?post=` in the URL,
+  // opening the thread at the post, and leaving it for the recent messages. It
+  // follows where the post falls, not how it was loaded, so a reader who has
+  // already widened the window gets the same result as a fresh visit.
+  const archivedTarget =
+    targetPost && (archivedPost || isOutsideFirstWindow(targetPost, user?.id)) ? targetPost : null;
+  const linkIsArchived = !!archivedTarget;
   const waitingForPostTopics =
     !!targetPost &&
     !targetPost.clockEventId &&
@@ -1188,8 +1195,8 @@ export default function Huddle() {
   // the intervening messages haven't been read; show its end of the thread
   // until the reader chooses the recent messages or sends one.
   const archivedIndex =
-    archivedPost && linkedConversation
-      ? linkedConversation.thread.findIndex((message) => message.id === archivedPost.id)
+    archivedTarget && linkedConversation
+      ? linkedConversation.thread.findIndex((message) => message.id === archivedTarget.id)
       : -1;
   const hasNewerMessages =
     !!linkedConversation &&
@@ -1408,22 +1415,19 @@ export default function Huddle() {
 
   // Post link → the conversation that holds it (see `targetPostLoaded`).
   // Searched in every conversation, not just the ones the search box shows.
+  // Conversation mode too: a retained post link follows its post when that moves
+  // to another conversation (a scheduled post, once delivered).
   useEffect(() => {
-    if (!postParam || !targetPostLoaded || waitingForPostTopics || threadBy !== 'session') return;
+    if (!postParam || !targetPostLoaded || waitingForPostTopics) return;
+    if (threadBy !== 'session' && threadBy !== 'conversation') return;
     const match = allConversations.find((c) => c.thread.some((m) => m.id === postParam));
     // A post made off the clock has no Session thread: its conversation holds it.
     const offClock = match ? null : activePosts.find((p) => p.id === postParam && !p.clockEventId);
     const conversation = match?.id ?? (offClock && conversationThreadIdForPost(offClock, topics));
     if (!conversation) return;
-    // A post outside the feed's first window needs its id on reload, whether it
-    // came from a lookup or from a window the reader widened. Opening another
-    // conversation clears it; a post a fresh visit already loads needs only its
-    // conversation.
-    const postDate = activePosts.find((p) => p.id === postParam)?.createdAt;
-    const needsPostId =
-      !!archivedPost ||
-      (!!postDate && Date.parse(postDate) < Date.parse(windowSince(WINDOW_INITIAL_DAYS)));
-    setParams({ conversation, post: needsPostId ? postParam : null, postId: null, q: null });
+    // An archived post needs its id on reload. Opening another conversation
+    // clears it; a post a fresh visit already loads needs only its conversation.
+    setParams({ conversation, post: linkIsArchived ? postParam : null, postId: null, q: null });
   }, [
     postParam,
     targetPostLoaded,
@@ -1433,7 +1437,7 @@ export default function Huddle() {
     activePosts,
     setParams,
     topics,
-    archivedPost,
+    linkIsArchived,
   ]);
 
   // A scoped lookup distinguishes a missing/private post from a transient
@@ -1622,7 +1626,7 @@ export default function Huddle() {
     const openLanding = async (postLoaded: boolean) => {
       if (!postLoaded) return;
       const opensThread = !!landing && landing !== conversationId;
-      const leavesArchive = archivedPost && !sendSchedule;
+      const leavesArchive = archivedTarget && !sendSchedule;
       // Nothing to do: it landed in the thread being read, and nothing hides it.
       if (!opensThread && !confirmedElsewhere && !leavesArchive) return;
       // The new workday may not be in the topics yet.
@@ -1642,7 +1646,7 @@ export default function Huddle() {
       if (opensThread) openConversation(landing);
       else if (
         leavesArchive &&
-        new URLSearchParams(liveLocation().search).get('post') === archivedPost.id
+        new URLSearchParams(liveLocation().search).get('post') === archivedTarget.id
       ) {
         setParams({ post: null, postId: null });
       }

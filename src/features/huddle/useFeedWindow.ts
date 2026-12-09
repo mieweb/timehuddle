@@ -9,6 +9,8 @@
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
 
+import type { HuddlePost } from '../../lib/api';
+
 export const WINDOW_INITIAL_DAYS = 30;
 export const WINDOW_STEP_DAYS = 30;
 
@@ -18,6 +20,23 @@ export function windowSince(days: number, now: number = Date.now()): string {
   start.setHours(0, 0, 0, 0);
   start.setDate(start.getDate() - days);
   return start.toISOString();
+}
+
+/**
+ * Whether a fresh visit would not load `post` with the feed's first window: the
+ * server's own rule, where a scheduled post counts from its delivery and its
+ * author's waiting one is always in. Such a post is "archived": a link to it
+ * keeps its id in the URL, and the thread opens at the post.
+ */
+export function isOutsideFirstWindow(
+  post: Pick<HuddlePost, 'userId' | 'createdAt' | 'deliverAt' | 'deliveredAt'>,
+  viewerId: string | undefined,
+  now: number = Date.now(),
+): boolean {
+  const start = Date.parse(windowSince(WINDOW_INITIAL_DAYS, now));
+  if (Date.parse(post.createdAt) >= start) return false;
+  if (post.deliveredAt && Date.parse(post.deliveredAt) >= start) return false;
+  return !(post.userId === viewerId && post.deliverAt && !post.deliveredAt);
 }
 
 interface WindowState {
