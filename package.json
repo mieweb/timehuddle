@@ -150,7 +150,7 @@
     "husky": "^9.1.6",
     "jsdom": "^29.1.0",
     "lint-staged": "^15.2.10",
-    "mongodb": "^7.5.0",
+    "mongodb": "^7.8.0",
     "patch-package": "^8.0.1",
     "postcss": "^8.5.26",
     "postcss-cli": "^11.0.1",
