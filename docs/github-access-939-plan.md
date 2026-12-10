@@ -54,7 +54,7 @@ No code.
 - [ ] Is trying each picked account for `repo-123` acceptable? It can mean up to 12 extra requests to GitHub for one search.
 - [ ] Should a lone result found that way still be labelled with its owner?
 - [x] What happens when GitHub revokes installation access independently of unlinking? Sync pauses and an owner decides (Part 3).
-- [ ] Release note: add to 1.4.0, or bump to a new version?
+- [x] Release note: added to 1.4.0 (not tagged yet).
 
 ## Checklist
 
@@ -62,4 +62,4 @@ No code.
 - [x] Part 2: team-scoped GitHub App repository links and sync, with tests for team isolation and organization-owner authorization on link and unlink, including denial for team-only admins and owners of other organizations
 - [ ] Part 3: private repository warning, including confirmation, cancellation and unknown-visibility tests; verify that removing details retains ticket numbers and time entries, clears historical labels and keeps same-number tickets distinct
 - [ ] Part 4: OAuth app transferred to mieweb, `github-connect.md` updated
-- [ ] Release note
+- [x] Release note
