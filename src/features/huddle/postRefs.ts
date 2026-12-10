@@ -60,9 +60,17 @@ export function postRefsIn(text: string, refs: TeamRefs) {
   const linked = profileIdsInText(text).filter((id) => memberIds.has(id));
   return {
     // A link's label isn't scanned as typed: `@Ann-Marie Jones` would match `@Ann`.
+    // The composer escapes a plain pick's Markdown (`@\_ops\_`), so names are
+    // matched against the text as it reads.
     mentions: [
-      ...new Set([...linked, ...detectMentions(withoutReferenceLinks(text), refs.members)]),
+      ...new Set([
+        ...linked,
+        ...detectMentions(unescapeMarkdown(withoutReferenceLinks(text)), refs.members),
+      ]),
     ],
     ticketIds: teamTicketIdsInText(text, refs.ticketIds),
   };
 }
+
+/** `text` with each CommonMark backslash escape (`\_`, `\*`) replaced by the character it escapes. */
+const unescapeMarkdown = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1');
