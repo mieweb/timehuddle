@@ -2,6 +2,7 @@ import {
   Alert,
   Badge,
   Button,
+  ButtonGroup,
   Card,
   CardContent,
   CardHeader,
@@ -19,6 +20,8 @@ import {
   type RepoLinksAnswer,
   type RepoSyncResult,
 } from '../../lib/api';
+
+import { LinkConfirmDialog, UnlinkDialog, shareWarning } from './RepoLinkDialogs';
 
 export const REPO_LINKS_STRINGS = {
   title: 'GitHub repositories',
@@ -40,6 +43,9 @@ export const REPO_LINKS_STRINGS = {
   link: 'Link',
   linking: 'Linking…',
   syncNow: 'Sync now',
+  unlink: 'Unlink',
+  unlinked: (fullName: string) => `${fullName} unlinked.`,
+  unlinkBusy: (fullName: string) => `${fullName} is syncing. Try again in a moment.`,
   syncing: 'Syncing…',
   linkedTo: (team: string | null) => `→ ${team ?? 'a team that no longer exists'}`,
   tickets: (count: number) => (count === 1 ? '1 ticket' : `${count} tickets`),
@@ -62,7 +68,17 @@ export const REPO_LINKS_STRINGS = {
 const errorText = (err: unknown) =>
   err instanceof ApiError ? err.message : REPO_LINKS_STRINGS.actionFailed;
 
-function LinkRow({ link, busy, onSync }: { link: RepoLink; busy: boolean; onSync: () => void }) {
+function LinkRow({
+  link,
+  busy,
+  onSync,
+  onUnlink,
+}: {
+  link: RepoLink;
+  busy: boolean;
+  onSync: () => void;
+  onUnlink: () => void;
+}) {
   const paused = Boolean(link.accessRemovedAt);
   return (
     <li className="org-repo-link-row flex flex-wrap items-start justify-between gap-2 py-3">
@@ -80,22 +96,37 @@ function LinkRow({ link, busy, onSync }: { link: RepoLink; busy: boolean; onSync
           {REPO_LINKS_STRINGS.tickets(link.ticketCount)} ·{' '}
           {REPO_LINKS_STRINGS.lastSynced(link.lastSyncedAt)}
         </Text>
+        <Text size="xs" variant="muted">
+          {shareWarning(link.isPrivate)}
+        </Text>
         {paused && (
           <Text size="xs" variant="muted">
             {REPO_LINKS_STRINGS.accessRemovedHelp}
           </Text>
         )}
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={busy}
-        aria-label={`${REPO_LINKS_STRINGS.syncNow}: ${link.fullName}`}
-        onClick={onSync}
-      >
-        {busy ? REPO_LINKS_STRINGS.syncing : REPO_LINKS_STRINGS.syncNow}
-      </Button>
+      <ButtonGroup>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          aria-label={`${REPO_LINKS_STRINGS.syncNow}: ${link.fullName}`}
+          onClick={onSync}
+        >
+          {busy ? REPO_LINKS_STRINGS.syncing : REPO_LINKS_STRINGS.syncNow}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          aria-label={`${REPO_LINKS_STRINGS.unlink}: ${link.fullName}`}
+          onClick={onUnlink}
+        >
+          {REPO_LINKS_STRINGS.unlink}
+        </Button>
+      </ButtonGroup>
     </li>
   );
 }
@@ -112,6 +143,8 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<LinkableRepo | null>(null);
+  const [unlinking, setUnlinking] = useState<RepoLink | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -148,16 +181,31 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
     }
   };
 
-  const linkRepo = (event: React.FormEvent) => {
+  const teamName = (id: string) => answer?.teams.find((team) => team.id === id)?.name ?? '';
+
+  // Nothing is saved until the owner confirms who will see the issues.
+  const askToLink = (event: React.FormEvent) => {
     event.preventDefault();
     const repo = repos?.find((each) => String(each.id) === repoId);
-    if (!repo || !teamId) return;
+    if (repo && teamId) setConfirming(repo);
+  };
+
+  const linkRepo = (repo: LinkableRepo) =>
     void act('link', async () => {
       const { sync } = await repoLinksApi.create(orgId, teamId, repo.id);
       setRepoId('');
+      setConfirming(null);
       return REPO_LINKS_STRINGS.synced(sync, repo.fullName);
     });
-  };
+
+  const unlink = (link: RepoLink, removeDetails: boolean) =>
+    void act(link.id, async () => {
+      const result = await repoLinksApi.remove(orgId, link.id, removeDetails);
+      setUnlinking(null);
+      return 'busy' in result
+        ? REPO_LINKS_STRINGS.unlinkBusy(link.fullName)
+        : REPO_LINKS_STRINGS.unlinked(link.fullName);
+    });
 
   const syncNow = (link: RepoLink) =>
     void act(link.id, async () =>
@@ -199,6 +247,7 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
                     link={link}
                     busy={busy === link.id}
                     onSync={() => syncNow(link)}
+                    onUnlink={() => setUnlinking(link)}
                   />
                 ))}
               </ul>
@@ -207,7 +256,7 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
             <form
               className="org-repo-link-form space-y-3"
               aria-labelledby="org-repo-link-heading"
-              onSubmit={linkRepo}
+              onSubmit={askToLink}
             >
               <Text id="org-repo-link-heading" size="sm" weight="medium">
                 {REPO_LINKS_STRINGS.linkHeading}
@@ -260,6 +309,26 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
               </Text>
             </form>
           </>
+        )}
+        {confirming && (
+          <LinkConfirmDialog
+            repo={confirming.fullName}
+            team={teamName(teamId)}
+            isPrivate={confirming.private}
+            busy={busy === 'link'}
+            onConfirm={() => linkRepo(confirming)}
+            onCancel={() => setConfirming(null)}
+          />
+        )}
+        {unlinking && (
+          <UnlinkDialog
+            repo={unlinking.fullName}
+            team={unlinking.teamName ?? ''}
+            tickets={unlinking.ticketCount}
+            busy={busy === unlinking.id}
+            onUnlink={(removeDetails) => unlink(unlinking, removeDetails)}
+            onCancel={() => setUnlinking(null)}
+          />
         )}
       </CardContent>
     </Card>

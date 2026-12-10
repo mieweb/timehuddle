@@ -59,7 +59,7 @@ No code.
 ## Checklist
 
 - [x] Part 1: search by repo and number, with unit tests
-- [ ] Part 2: team-scoped GitHub App repository links and sync, with tests for team isolation and organization-owner authorization on link and unlink, including denial for team-only admins and owners of other organizations
+- [x] Part 2: team-scoped GitHub App repository links and sync, with tests for team isolation and organization-owner authorization on link and unlink, including denial for team-only admins and owners of other organizations
 - [ ] Part 3: private repository warning, including confirmation, cancellation and unknown-visibility tests; verify that removing details retains ticket numbers and time entries, clears historical labels and keeps same-number tickets distinct
 - [ ] Part 4: OAuth app transferred to mieweb, `github-connect.md` updated
 - [ ] Release note

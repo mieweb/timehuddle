@@ -3346,6 +3346,8 @@ export interface RepoLink {
   teamName: string | null;
   /** `owner/repo` */
   fullName: string;
+  /** Whether the repository is private on GitHub; null when not known yet. */
+  isPrivate: boolean | null;
   /** Live tickets the link's sync made or took over. */
   ticketCount: number;
   lastSyncedAt: string | null;
@@ -3376,11 +3378,20 @@ export type RepoSyncResult =
 export const repoLinksApi = {
   list: (orgId: string) => wormholeCall<RepoLinksAnswer>('repoLinks.list', { orgId }),
   available: (orgId: string) => wormholeCall<LinkableRepo[]>('repoLinks.available', { orgId }),
+  /** Only after the owner confirmed the warning about who will see the issues. */
   create: (orgId: string, teamId: string, repoId: number) =>
     wormholeCall<{ link: RepoLink; sync: RepoSyncResult }>('repoLinks.create', {
       orgId,
       teamId,
       repoId,
+      confirmed: true,
+    }),
+  /** Unlink; `removeDetails` leaves its tickets called only by their issue numbers. */
+  remove: (orgId: string, linkId: string, removeDetails: boolean) =>
+    wormholeCall<{ tickets: number } | { busy: true }>('repoLinks.remove', {
+      orgId,
+      linkId,
+      removeDetails,
     }),
   syncNow: (orgId: string, linkId: string) =>
     wormholeCall<RepoSyncResult>('repoLinks.syncNow', { orgId, linkId }),

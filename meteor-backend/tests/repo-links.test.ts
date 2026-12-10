@@ -114,7 +114,7 @@ beforeEach(async () => {
 });
 
 const create = (who: string, fields: Record<string, unknown>) =>
-  wormhole('repoLinks.create', { orgId, teamId, repoId: 42, ...fields }, jwt[who]);
+  wormhole('repoLinks.create', { orgId, teamId, repoId: 42, confirmed: true, ...fields }, jwt[who]);
 
 describe('who may see linked repositories', () => {
   it('is the org owner, and the server says it has a GitHub App', async () => {
@@ -176,6 +176,12 @@ describe('who may link a repository', () => {
     expect(await db.collection('repo_links').countDocuments({ orgId })).toBe(0);
   });
 
+  it('needs the owner to confirm who will see the issues', async () => {
+    const res = await create('owner', { confirmed: undefined });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/Confirm that the team may see/);
+  });
+
   it('refuses a repository id that isn’t one', async () => {
     const res = await create('owner', { repoId: 'acme/payroll' });
     expect(res.ok).toBe(false);
@@ -206,5 +212,158 @@ describe('who may sync a link', () => {
     );
     expect(viaOtherOrg.ok).toBe(false);
     expect(viaOtherOrg.error).toMatch(/Only an organization owner/);
+  });
+});
+
+describe('unlinking', () => {
+  const remove = (who: string, linkId: string, removeDetails: unknown) =>
+    wormhole<{ tickets: number }>('repoLinks.remove', { orgId, linkId, removeDetails }, jwt[who]);
+
+  /** A link with one synced ticket for issue #482, plus copies of its title in other records. */
+  async function seedLink(repo: string, title: string) {
+    const db = await getDb();
+    const { insertedId: link } = await db.collection('repo_links').insertOne({
+      orgId,
+      teamId,
+      repoId: Math.floor(Math.random() * 1e9),
+      fullName: repo,
+      installationId: 1,
+      createdBy: id.owner,
+      createdAt: new Date(),
+    });
+    const linkId = link.toHexString();
+    const ticket = new ObjectId();
+    const ticketId = ticket.toHexString();
+    const url = `https://github.com/${repo}/issues/482`;
+    await db.collection('tickets').insertOne({
+      _id: ticket,
+      teamId,
+      number: 1,
+      title,
+      github: url,
+      linkIsIssue: true,
+      repoLinkId: linkId,
+      status: 'open',
+      createdBy: id.owner,
+      createdAt: new Date(),
+    });
+    const entry = new ObjectId();
+    await db
+      .collection('workitems')
+      .insertOne({ _id: entry, userId: id.owner, ticketId, date: '2026-12-10' });
+    await db.collection('huddlePosts').insertOne({
+      _id: new ObjectId(),
+      teamId,
+      userId: id.owner,
+      content: {
+        text: `*Worked 2h on [payroll-482: ${title}](/app/tickets/${ticketId})*`,
+        mentions: [],
+      },
+      createdAt: new Date(),
+    });
+    await db.collection('activities').insertOne({
+      _id: new ObjectId(),
+      teamId,
+      type: 'ticket.updated',
+      payload: { ticketId, ticketTitle: title, teamId },
+      occurredAt: new Date(),
+    });
+    await db.collection('notifications').insertOne({
+      _id: new ObjectId(),
+      userId: id.owner,
+      title: 'Huddle',
+      body: `Ada assigned you "${title}"`,
+      data: { type: 'ticket-assigned', ticketId, ticketTitle: title, teamId },
+      read: false,
+      createdAt: new Date(),
+    });
+    await db.collection('timesheetchangerequests').insertOne({
+      _id: new ObjectId(),
+      teamId,
+      userId: id.owner,
+      kind: 'timer',
+      targetId: entry.toHexString(),
+      label: `${title} — 2026-12-10`,
+      status: 'pending',
+    });
+    return { linkId, ticket, ticketId, entryId: entry.toHexString() };
+  }
+
+  async function cleanUp() {
+    const db = await getDb();
+    for (const name of ['tickets', 'huddlePosts', 'activities', 'timesheetchangerequests']) {
+      await db.collection(name).deleteMany({ teamId });
+    }
+    await db.collection('workitems').deleteMany({ userId: id.owner });
+    await db.collection('notifications').deleteMany({ userId: id.owner });
+  }
+
+  beforeEach(cleanUp);
+  afterAll(cleanUp);
+
+  it('is for org owners only', async () => {
+    const { linkId } = await seedLink('acme/payroll', 'Fix payroll export');
+    const res = await remove('admin', linkId, false);
+    expect(res.ok).toBe(false);
+    const db = await getDb();
+    expect(await db.collection('repo_links').countDocuments({ _id: new ObjectId(linkId) })).toBe(1);
+  });
+
+  it('keeping details stops sync and leaves the ticket as it is', async () => {
+    const { linkId, ticket } = await seedLink('acme/payroll', 'Fix payroll export');
+    const res = await remove('owner', linkId, false);
+    expect(res.ok).toBe(true);
+    expect(res.result.tickets).toBe(1);
+    const db = await getDb();
+    expect(await db.collection('repo_links').countDocuments({ _id: new ObjectId(linkId) })).toBe(0);
+    const kept = await db.collection('tickets').findOne({ _id: ticket });
+    expect(kept).toMatchObject({
+      title: 'Fix payroll export',
+      github: 'https://github.com/acme/payroll/issues/482',
+    });
+    expect(kept?.repoLinkId).toBeUndefined();
+  });
+
+  it('removing details leaves only #482 everywhere, for that link’s ticket only', async () => {
+    const gone = await seedLink('acme/payroll', 'Fix payroll export');
+    const other = await seedLink('acme/billing', 'Billing stays');
+    const res = await remove('owner', gone.linkId, true);
+    expect(res.ok).toBe(true);
+    const db = await getDb();
+
+    const ticket = await db.collection('tickets').findOne({ _id: gone.ticket });
+    expect(ticket).toMatchObject({ title: '#482', github: '' });
+    expect(ticket?.linkIsIssue).toBeUndefined();
+    const post = await db
+      .collection('huddlePosts')
+      .findOne({ 'content.text': { $regex: gone.ticketId } });
+    expect(post?.content.text).toBe(`*Worked 2h on [#482](/app/tickets/${gone.ticketId})*`);
+    const activity = await db
+      .collection('activities')
+      .findOne({ 'payload.ticketId': gone.ticketId });
+    expect(activity?.payload.ticketTitle).toBe('#482');
+    const notice = await db.collection('notifications').findOne({ 'data.ticketId': gone.ticketId });
+    expect(notice).toMatchObject({
+      body: 'Ada assigned you "#482"',
+      data: { ticketTitle: '#482' },
+    });
+    const request = await db
+      .collection('timesheetchangerequests')
+      .findOne({ targetId: gone.entryId });
+    expect(request?.label).toBe('#482 — 2026-12-10');
+
+    // The other repository's #482 is untouched.
+    const untouched = await db.collection('tickets').findOne({ _id: other.ticket });
+    expect(untouched).toMatchObject({ title: 'Billing stays', repoLinkId: other.linkId });
+    const otherPost = await db
+      .collection('huddlePosts')
+      .findOne({ 'content.text': { $regex: other.ticketId } });
+    expect(otherPost?.content.text).toContain('Billing stays');
+  });
+
+  it('needs an explicit keep or remove', async () => {
+    const { linkId } = await seedLink('acme/payroll', 'Fix payroll export');
+    const res = await remove('owner', linkId, undefined);
+    expect(res.ok).toBe(false);
   });
 });

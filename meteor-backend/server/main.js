@@ -2995,8 +2995,26 @@ Meteor.startup(async () => {
         orgId: { type: 'string' },
         teamId: { type: 'string' },
         repoId: { type: 'number', description: 'GitHub repository id' },
+        confirmed: {
+          type: 'boolean',
+          description:
+            "Must be true: everyone with access to the team's tickets will see the repository's issue titles, numbers and links, even if they can't open the repository on GitHub",
+        },
       },
-      required: ['orgId', 'teamId', 'repoId'],
+      required: ['orgId', 'teamId', 'repoId', 'confirmed'],
+    },
+  });
+  Wormhole.expose('repoLinks.remove', {
+    description:
+      "Unlink a GitHub repository from its team; removeDetails also clears its tickets' titles, repository and address, leaving each its issue number (org owners only)",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        orgId: { type: 'string' },
+        linkId: { type: 'string' },
+        removeDetails: { type: 'boolean' },
+      },
+      required: ['orgId', 'linkId', 'removeDetails'],
     },
   });
   Wormhole.expose('repoLinks.syncNow', {

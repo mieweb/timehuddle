@@ -57,7 +57,13 @@ async function pauseLink(link) {
       userId,
       title: 'GitHub repository',
       body,
-      data: { type: 'repo-link-paused', orgId: link.orgId, teamId: link.teamId, url: SETTINGS_URL },
+      data: {
+        type: 'repo-link-paused',
+        orgId: link.orgId,
+        teamId: link.teamId,
+        linkId: link._id.toHexString(),
+        url: SETTINGS_URL,
+      },
     }).catch((err) => console.error('[repo-sync] notice failed:', err));
   }
   return { paused: true };
@@ -145,13 +151,12 @@ async function createTicket(link, linkId, fullName, issue) {
 }
 
 /**
- * Bring one link's tickets in step with the repo's open issues. Returns
- * `{ created, updated }`, `{ paused: true }` when GitHub no longer gives the app
- * the repository, or `{ busy: true }` when another sync of it is running.
+ * Mark link `linkId` as syncing and return it, or null while another sync (or
+ * an unlink) holds it. A claim older than SYNC_STALE_MS crashed and is taken over.
  */
-export async function syncLink(linkId) {
+export async function claimSync(linkId) {
   const now = new Date();
-  const link = await links().findOneAndUpdate(
+  return links().findOneAndUpdate(
     {
       _id: new ObjectId(linkId),
       $or: [
@@ -161,6 +166,15 @@ export async function syncLink(linkId) {
     },
     { $set: { syncingSince: now } },
   );
+}
+
+/**
+ * Bring one link's tickets in step with the repo's open issues. Returns
+ * `{ created, updated }`, `{ paused: true }` when GitHub no longer gives the app
+ * the repository, or `{ busy: true }` when another sync of it is running.
+ */
+export async function syncLink(linkId) {
+  const link = await claimSync(linkId);
   if (!link) return { busy: true };
   try {
     const access = await reachRepo(link);
@@ -183,6 +197,7 @@ export async function syncLink(linkId) {
           lastSyncedAt: new Date(),
           installationId: access.installationId,
           fullName: access.repo.full_name,
+          isPrivate: Boolean(access.repo.private),
         },
         $unset: { accessRemovedAt: 1 },
       },

@@ -25,6 +25,7 @@ import {
 } from './github-app';
 import { requireOrgOwner } from './organizations';
 import { syncLink } from './repo-sync';
+import { unlinkRepo } from './repo-unlink';
 import { githubRepoIds } from './sources/github-hooks';
 import { driverFor } from './sources/registry';
 
@@ -78,6 +79,15 @@ async function readableRepo(userId, repoId) {
   throw new Meteor.Error('forbidden', 'Your GitHub account can’t read that repository.');
 }
 
+/** Link `linkId`, if it belongs to org `orgId`. */
+async function requireOrgLink(orgId, linkId) {
+  const link = isValidId(linkId)
+    ? await RepoLinks.rawCollection().findOne({ _id: new ObjectId(linkId), orgId })
+    : null;
+  if (!link) throw new Meteor.Error('not-found', 'That repository isn’t linked here.');
+  return link;
+}
+
 async function publicLinks(orgId) {
   const links = await RepoLinks.find({ orgId }, { sort: { createdAt: 1 } }).fetchAsync();
   const teams = await Teams.find(
@@ -95,6 +105,8 @@ async function publicLinks(orgId) {
           teamId: link.teamId,
           teamName: teamName.get(link.teamId) ?? null,
           fullName: link.fullName,
+          // Unknown on a link saved before it was recorded: warned about as private.
+          isPrivate: link.isPrivate ?? null,
           lastSyncedAt: link.lastSyncedAt ?? null,
           accessRemovedAt: link.accessRemovedAt ?? null,
           ticketCount: await Tickets.find({
@@ -145,13 +157,21 @@ Meteor.methods({
   },
 
   /**
-   * Link repository `repoId` to team `teamId` and sync it right away. Checked
+   * Link repository `repoId` to team `teamId` and sync it right away, once
+   * the owner `confirmed` the team may see its issues. Checked
    * again here, not only in the list: the caller can read it, and the app is
    * installed on it. Returns `{ link, sync }`.
    */
-  async 'repoLinks.create'({ orgId, teamId, repoId } = {}) {
+  async 'repoLinks.create'({ orgId, teamId, repoId, confirmed } = {}) {
     const { userId } = await requireIdentity(this);
     await requireOrgOwner(orgId, userId, OWNERS_ONLY);
+    // The owner saw who will see the issues (Settings' warning) and agreed.
+    if (confirmed !== true) {
+      throw new Meteor.Error(
+        'confirmation-required',
+        'Confirm that the team may see this repository’s issue titles, numbers and links.',
+      );
+    }
     if (!githubAppConfigured()) throw notSetUp();
     await requireOrgTeam(orgId, teamId);
     if (!Number.isSafeInteger(repoId) || repoId <= 0) {
@@ -172,6 +192,7 @@ Meteor.methods({
         teamId,
         repoId,
         fullName: repo.full_name,
+        isPrivate: Boolean(repo.private),
         installationId: installation.id,
         createdBy: userId,
         createdAt: new Date(),
@@ -191,14 +212,27 @@ Meteor.methods({
     return { link: links.find((link) => link.id === linkId), sync };
   },
 
+  /**
+   * Unlink one of the org's links. Sync stops either way; `removeDetails`
+   * also clears its tickets' titles, repository and address, leaving each
+   * called by its issue number. Returns `{ tickets }`, or `{ busy: true }`
+   * while it is syncing.
+   */
+  async 'repoLinks.remove'({ orgId, linkId, removeDetails } = {}) {
+    const { userId } = await requireIdentity(this);
+    await requireOrgOwner(orgId, userId, OWNERS_ONLY);
+    if (typeof removeDetails !== 'boolean') {
+      throw new Meteor.Error('validation-error', 'removeDetails must be true or false');
+    }
+    await requireOrgLink(orgId, linkId);
+    return unlinkRepo(linkId, { removeDetails });
+  },
+
   /** Sync one of the org's links now. Returns what `syncLink` did. */
   async 'repoLinks.syncNow'({ orgId, linkId } = {}) {
     const { userId } = await requireIdentity(this);
     await requireOrgOwner(orgId, userId, OWNERS_ONLY);
-    const link = isValidId(linkId)
-      ? await RepoLinks.rawCollection().findOne({ _id: new ObjectId(linkId), orgId })
-      : null;
-    if (!link) throw new Meteor.Error('not-found', 'That repository isn’t linked here.');
+    await requireOrgLink(orgId, linkId);
     return syncLink(linkId);
   },
 });
