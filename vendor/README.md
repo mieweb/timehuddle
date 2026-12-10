@@ -19,11 +19,6 @@ around in this app. Vendoring lets the app use that branch before it is released
 `timehuddle/next` (`main` plus whatever was still in review); everything it carried has merged, so
 the app now builds straight from `main` and no longer uses that branch.
 
-**Until [mieweb/ui#871](https://github.com/mieweb/ui/pull/871) merges**, the pointer is that PR's
-head (`7c5b252e`): `main` plus the fix that keeps the unread badges' screen-reader text inside the
-SuperChat conversation list. Don't run `npm run ui:sync` before it merges: that checks out `main`
-and would drop the fix. Once it has merged, `ui:sync` moves the pointer onto `main`.
-
 CI and Docker never check the submodule out: they install the committed tarball.
 
 ```mermaid
