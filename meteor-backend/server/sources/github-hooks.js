@@ -19,6 +19,10 @@ const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const MAX_REPO_PAGES = 5;
 const reposCache = createUserTtlCache(5 * 60 * 1000);
 const REPO_ID = /^([\w.-]+)-(\d+)$/;
+/** `owner/repo-123` or `owner/repo#123`: an address, asked for as a pasted link is. */
+const REPO_ADDRESS = /^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([\w.-]+)[-#](\d+)$/;
+/** `.` and `..` are path steps, not repos: in `/repos/{owner}/{repo}` they would climb out. */
+const DOTS_ONLY = /^\.+$/;
 const BARE_NUMBER = /^#?\d+$/;
 
 /** How the engine's status field reads an issue: state as a named, movable status. */
@@ -100,8 +104,13 @@ export function readQuery(query) {
     const ref = matchIssueUrl(github, text);
     return ref ? { container: ref.container, number: ref.key } : null;
   }
+  const address = text.match(REPO_ADDRESS);
+  if (address) {
+    const [, owner, repo, number] = address;
+    return DOTS_ONLY.test(repo) ? null : { container: `${owner}/${repo}`, number };
+  }
   const id = text.match(REPO_ID);
-  if (id) return { repo: id[1], number: id[2] };
+  if (id) return DOTS_ONLY.test(id[1]) ? null : { repo: id[1], number: id[2] };
   // A bare number means nothing without a repo, and @name isn't a title.
   if (BARE_NUMBER.test(text) || text.startsWith('@') || text.length < 3) return null;
   return { words: text };
@@ -150,23 +159,43 @@ async function oneIssue(request, container, number) {
 }
 
 /**
- * `repo-number` on every reachable repo of that name. When several share the
- * name, each result is labelled with its owner (`acme/pulse-223`) to tell them apart.
+ * Where `repo-number` looks: every reachable repo of that name. With none, a
+ * public repo the member only reads isn't in their list, so the same name is
+ * tried under each account they picked, or each account in their list with
+ * none picked, as many as a word search looks in.
+ */
+async function reposNamed(request, userId, repo, owners) {
+  const repos = await reachableRepos(request, userId);
+  const named = repos
+    .filter(
+      (item) =>
+        item.name.toLowerCase() === repo.toLowerCase() && isPicked(owners, item.owner?.login),
+    )
+    .map((item) => item.full_name);
+  if (named.length) return named;
+  const accounts = owners?.length ? owners : ownersOf((await request('/user')).login, repos);
+  return accounts.slice(0, MAX_SCOPES).map((account) => `${account}/${repo}`);
+}
+
+/**
+ * `repo-number` in each repo it may be in. A repo that doesn't exist or can't
+ * be read finds nothing; another failure is reported only when every repo
+ * failed. When more than one repo was tried, each result is labelled with its
+ * owner (`acme/pulse-223`) to tell them apart.
  */
 async function byRepoName(request, userId, repo, number, owners) {
-  const repos = await reachableRepos(request, userId);
-  const named = repos.filter(
-    (item) => item.name.toLowerCase() === repo.toLowerCase() && isPicked(owners, item.owner?.login),
+  const containers = await reposNamed(request, userId, repo, owners);
+  const tries = await Promise.allSettled(
+    containers.map((container) => oneIssue(request, container, number)),
   );
-  const lists = await Promise.all(
-    named.map(async (item) => {
-      const issues = await oneIssue(request, item.full_name, number).catch(() => []);
-      return named.length > 1
-        ? issues.map((issue) => ({ ...issue, ref: `${item.full_name}-${number}` }))
-        : issues;
-    }),
-  );
-  return lists.flat();
+  const failed = tries.filter((each) => each.status === 'rejected');
+  if (failed.length && failed.length === tries.length) throw failed[0].reason;
+  return tries.flatMap((each, index) => {
+    if (each.status === 'rejected') return [];
+    return containers.length > 1
+      ? each.value.map((issue) => ({ ...issue, ref: `${containers[index]}-${number}` }))
+      : each.value;
+  });
 }
 
 async function byWords(request, userId, words, owners) {
@@ -196,7 +225,7 @@ export const githubHooks = {
   async githubSearch(query, { request, userId, owners }) {
     const asked = readQuery(query);
     if (!asked) return [];
-    // A pasted link is asked for as it is, whoever owns it.
+    // A pasted link or typed address is asked for as it is, whoever owns it.
     if (asked.container) return oneIssue(request, asked.container, asked.number);
     if (asked.repo) return byRepoName(request, userId, asked.repo, asked.number, owners);
     return byWords(request, userId, asked.words, owners);
