@@ -74,9 +74,7 @@ async function resolveTeamMemberships(userId) {
 }
 
 /**
- * The non-personal teams both users are in, after checking the caller may see
- * the profile at all. The rule itself lives in `profile-access`, because the
- * Feed and Activity tabs are separate methods that must agree with it.
+ * The non-personal teams both users are in, after checking profile access.
  */
 async function requireSharedTeams(viewerId, targetUserId) {
   if (viewerId === targetUserId) return [];

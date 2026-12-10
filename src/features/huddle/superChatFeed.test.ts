@@ -373,6 +373,13 @@ describe('postsToConversations', () => {
       expect(labelOf(posts, 'reply')).not.toContain('Plan');
     });
 
+    it('trusts the server on a post read alone, whose session plan is not loaded', () => {
+      const alone = makePost({ id: 'reply', clockEventId: 'evt-1', session, isSessionPlan: false });
+      expect(labelOf([alone], 'reply')).not.toContain('Plan');
+      const plan = makePost({ id: 'plan', clockEventId: 'evt-1', session, isSessionPlan: true });
+      expect(labelOf([plan], 'plan')).toContain('Plan');
+    });
+
     it('labels the plan and its own wrap-up post', () => {
       const posts = [
         makePost({ id: 'plan', clockEventId: 'evt-1', session }),

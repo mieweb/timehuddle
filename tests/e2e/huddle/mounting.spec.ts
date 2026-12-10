@@ -148,16 +148,30 @@ test.describe('Huddle stays mounted', () => {
     await expect(conversationRows(page).first()).toBeHidden();
   });
 
-  test('a link to a post older than 30 days widens the window until it is found', async ({
+  test('a post link can retry its direct lookup without widening through years of history', async ({
     page,
   }) => {
     const token = uniqueToken('old-link');
     const userId = await getUserIdByEmail(TEST_USERS.owner1.email);
-    const oldPostId = await seedPostDaysAgo({ teamId, userId, text: token, daysAgo: 75 });
+    const oldPostId = await seedPostDaysAgo({ teamId, userId, text: token, daysAgo: 740 });
     try {
+      const since: number[] = [];
+      page.on('request', (request) => {
+        if (!request.url().endsWith('/api/huddle_getPosts')) return;
+        const from = request.postDataJSON()?.since;
+        if (from) since.push(Date.parse(from));
+      });
+      await page.route(
+        '**/api/huddle_getLinkedPost',
+        (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{}' }),
+        { times: 1 },
+      );
       await page.goto(`/app/huddle?post=${oldPostId}`);
+      await expect(page.getByRole('alert')).toContainText('Couldn’t load this post.');
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(inboxMessage(page, token).first()).toBeVisible({ timeout: 30000 });
-      await expect(page.getByText('Post not found', { exact: false })).toHaveCount(0);
+      expect(since.length).toBeGreaterThan(0);
+      expect(Math.min(...since)).toBeGreaterThan(Date.now() - 120 * DAY_MS);
     } finally {
       await deletePost(oldPostId);
     }

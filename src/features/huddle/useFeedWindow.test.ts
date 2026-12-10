@@ -1,7 +1,25 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { useFeedWindow, windowSince } from './useFeedWindow';
+import { isOutsideFirstWindow, useFeedWindow, windowSince } from './useFeedWindow';
+
+describe('isOutsideFirstWindow', () => {
+  const now = new Date(2026, 9, 6, 15, 30).getTime();
+  const daysAgo = (days: number) => new Date(now - days * 86_400_000).toISOString();
+  const post = { userId: 'author', createdAt: daysAgo(10) };
+
+  it('is false for a post in the first 30 days and true for an older one', () => {
+    expect(isOutsideFirstWindow(post, 'reader', now)).toBe(false);
+    expect(isOutsideFirstWindow({ ...post, createdAt: daysAgo(90) }, 'reader', now)).toBe(true);
+  });
+
+  it('counts a scheduled post from its delivery, and keeps its author’s waiting one in', () => {
+    const old = { ...post, createdAt: daysAgo(90), deliverAt: daysAgo(1) };
+    expect(isOutsideFirstWindow({ ...old, deliveredAt: daysAgo(1) }, 'reader', now)).toBe(false);
+    expect(isOutsideFirstWindow(old, 'author', now)).toBe(false);
+    expect(isOutsideFirstWindow(old, 'reader', now)).toBe(true);
+  });
+});
 
 describe('windowSince', () => {
   it('is local midnight, the given number of days back', () => {

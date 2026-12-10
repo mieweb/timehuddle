@@ -289,6 +289,21 @@ describe('TeamContext URL scope', () => {
     await waitFor(() => expect(scope()).toBe('t3|org-b|ok'));
   });
 
+  it('keeps a Personal post link when a fresh browser gets its default team', async () => {
+    localStorage.clear();
+    renderAt('/app/huddle?view=me&post=p1&conversation=c1');
+    await waitFor(() => expect(scope()).toMatch(/^t\d\|/));
+    expect(new URLSearchParams(window.location.search).get('view')).toBe('me');
+    expect(new URLSearchParams(window.location.search).get('post')).toBe('p1');
+  });
+
+  it('leaves the open Huddle thread when the reader picks another team', async () => {
+    renderAt('/app/huddle?team=t1&post=p1&conversation=c1');
+    await waitFor(() => expect(scope()).toBe('t1|org-a|ok'));
+    act(() => ctx.setSelectedTeamId('t2'));
+    expect(window.location.search).toBe('?team=t2');
+  });
+
   it('writes the URL when the team is switched', async () => {
     renderAt('/app/tickets?status=open');
     // Wait for the stamp, not just the selection, so the switch isn't racing it.
