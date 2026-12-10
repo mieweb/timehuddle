@@ -3339,6 +3339,53 @@ export interface SourceSearchAnswer {
   issues: SourceSearchIssue[];
 }
 
+/** A GitHub repository linked to one of the organization's teams (#939). */
+export interface RepoLink {
+  id: string;
+  teamId: string;
+  teamName: string | null;
+  /** `owner/repo` */
+  fullName: string;
+  /** Live tickets the link's sync made or took over. */
+  ticketCount: number;
+  lastSyncedAt: string | null;
+  /** Set when GitHub stopped giving TimeHuddle the repository: sync is paused. */
+  accessRemovedAt: string | null;
+}
+
+export interface RepoLinksAnswer {
+  /** Whether this server has a GitHub App to link repositories with. */
+  configured: boolean;
+  /** Where a repo's owner installs the app on GitHub, if known. */
+  installUrl: string | null;
+  teams: { id: string; name: string }[];
+  links: RepoLink[];
+}
+
+/** A repository the caller may link: the app is on it and they can read it. */
+export interface LinkableRepo {
+  id: number;
+  fullName: string;
+  private: boolean;
+}
+
+export type RepoSyncResult =
+  { created: number; updated: number } | { paused: true } | { busy: true } | { failed: true };
+
+/** Linking GitHub repositories to teams, for org owners (#939). */
+export const repoLinksApi = {
+  list: (orgId: string) => wormholeCall<RepoLinksAnswer>('repoLinks.list', { orgId }),
+  available: (orgId: string) => wormholeCall<LinkableRepo[]>('repoLinks.available', { orgId }),
+  create: (orgId: string, teamId: string, repoId: number) =>
+    wormholeCall<{ link: RepoLink; sync: RepoSyncResult }>('repoLinks.create', {
+      orgId,
+      teamId,
+      repoId,
+    }),
+  syncNow: (orgId: string, linkId: string) =>
+    wormholeCall<RepoSyncResult>('repoLinks.syncNow', { orgId, linkId }),
+};
+
 export const sourcesApi = {
   /** What `query` finds on the member's connected GitHub; what's assigned to them with none. */
   search: (query: string): Promise<{ servers: SourceSearchAnswer[] }> =>

@@ -34,6 +34,8 @@ After the repository and destination team are selected, show their actual names 
 >
 > **Link repository and sync tickets** · **Cancel**
 
+When GitHub stops giving the app the repository without anyone unlinking it in TimeHuddle (the app is removed from the repo or uninstalled, or the repo is deleted), sync pauses. Nothing is deleted or changed: the link is marked **GitHub access removed**, and the organization's owners are told once. An owner then unlinks with the choices below, or the app is reinstalled on the repository and sync carries on.
+
 Show the team and visibility explanation on the saved link as well. When an organization owner unlinks a repository, show the team, repository and affected ticket count. Offer **Unlink and keep ticket details**, **Unlink and remove ticket details**, or **Cancel**. Either unlink choice stops future sync. Keeping details leaves existing tickets visible under the team's permissions.
 
 Removing details preserves each TimeHuddle ticket's internal identity and its GitHub issue number. Keep every time record attached to the same ticket. Show only the number (for example, `#482`) wherever the ticket is referenced, including historical time entries. Clear synced titles, repository names, URLs and any other copied GitHub details from team-visible records, including stored display labels. The number has no link to GitHub. Use the internal ticket ID to preserve separate time histories when multiple repositories have an issue with the same number. Apply this only to tickets synced through the selected team's repository link. Cancel leaves the link and tickets intact.
@@ -51,7 +53,7 @@ No code.
 
 - [ ] Is trying each picked account for `repo-123` acceptable? It can mean up to 12 extra requests to GitHub for one search.
 - [ ] Should a lone result found that way still be labelled with its owner?
-- [ ] What happens when GitHub revokes installation access independently of unlinking?
+- [x] What happens when GitHub revokes installation access independently of unlinking? Sync pauses and an owner decides (Part 3).
 - [ ] Release note: add to 1.4.0, or bump to a new version?
 
 ## Checklist

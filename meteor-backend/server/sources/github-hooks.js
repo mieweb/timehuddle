@@ -153,6 +153,11 @@ export async function githubOwners({ request, userId }) {
   return ownersOf(me.login, repos).map((login) => ({ login, own: login === me.login }));
 }
 
+/** The ids of the repos a member can reach, for telling which installed repos they may link (#939). */
+export async function githubRepoIds({ request, userId }) {
+  return new Set((await reachableRepos(request, userId)).map((repo) => repo.id));
+}
+
 async function oneIssue(request, container, number) {
   const item = await request(`/repos/${container}/issues/${number}`);
   return item ? [toSlimIssue(item)] : [];

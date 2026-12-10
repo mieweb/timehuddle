@@ -33,6 +33,11 @@ export const RedmineLinks = new Mongo.Collection('redmine_links', { idGeneration
 // accounts they bring issues from. Separate from sign-in's `services.github`,
 // which keeps no token.
 export const GithubLinks = new Mongo.Collection('github_links', { idGeneration: 'MONGO' });
+// One row per GitHub repository an org owner linked to a team (#939, repo-links.js):
+// { orgId, teamId, repoId, fullName, installationId, createdBy, createdAt,
+//   lastSyncedAt?, accessRemovedAt? }. The repo's open issues are kept as that
+// team's tickets (repo-sync.js), read through the GitHub App's installation.
+export const RepoLinks = new Mongo.Collection('repo_links', { idGeneration: 'MONGO' });
 // One row per (user, ticket) a user has added to their personal "My Board".
 // Identity only — { userId, sourceId, ticketId, addedAt } — no title/status
 // snapshot. Display fields are resolved client-side against already-fetched

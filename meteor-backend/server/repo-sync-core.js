@@ -1,0 +1,46 @@
+/**
+ * Pure rules for syncing a linked GitHub repository into a team's tickets (#939).
+ *
+ * Each open issue (pull requests aren't issues here) has one ticket in the
+ * team, displayed as that issue. A ticket the team already had for it, say one
+ * a member added from search, is taken over rather than duplicated. Titles
+ * follow GitHub. An issue closed on GitHub leaves its ticket as it is.
+ *
+ * No Meteor imports, so this is unit-testable (tests/repo-sync-core.test.ts).
+ */
+
+/** Open issues as the sync reads them: `{ url, number, title }`, pull requests left out. */
+export function openIssuesOf(items) {
+  return (items ?? [])
+    .filter((item) => !item.pull_request && item.state === 'open' && item.html_url)
+    .map((item) => ({
+      url: item.html_url,
+      number: item.number,
+      title: String(item.title ?? '').trim() || `GitHub issue #${item.number}`,
+    }));
+}
+
+/**
+ * What to change so every open issue has its ticket, given the team's live
+ * tickets displayed as any of them (`{ _id, github, title, repoLinkId? }`,
+ * oldest first, since the oldest is the one actions land on).
+ *
+ * Returns `{ create, adopt, retitle }`: issues with no ticket yet, ticket ids to
+ * mark as this link's, and `{ ticketId, title }` for titles GitHub changed.
+ */
+export function planSync(issues, tickets, linkId) {
+  const byUrl = new Map();
+  for (const ticket of tickets) if (!byUrl.has(ticket.github)) byUrl.set(ticket.github, ticket);
+  const plan = { create: [], adopt: [], retitle: [] };
+  for (const issue of issues) {
+    const ticket = byUrl.get(issue.url);
+    if (!ticket) {
+      plan.create.push(issue);
+      continue;
+    }
+    if (ticket.repoLinkId !== linkId) plan.adopt.push(ticket._id);
+    if (ticket.title !== issue.title)
+      plan.retitle.push({ ticketId: ticket._id, title: issue.title });
+  }
+  return plan;
+}

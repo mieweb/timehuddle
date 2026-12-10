@@ -69,6 +69,7 @@ import './yjs';
 // M3 — Org & profiles
 import './users';
 import './organizations';
+import './repo-links';
 import './enterprises';
 import './tokens';
 // M4 — HTTP-native surfaces
@@ -1213,7 +1214,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('tickets.writeOutside', {
     description:
-      "Write edits to the outside issue a ticket carries, as the caller: only fields the source allows, refused as stale if the issue changed since expectedUpdatedAt. Returns { record, choices, mismatches }",
+      'Write edits to the outside issue a ticket carries, as the caller: only fields the source allows, refused as stale if the issue changed since expectedUpdatedAt. Returns { record, choices, mismatches }',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1221,7 +1222,7 @@ Meteor.startup(async () => {
         expectedIssue: {
           type: 'string',
           description:
-            'The issue the caller read, as kind:server:key (the record\'s ref); a ticket now carrying another is refused as stale-link',
+            "The issue the caller read, as kind:server:key (the record's ref); a ticket now carrying another is refused as stale-link",
         },
         expectedUpdatedAt: {
           type: 'string',
@@ -1529,7 +1530,8 @@ Meteor.startup(async () => {
         },
         hours: {
           type: 'number',
-          description: 'The hours shown; refused as hours-changed if the server now works out others',
+          description:
+            'The hours shown; refused as hours-changed if the server now works out others',
         },
       },
       required: ['ticketId', 'date'],
@@ -1641,8 +1643,16 @@ Meteor.startup(async () => {
       properties: {
         teamId: { type: 'string' },
         planPostId: { type: 'string', description: 'Link this plan post to the new session' },
-        at: { type: 'number', description: 'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old' },
-        dateKey: { type: 'string', description: "The clocker's local date (YYYY-MM-DD); the first clock-in of a new date starts the team's Huddle workday" },
+        at: {
+          type: 'number',
+          description:
+            'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old',
+        },
+        dateKey: {
+          type: 'string',
+          description:
+            "The clocker's local date (YYYY-MM-DD); the first clock-in of a new date starts the team's Huddle workday",
+        },
       },
       required: ['teamId'],
     },
@@ -1654,7 +1664,11 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         teamId: { type: 'string' },
-        at: { type: 'number', description: 'When Clock out was pressed (ms since the epoch); used when at most 30 minutes old' },
+        at: {
+          type: 'number',
+          description:
+            'When Clock out was pressed (ms since the epoch); used when at most 30 minutes old',
+        },
       },
       required: ['teamId'],
     },
@@ -1961,7 +1975,8 @@ Meteor.startup(async () => {
   });
 
   Wormhole.expose('huddle.getLinkedPost', {
-    description: "Read a linked post in the caller's Huddle, including posts outside the feed window.",
+    description:
+      "Read a linked post in the caller's Huddle, including posts outside the feed window.",
     inputSchema: {
       type: 'object',
       properties: { teamId: { type: 'string' }, postId: { type: 'string' } },
@@ -2033,7 +2048,10 @@ Meteor.startup(async () => {
       id: { type: 'string' },
       teamId: { type: 'string' },
       kind: { type: 'string', enum: ['workday', 'group', 'direct'] },
-      displayLabel: { type: ['string', 'null'], description: 'The name the caller sees; null for a workday' },
+      displayLabel: {
+        type: ['string', 'null'],
+        description: 'The name the caller sees; null for a workday',
+      },
       myLabel: { type: ['string', 'null'], description: "The caller's own name for it, if set" },
       label: { type: ['string', 'null'], description: 'Shared name (group only)' },
       memberIds: { type: 'array', items: { type: 'string' } },
@@ -2140,7 +2158,7 @@ Meteor.startup(async () => {
   });
 
   Wormhole.expose('huddle.conversations.rename', {
-    description: "Rename a team conversation for everyone (its creator or a team admin)",
+    description: 'Rename a team conversation for everyone (its creator or a team admin)',
     inputSchema: {
       type: 'object',
       properties: { conversationId: { type: 'string' }, label: { type: 'string' } },
@@ -2630,7 +2648,8 @@ Meteor.startup(async () => {
         autoAcceptJoins: { type: ['boolean', 'null'] },
         huddleClosedWorkdayHours: {
           type: ['number', 'null'],
-          description: 'Hours a closed Huddle workday still takes new posts: 48, 168, 336 or 720 (30 days)',
+          description:
+            'Hours a closed Huddle workday still takes new posts: 48, 168, 336 or 720 (30 days)',
         },
       },
       required: ['teamId'],
@@ -2957,6 +2976,37 @@ Meteor.startup(async () => {
       required: ['orgId', 'sourcePrefixes'],
     },
   });
+  Wormhole.expose('repoLinks.list', {
+    description:
+      "The organization's GitHub repositories linked to its teams, and its teams (org owners only)",
+    inputSchema: { type: 'object', properties: { orgId: { type: 'string' } }, required: ['orgId'] },
+  });
+  Wormhole.expose('repoLinks.available', {
+    description:
+      'GitHub repositories the caller may link: the GitHub App is installed on them and the caller can read them (org owners only)',
+    inputSchema: { type: 'object', properties: { orgId: { type: 'string' } }, required: ['orgId'] },
+  });
+  Wormhole.expose('repoLinks.create', {
+    description:
+      "Link a GitHub repository to one of the organization's teams, so its open issues become that team's tickets (org owners only)",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        orgId: { type: 'string' },
+        teamId: { type: 'string' },
+        repoId: { type: 'number', description: 'GitHub repository id' },
+      },
+      required: ['orgId', 'teamId', 'repoId'],
+    },
+  });
+  Wormhole.expose('repoLinks.syncNow', {
+    description: 'Sync a linked GitHub repository with its team now (org owners only)',
+    inputSchema: {
+      type: 'object',
+      properties: { orgId: { type: 'string' }, linkId: { type: 'string' } },
+      required: ['orgId', 'linkId'],
+    },
+  });
   Wormhole.expose('orgs.join', {
     description: 'Join organization (if auto-join enabled)',
     inputSchema: { type: 'object', properties: { orgId: { type: 'string' } }, required: ['orgId'] },
@@ -3258,7 +3308,8 @@ Meteor.startup(async () => {
   // ── Media CRUD ────────────────────────────────────────────────────────────
 
   Wormhole.expose('media.list', {
-    description: 'List your media library items. Gallery pages contain standalone images and videos.',
+    description:
+      'List your media library items. Gallery pages contain standalone images and videos.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3290,7 +3341,8 @@ Meteor.startup(async () => {
     },
   });
   Wormhole.expose('videos.publicInfo', {
-    description: "A video's name and date for its watch page, to anyone with its link; its author to someone signed in",
+    description:
+      "A video's name and date for its watch page, to anyone with its link; its author to someone signed in",
     inputSchema: {
       type: 'object',
       properties: { videoId: { type: 'string' } },
@@ -3298,7 +3350,7 @@ Meteor.startup(async () => {
     },
   });
   Wormhole.expose('videos.rename', {
-    description: "Name one of your own videos (empty clears it); shown wherever it appears",
+    description: 'Name one of your own videos (empty clears it); shown wherever it appears',
     inputSchema: {
       type: 'object',
       properties: { videoId: { type: 'string' }, name: { type: 'string' } },
@@ -3368,8 +3420,14 @@ Meteor.startup(async () => {
           type: 'string',
           description: "The place's key, also signed into uploadToken (kinds that are a place)",
         },
-        label: { type: 'string', description: 'What Pulse calls the place (kinds that are a place)' },
-        name: { type: 'string', description: 'What Pulse calls a new recording made from the link (some kinds)' },
+        label: {
+          type: 'string',
+          description: 'What Pulse calls the place (kinds that are a place)',
+        },
+        name: {
+          type: 'string',
+          description: 'What Pulse calls a new recording made from the link (some kinds)',
+        },
       },
     },
   });
