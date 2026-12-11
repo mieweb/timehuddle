@@ -13,6 +13,7 @@ const ddpMocks = vi.hoisted(() => ({
 const nativeMocks = vi.hoisted(() => ({
   isNative: false,
   scheme: 'timehuddle',
+  ready: Promise.resolve(),
   openBrowser: vi.fn(),
 }));
 
@@ -28,10 +29,12 @@ vi.mock('@capacitor/browser', () => ({
 }));
 
 vi.mock('../lib/nativeAppScheme', () => ({
-  RELEASE_NATIVE_APP_SCHEME: 'timehuddle',
-  get NATIVE_APP_SCHEME() {
-    return nativeMocks.scheme;
+  nativeAppScheme: () => nativeMocks.scheme,
+  get nativeAppSchemeReady() {
+    return nativeMocks.ready;
   },
+  canUseSharedOAuth: () =>
+    !nativeMocks.isNative || ['timehuddle', 'timehuddledev'].includes(nativeMocks.scheme),
 }));
 
 vi.mock('../lib/useSession', () => ({
@@ -93,6 +96,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   nativeMocks.isNative = false;
   nativeMocks.scheme = 'timehuddle';
+  nativeMocks.ready = Promise.resolve();
   window.history.replaceState(null, '', '/');
 });
 
@@ -102,14 +106,43 @@ describe('LoginForm native OAuth identity', () => {
     vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
 
     render(<LoginForm />);
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
 
     await waitFor(() => {
       expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
-        url: 'http://localhost:3100/auth/google?native=1',
+        url: 'http://localhost:3100/auth/google?native=1&scheme=timehuddle',
         presentationStyle: 'fullscreen',
       });
     });
+  });
+
+  it('returns OAuth to the TimeHuddle Dev app that started it', async () => {
+    nativeMocks.isNative = true;
+    nativeMocks.scheme = 'timehuddledev';
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
+
+    await waitFor(() => {
+      expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
+        url: 'http://localhost:3100/auth/google?native=1&scheme=timehuddledev',
+        presentationStyle: 'fullscreen',
+      });
+    });
+  });
+
+  it('offers native OAuth only once the app knows which app it is', async () => {
+    nativeMocks.isNative = true;
+    let identify!: () => void;
+    nativeMocks.ready = new Promise((resolve) => (identify = resolve));
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull();
+    identify();
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeTruthy();
   });
 
   it('uses direct sign-in instead of OAuth in an isolated native app', async () => {

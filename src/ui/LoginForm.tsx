@@ -13,7 +13,7 @@ import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { authApi, METEOR_BASE_URL } from '../lib/api';
 import { getDdpClient, type DevRole } from '../lib/ddp';
-import { NATIVE_APP_SCHEME, RELEASE_NATIVE_APP_SCHEME } from '../lib/nativeAppScheme';
+import { canUseSharedOAuth, nativeAppScheme, nativeAppSchemeReady } from '../lib/nativeAppScheme';
 import { getEnabledSocialProviders, type SocialProvider } from '../lib/socialProviders';
 import { useSession } from '../lib/useSession';
 import { Button, ButtonGroup, Input, Text } from '@mieweb/ui';
@@ -375,11 +375,15 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
         ? handleSignup
         : handleLogin;
 
-  // Shared OAuth callbacks target the released app's scheme. An isolated local
+  // Shared OAuth callbacks can only return to a shipped app. An isolated local
   // shell signs in directly (password/development role) rather than sending a
   // login token to another installed app.
-  const nativeOAuthAllowed =
-    !Capacitor.isNativePlatform() || NATIVE_APP_SCHEME === RELEASE_NATIVE_APP_SCHEME;
+  // On native, wait for the app's own identity: until then the scheme is the one the bundle
+  // was compiled with, which in a shared OTA can name the other app.
+  const [nativeOAuthAllowed, setNativeOAuthAllowed] = useState(() => !Capacitor.isNativePlatform());
+  useEffect(() => {
+    void nativeAppSchemeReady.then(() => setNativeOAuthAllowed(canUseSharedOAuth()));
+  }, []);
   const socialProviders = nativeOAuthAllowed ? getEnabledSocialProviders() : [];
   const [socialLoadingId, setSocialLoadingId] = useState<string | null>(null);
   const [socialError, setSocialError] = useState<string | null>(null);
@@ -410,11 +414,15 @@ export const LoginForm: React.FC<LoginFormProps> = ({ initialMode }) => {
 
       if (provider.kind === 'meteor-oauth') {
         const oauthParams = new URLSearchParams(pendingJoinParams);
-        if (Capacitor.isNativePlatform()) oauthParams.set('native', '1');
+        if (Capacitor.isNativePlatform()) {
+          // The backend returns to this scheme, so the sign-in comes back to this app.
+          oauthParams.set('native', '1');
+          oauthParams.set('scheme', nativeAppScheme());
+        }
         const oauthUrl = `${METEOR_BASE_URL}${provider.meteorPath}?${oauthParams.toString()}`;
         if (Capacitor.isNativePlatform()) {
           // On native, open in an in-app browser with ?native=1 so the backend
-          // redirects to the timehuddle://auth deep link instead of the web URL.
+          // redirects to this app's <scheme>://auth deep link instead of the web URL.
           // Must be fullscreen: `popover` only adapts to fullscreen on iPhone —
           // on iPad it renders the IdP page in a small floating box that any
           // stray outside tap silently dismisses mid-sign-in.

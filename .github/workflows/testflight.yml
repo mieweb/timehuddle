@@ -2,6 +2,8 @@ name: TestFlight Build
 
 # Manual dispatch only — choose dev or prod.
 # dev  → vite build --mode testflight → timecore-dev.os.mieweb.org
+#        a separate "TimeHuddle Dev" app (com.mieweb.timehuddledev, ios/testflight-dev.xcconfig),
+#        so testers can have it beside the production app
 # prod → vite build --mode production → timecore-prod.os.mieweb.org
 #
 # Uses mieweb/actions/ios@v1 for signing, archiving, and TestFlight upload.
@@ -48,6 +50,8 @@ jobs:
           # so shared links are built from this. Set explicitly: the frontend is
           # deployed separately from the backend and can't be derived from it.
           VITE_PUBLIC_APP_URL: https://timehuddledev.os.mieweb.org
+          # The dev app's own link scheme, so its deep links never open the production app.
+          VITE_NATIVE_APP_SCHEME: timehuddledev
 
       - name: Capacitor sync
         run: npx cap sync ios
@@ -59,8 +63,13 @@ jobs:
 
       - name: Sign, archive & upload to TestFlight
         uses: mieweb/actions/ios@v1
+        env:
+          # The action only uses app_identifier to pick the signing profile; the archive gets
+          # its bundle ID, name and link scheme from the project. Xcode applies this file over
+          # the project's, which makes the archive the dev app.
+          XCODE_XCCONFIG_FILE: ${{ github.workspace }}/ios/testflight-dev.xcconfig
         with:
-          app_identifier: com.mieweb.timehuddle
+          app_identifier: com.mieweb.timehuddledev
           apple_team_id: ${{ secrets.APPLE_TEAM_ID }}
           signing_mode: match
           match_git_basic_authorization: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}

@@ -118,9 +118,17 @@ TestFlight upload).
 
 ```bash
 nvm use
-npm run testflight:ios   # dev backend, OTA_CHANNEL=testflight → opens Xcode
-npm run prod:ios         # prod backend, OTA_CHANNEL=production → opens Xcode
+npm run testflight:ios:dev  # "TimeHuddle Dev" app → timecore-dev (see below) → opens Xcode
+npm run prod:ios            # prod backend, OTA_CHANNEL=production → opens Xcode
+npm run testflight:ios      # older: dev backend inside the PRODUCTION app id (one install at a time)
 ```
+
+### Two TestFlight apps: TimeHuddle and TimeHuddle Dev
+
+Testers install **TimeHuddle** (`com.mieweb.timehuddle`, prod backend) and **TimeHuddle Dev**
+(`com.mieweb.timehuddledev`, `timecore-dev`, `testflight` channel) side by side. How each is
+built and archived, and why the Dev archive needs its identity put into the project, is in the
+**`ios-builds`** skill.
 
 Then in Xcode: bump **Build** (`CURRENT_PROJECT_VERSION`), and **Version** if it's a
 new marketing release. Run Product → Archive, then Distribute App → App Store Connect →

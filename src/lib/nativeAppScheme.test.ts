@@ -51,3 +51,47 @@ describe('native app identity', () => {
     );
   });
 });
+
+describe('shipped app identity on a device', () => {
+  afterEach(() => {
+    vi.doUnmock('@capacitor/core');
+    vi.doUnmock('@capacitor/app');
+  });
+
+  async function loadOnDevice(bundleId: string) {
+    vi.doMock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }));
+    vi.doMock('@capacitor/app', () => ({ App: { getInfo: async () => ({ id: bundleId }) } }));
+    const scheme = await import('./nativeAppScheme');
+    await scheme.nativeAppSchemeReady;
+    return scheme;
+  }
+
+  it('takes the TimeHuddle Dev scheme from the app, whatever the bundle was built with', async () => {
+    const { nativeAppScheme, isNativeAppUrl, canUseSharedOAuth } = await loadOnDevice(
+      'com.mieweb.timehuddledev',
+    );
+    expect(nativeAppScheme()).toBe('timehuddledev');
+    expect(isNativeAppUrl(new URL('timehuddledev://auth?meteor_resume=own'))).toBe(true);
+    expect(isNativeAppUrl(new URL('timehuddle://auth?meteor_resume=release'))).toBe(false);
+    expect(canUseSharedOAuth()).toBe(true);
+  });
+
+  it('keeps a branch build on its compiled scheme, without shared OAuth', async () => {
+    vi.stubEnv('VITE_NATIVE_APP_SCHEME', 'timehuddle-dev-feature-a');
+    const { nativeAppScheme, canUseSharedOAuth } = await loadOnDevice(
+      'com.mieweb.timehuddle.dev.feature-a',
+    );
+    expect(nativeAppScheme()).toBe('timehuddle-dev-feature-a');
+    expect(canUseSharedOAuth()).toBe(false);
+  });
+
+  it('refuses shared OAuth when the app cannot say which app it is', async () => {
+    vi.doMock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }));
+    vi.doMock('@capacitor/app', () => ({
+      App: { getInfo: async () => Promise.reject(new Error('unavailable')) },
+    }));
+    const { nativeAppSchemeReady, canUseSharedOAuth } = await import('./nativeAppScheme');
+    await nativeAppSchemeReady;
+    expect(canUseSharedOAuth()).toBe(false);
+  });
+});
