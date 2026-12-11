@@ -296,9 +296,14 @@ export default function Huddle() {
       const inApp = url.pathname === '/app' || url.pathname.startsWith('/app/');
       if (url.origin !== window.location.origin || !inApp) return;
       event.preventDefault();
+      if (url.pathname === HUDDLE_PATH && url.searchParams.has('reschedule') &&
+          anchor.closest('[data-slot="superchat-message-label"]')) {
+        setParams({ reschedule: url.searchParams.get('reschedule') });
+        return;
+      }
       navigate(`${url.pathname}${url.search}`);
     },
-    [navigate],
+    [navigate, setParams],
   );
   const paramsRef = useRef(params);
   paramsRef.current = params;
@@ -807,6 +812,15 @@ export default function Huddle() {
     () => activePosts.filter((p) => p.userId === user?.id && isAwaitingDelivery(p)),
     [activePosts, user?.id],
   );
+
+  const reschedulingPost = myScheduledPosts.find((post) => post.id === params.get('reschedule'));
+  async function reschedulePost(post: HuddlePost, next: PostSchedule) {
+    await huddleApi.reschedulePost(post.id, {
+      deliverAt: next.deliverAt.toISOString(),
+      postDate: toDateString(next.deliverAt),
+    });
+    await refreshActiveScope();
+  }
 
   // Personal scope has no live subscription at all (huddle.getMyPosts is a
   // one-time REST call), and a team's own DDP feed can just as easily be
@@ -1891,6 +1905,19 @@ export default function Huddle() {
 
               <ComposerError message={inboxError} onDismiss={() => setInboxError(null)} />
 
+              {reschedulingPost?.deliverAt && (
+                <ScheduleDialog
+                  key={reschedulingPost.id}
+                  title={SCHEDULE_TEXT.rescheduleTitle}
+                  confirmLabel={SCHEDULE_TEXT.confirmReschedule}
+                  initial={{ deliverAt: new Date(reschedulingPost.deliverAt) }}
+                  onConfirm={async (schedule) => {
+                    await reschedulePost(reschedulingPost, schedule);
+                    setParams({ reschedule: null });
+                  }}
+                  onClose={() => setParams({ reschedule: null })}
+                />
+              )}
               {schedulePrompt && (
                 <ScheduleDialog
                   title={SCHEDULE_TEXT.dialogTitle}
@@ -2077,13 +2104,7 @@ export default function Huddle() {
                                     await huddleApi.sendScheduledNow(post.id);
                                     await refreshActiveScope();
                                   }}
-                                  onReschedule={async (post, next) => {
-                                    await huddleApi.reschedulePost(post.id, {
-                                      deliverAt: next.deliverAt.toISOString(),
-                                      postDate: toDateString(next.deliverAt),
-                                    });
-                                    await refreshActiveScope();
-                                  }}
+                                  onReschedule={reschedulePost}
                                   onDelete={async (post) => {
                                     await huddleApi.deletePost(post.id);
                                     await refreshActiveScope();

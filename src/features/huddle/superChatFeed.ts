@@ -1,3 +1,4 @@
+import { SCHEDULE_TEXT } from './postSchedule';
 /**
  * superChatFeed — map huddle posts onto SuperChatInbox conversations, grouped
  * by session, day, person, or ticket (`postsToConversations`). A post's text
@@ -712,8 +713,12 @@ function postLabelParts(post: HuddlePost, isSessionPost: boolean): string[] {
 /** A post's label (its message's `label`, under it): who can see it yet,
  *  plan or wrap-up and its tickets, e.g. "Plan · [TH-7: …](…)". Not part of
  *  its text, so an edit or a copy leaves it out. */
-function postLabel(post: HuddlePost, isSessionPost: boolean): string | undefined {
+function postLabel(post: HuddlePost, isSessionPost: boolean, viewer: InboxViewer): string | undefined {
   const parts = postLabelParts(post, isSessionPost);
+  if (post.userId === viewer.userId && isAwaitingDelivery(post)) {
+    const query = new URLSearchParams({ team: post.teamId, reschedule: post.id });
+    parts.push(`[${SCHEDULE_TEXT.reschedule}](/app/huddle?${query})`);
+  }
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
@@ -829,7 +834,7 @@ export function postsToConversations(
       id: post.id,
       participantId: post.userId,
       text: shownBody(post),
-      label: postLabel(post, planPostIds.has(post.id)),
+      label: postLabel(post, planPostIds.has(post.id), viewer),
       media: postMedia(post),
       files: postFiles(post),
       time: postAt(post),
