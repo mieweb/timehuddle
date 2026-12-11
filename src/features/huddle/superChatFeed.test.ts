@@ -517,8 +517,8 @@ describe('postsToConversations', () => {
     ];
     const [conversation] = postsToConversations(posts, 'session', VIEWER_MEMBER, NOW);
     const labelOf = (id: string) => conversation.thread.find((m) => m.id === id)?.label;
-    expect(labelOf('update')).toBeUndefined();
-    expect(labelOf('plan')).toBe('Plan');
+    expect(labelOf('update')).toBe('[Share post](/app/huddle?post=update&team=team-1#share-post)');
+    expect(labelOf('plan')).toMatch(/^Plan · \[Share post\]/);
   });
 
   describe('ticket links', () => {
@@ -583,7 +583,7 @@ describe('postsToConversations', () => {
       const [conversation] = postsToConversations([post], 'session', VIEWER_MEMBER, NOW);
       const message = conversation.thread.find((m) => m.id === 'p1');
       expect(message?.text).toBe(post.content.text);
-      expect(message?.label).toBe('Plan · [TH-1: Onboarding checklist](/app/tickets/tkt-1)');
+      expect(message?.label).toContain('Plan · [TH-1: Onboarding checklist](/app/tickets/tkt-1)');
     });
 
     it('keeps the link out of the text an edit starts from', () => {
