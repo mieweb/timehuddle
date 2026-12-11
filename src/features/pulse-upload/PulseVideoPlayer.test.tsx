@@ -101,9 +101,9 @@ describe('PulseVideoPlayer play', () => {
     const { container, getByRole } = render(
       <PulseVideoPlayer video={VIDEO} title="Demo" onOpen={onOpen} launchId="launch-1" />,
     );
-    const play = getByRole('button', { name: 'Play Demo' });
-    expect(play.getAttribute('data-media-launch-id')).toBe('launch-1');
-    fireEvent.click(play);
+    const opener = getByRole('button', { name: 'Open Demo in video player' });
+    expect(opener.getAttribute('data-media-launch-id')).toBe('launch-1');
+    fireEvent.click(opener);
     expect(onOpen).toHaveBeenCalledTimes(1);
     // Nothing plays in the card itself.
     expect(container.querySelector('video')).toBeNull();

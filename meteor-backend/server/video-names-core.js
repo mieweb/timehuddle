@@ -120,6 +120,7 @@ export function publicVideoInfo({ id, item, viewerId, owner, canRename = false }
   const signedIn = Boolean(viewerId);
   return {
     videoId: id,
+    viewerId: viewerId ?? null,
     name: videoNameOf(item?.title, id),
     addedAt: item?.uploadedAt ?? null,
     author: signedIn && owner ? { name: owner.profile?.name ?? null, image: owner.image ?? null } : null,
