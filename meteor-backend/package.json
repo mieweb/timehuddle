@@ -54,5 +54,8 @@
       "server": "server/main.js"
     },
     "modern": true
+  },
+  "overrides": {
+    "node-forge": "^1.4.4"
   }
 }
