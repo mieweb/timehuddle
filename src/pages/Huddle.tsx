@@ -2020,10 +2020,10 @@ export default function Huddle() {
                           // SuperChat shows Send busy in the conversation whose post
                           // is on its way; tickets' videos still loading at send are
                           // read in handleSend.
-                          mentionOptions: [
-                            ...(scope === 'team' ? GROUP_MENTION_OPTIONS : []),
-                            ...mentions.options,
-                          ],
+                          // Teammates come from personTrigger alone: listing the
+                          // roster here too offered each person twice, and that
+                          // entry inserted plain `@First` instead of a chip.
+                          mentionOptions: scope === 'team' ? GROUP_MENTION_OPTIONS : [],
                           triggers: postingTeamId ? [personTrigger, ticketTrigger] : undefined,
                           sendOptions: postingTeamId
                             ? [
