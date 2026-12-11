@@ -1,7 +1,12 @@
 /** Unlinking a repository and removing its ticket details (#939). */
 import { describe, expect, it } from 'vitest';
 
-import { bareNumberOf, postTextWithout, textWithout } from '../server/repo-unlink-core';
+import {
+  bareNumberOf,
+  labelWithout,
+  postTextWithout,
+  textWithout,
+} from '../server/repo-unlink-core';
 
 describe('what a ticket is called without its details', () => {
   it('is its issue number alone', () => {
@@ -50,5 +55,16 @@ describe('a stored line of text', () => {
 
   it('treats a title as plain text, not a pattern', () => {
     expect(textWithout('Fix (a+b) — 2026-12-10', ['Fix (a+b)'], '#3')).toBe('#3 — 2026-12-10');
+  });
+});
+
+describe('a timesheet change request label', () => {
+  it('keeps its date and drops the title, even one GitHub renamed since', () => {
+    expect(labelWithout('Old name — 2026-12-10', '#482')).toBe('#482 — 2026-12-10');
+    expect(labelWithout('A — B — 2026-12-10', '#482')).toBe('#482 — 2026-12-10');
+  });
+
+  it('is only the number when there is no date', () => {
+    expect(labelWithout('Old name', '#482')).toBe('#482');
   });
 });

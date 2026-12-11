@@ -361,6 +361,27 @@ describe('unlinking', () => {
     expect(otherPost?.content.text).toContain('Billing stays');
   });
 
+  it('removing details also clears a title GitHub renamed since it was copied', async () => {
+    const { linkId, ticketId, entryId } = await seedLink('acme/payroll', 'Old payroll name');
+    const db = await getDb();
+    // Sync renamed the ticket after the copies were written.
+    await db
+      .collection('tickets')
+      .updateOne({ repoLinkId: linkId }, { $set: { title: 'New payroll name' } });
+    // A deletion request, approved: its entry is gone and only the ticket id names it.
+    await db.collection('workitems').deleteOne({ _id: new ObjectId(entryId) });
+    await db.collection('timesheetchangerequests').updateOne(
+      { targetId: entryId },
+      { $set: { action: 'delete', payload: { notifyAdmins: true, ticketId }, status: 'approved' } },
+    );
+
+    expect((await remove('owner', linkId, true)).ok).toBe(true);
+    const notice = await db.collection('notifications').findOne({ 'data.ticketId': ticketId });
+    expect(notice?.body).toBe('Ada assigned you "#482"');
+    const request = await db.collection('timesheetchangerequests').findOne({ targetId: entryId });
+    expect(request?.label).toBe('#482 — 2026-12-10');
+  });
+
   it('needs an explicit keep or remove', async () => {
     const { linkId } = await seedLink('acme/payroll', 'Fix payroll export');
     const res = await remove('owner', linkId, undefined);

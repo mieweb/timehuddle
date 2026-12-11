@@ -13,7 +13,7 @@
 import { MongoInternals } from 'meteor/mongo';
 
 import { RepoLinks, Tickets, rawDb } from './collections';
-import { bareNumberOf, postTextWithout, textWithout } from './repo-unlink-core';
+import { bareNumberOf, labelWithout, postTextWithout, textWithout } from './repo-unlink-core';
 import { claimSync } from './repo-sync';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -33,17 +33,33 @@ async function rewriteEach(collection, selector, field, rewrite) {
   }
 }
 
+/**
+ * Every title the ticket went by where it was copied: GitHub may have renamed
+ * the issue since, and the copies keep the name they were written with.
+ */
+async function pastTitlesOf(id) {
+  const [inActivity, inNotices] = await Promise.all([
+    rawDb().collection('activities').distinct('payload.ticketTitle', { 'payload.ticketId': id }),
+    rawDb().collection('notifications').distinct('data.ticketTitle', { 'data.ticketId': id }),
+  ]);
+  return [...inActivity, ...inNotices];
+}
+
+/**
+ * Clear one ticket's details from every copy, then from the ticket itself.
+ * The ticket goes last: until then it keeps its link and its address, so an
+ * unlink that fails partway can be run again and finds it.
+ */
 async function removeDetailsOf(ticket, fullName) {
   const id = ticket._id.toHexString();
   const name = bareNumberOf(ticket.github);
+  const titles = [...new Set([ticket.title, ...(await pastTitlesOf(id))])]
+    .filter((title) => typeof title === 'string' && title)
+    .sort((a, b) => b.length - a.length);
   // The address first: it holds the repository name, which is also cleared.
-  const secrets = [ticket.github, ticket.title, fullName].filter(Boolean);
+  const secrets = [ticket.github, ...titles, fullName].filter(Boolean);
   const plain = (text) => (typeof text === 'string' ? textWithout(text, secrets, name) : text);
 
-  await Tickets.updateAsync(ticket._id, {
-    $set: { title: name, github: '', updatedAt: new Date() },
-    $unset: { linkIsIssue: 1, repoLinkId: 1 },
-  });
   await rewriteEach(
     'huddlePosts',
     { 'content.text': { $regex: `/app/tickets/${id}\\)` } },
@@ -76,8 +92,12 @@ async function removeDetailsOf(ticket, fullName) {
       ],
     },
     'label',
-    plain,
+    (label) => (typeof label === 'string' ? labelWithout(label, name) : label),
   );
+  await Tickets.updateAsync(ticket._id, {
+    $set: { title: name, github: '', updatedAt: new Date() },
+    $unset: { linkIsIssue: 1, repoLinkId: 1 },
+  });
 }
 
 /**
@@ -89,6 +109,16 @@ async function removeDetailsOf(ticket, fullName) {
 export async function unlinkRepo(linkId, { removeDetails }) {
   const link = await claimSync(linkId);
   if (!link) return { busy: true };
+  try {
+    return await unlinkClaimed(link, linkId, removeDetails);
+  } catch (err) {
+    // Let it be tried again now, not after the claim goes stale.
+    await RepoLinks.rawCollection().updateOne({ _id: link._id }, { $unset: { syncingSince: 1 } });
+    throw err;
+  }
+}
+
+async function unlinkClaimed(link, linkId, removeDetails) {
   const tickets = await Tickets.find(
     { repoLinkId: linkId },
     { fields: { title: 1, github: 1 } },

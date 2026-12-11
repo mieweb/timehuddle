@@ -19,26 +19,36 @@ import { installationFor, repoRequest } from './github-app';
 import { createNotification, findTeam } from './notify-core';
 import { carryLockId, withCarryLock } from './ticket-carry-core';
 import { insertTicket } from './tickets';
+import { isOrgOwner } from './organizations';
 import { openIssuesOf, planSync } from './repo-sync-core';
 
-/** Enough for a busy repository's open issues; the rest wait for a later sync. */
+/**
+ * At most this many pages of 100 open issues and PRs are read, newest first.
+ * Older open issues past them are not synced.
+ */
 const MAX_ISSUE_PAGES = 10;
 /** A sync left marked longer than this crashed, and another may start. */
 const SYNC_STALE_MS = 10 * 60 * 1000;
 /** GitHub's answers when the installation, or the repo within it, is gone. */
 const ACCESS_GONE = new Set([401, 403, 404, 422]);
+/** A rate-limited 403 means "wait", not "gone". */
+const accessGone = (err) => ACCESS_GONE.has(err?.status) && !err?.rateLimited;
 
 const SETTINGS_URL = '/app/settings?section=organization';
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 const links = () => RepoLinks.rawCollection();
 
-/** The org's owners, by membership. */
+/** The org's owners now: a blocked owner keeps their membership row, so is checked out. */
 async function ownerIdsOf(orgId) {
   const rows = await rawDb()
     .collection('org_members')
     .find({ orgId, role: 'owner' }, { projection: { userId: 1 } })
     .toArray();
-  return rows.map((row) => row.userId);
+  const owners = [];
+  for (const { userId } of rows) {
+    if (await isOrgOwner(orgId, userId)) owners.push(userId);
+  }
+  return owners;
 }
 
 /** Pause the link and tell the owners, once: a link already paused stays quiet. */
@@ -80,14 +90,14 @@ async function reachRepo(link) {
   try {
     return { repo: await read(link.installationId), installationId: link.installationId };
   } catch (err) {
-    if (!ACCESS_GONE.has(err?.status)) throw err;
+    if (!accessGone(err)) throw err;
   }
   const installation = await installationFor(link.fullName);
   if (!installation || installation.id === link.installationId) return null;
   try {
     return { repo: await read(installation.id), installationId: installation.id };
   } catch (err) {
-    if (ACCESS_GONE.has(err?.status)) return null;
+    if (accessGone(err)) return null;
     throw err;
   }
 }

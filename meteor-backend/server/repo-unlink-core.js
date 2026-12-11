@@ -31,6 +31,17 @@ export function postTextWithout(text, ticketId, name) {
   return String(text ?? '').replace(link, `[${name}](/app/tickets/${ticketId})`);
 }
 
+/**
+ * A timesheet change request's label, `<title> — <date>`, named only `name`:
+ * `Fix export — 2026-12-01` → `#482 — 2026-12-01`. The title may be one GitHub
+ * has since renamed, so it is replaced by position, not by matching it.
+ */
+export function labelWithout(label, name) {
+  const text = String(label ?? '');
+  const at = text.lastIndexOf(' — ');
+  return at === -1 ? name : `${name}${text.slice(at)}`;
+}
+
 /** `text` with each of `secrets` (a title, a repository name) replaced by `name`. */
 export function textWithout(text, secrets, name) {
   let result = String(text ?? '');

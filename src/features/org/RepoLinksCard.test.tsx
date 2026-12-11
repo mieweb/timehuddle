@@ -44,6 +44,20 @@ describe('RepoLinksCard', () => {
     expect(api.available).not.toHaveBeenCalled();
   });
 
+  it('still lists saved links to unlink when the server has no GitHub App', async () => {
+    api.list.mockResolvedValue({
+      configured: false,
+      installUrl: null,
+      teams: [{ id: 't1', name: 'Payroll' }],
+      links: [link],
+    });
+    render(<RepoLinksCard orgId="org-a" />);
+    expect(await screen.findByText('acme/payroll')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Unlink: acme/payroll' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sync now: acme/payroll' })).toBeNull();
+    expect(screen.queryByRole('form')).toBeNull();
+  });
+
   it('lists each link with its team and ticket count', async () => {
     api.list.mockResolvedValue({
       configured: true,

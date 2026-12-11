@@ -76,7 +76,8 @@ function LinkRow({
 }: {
   link: RepoLink;
   busy: boolean;
-  onSync: () => void;
+  /** Left out when the server has no GitHub App: the link can still be unlinked. */
+  onSync?: () => void;
   onUnlink: () => void;
 }) {
   const paused = Boolean(link.accessRemovedAt);
@@ -106,16 +107,18 @@ function LinkRow({
         )}
       </div>
       <ButtonGroup>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          aria-label={`${REPO_LINKS_STRINGS.syncNow}: ${link.fullName}`}
-          onClick={onSync}
-        >
-          {busy ? REPO_LINKS_STRINGS.syncing : REPO_LINKS_STRINGS.syncNow}
-        </Button>
+        {onSync && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-label={`${REPO_LINKS_STRINGS.syncNow}: ${link.fullName}`}
+            onClick={onSync}
+          >
+            {busy ? REPO_LINKS_STRINGS.syncing : REPO_LINKS_STRINGS.syncNow}
+          </Button>
+        )}
         <Button
           type="button"
           variant="outline"
@@ -230,12 +233,14 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
             {REPO_LINKS_STRINGS.notSetUp}
           </Text>
         )}
-        {answer?.configured && (
+        {answer && (
           <>
             {answer.links.length === 0 ? (
-              <Text variant="muted" size="sm">
-                {REPO_LINKS_STRINGS.noLinks}
-              </Text>
+              answer.configured && (
+                <Text variant="muted" size="sm">
+                  {REPO_LINKS_STRINGS.noLinks}
+                </Text>
+              )
             ) : (
               <ul
                 className="org-repo-link-list divide-y divide-border"
@@ -246,68 +251,70 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
                     key={link.id}
                     link={link}
                     busy={busy === link.id}
-                    onSync={() => syncNow(link)}
+                    onSync={answer.configured ? () => syncNow(link) : undefined}
                     onUnlink={() => setUnlinking(link)}
                   />
                 ))}
               </ul>
             )}
 
-            <form
-              className="org-repo-link-form space-y-3"
-              aria-labelledby="org-repo-link-heading"
-              onSubmit={askToLink}
-            >
-              <Text id="org-repo-link-heading" size="sm" weight="medium">
-                {REPO_LINKS_STRINGS.linkHeading}
-              </Text>
-              {repos?.length === 0 && (
-                <Text variant="muted" size="xs">
-                  {REPO_LINKS_STRINGS.noRepos}
+            {answer.configured && (
+              <form
+                className="org-repo-link-form space-y-3"
+                aria-labelledby="org-repo-link-heading"
+                onSubmit={askToLink}
+              >
+                <Text id="org-repo-link-heading" size="sm" weight="medium">
+                  {REPO_LINKS_STRINGS.linkHeading}
                 </Text>
-              )}
-              <div className="org-repo-link-fields flex flex-wrap items-end gap-3">
-                <div className="org-repo-link-repo min-w-0 flex-1 basis-64">
-                  <Select
-                    label={REPO_LINKS_STRINGS.repoLabel}
-                    placeholder={REPO_LINKS_STRINGS.repoPlaceholder}
-                    options={(repos ?? []).map((repo) => ({
-                      value: String(repo.id),
-                      label: repo.fullName,
-                    }))}
-                    value={repoId}
-                    disabled={!repos?.length || busy !== null}
-                    onValueChange={setRepoId}
-                  />
-                </div>
-                <div className="org-repo-link-team w-56">
-                  <Select
-                    label={REPO_LINKS_STRINGS.teamLabel}
-                    placeholder={REPO_LINKS_STRINGS.teamPlaceholder}
-                    options={answer.teams.map((team) => ({ value: team.id, label: team.name }))}
-                    value={teamId}
-                    disabled={busy !== null}
-                    onValueChange={setTeamId}
-                  />
-                </div>
-                <Button type="submit" disabled={!repoId || !teamId || busy !== null}>
-                  {busy === 'link' ? REPO_LINKS_STRINGS.linking : REPO_LINKS_STRINGS.link}
-                </Button>
-              </div>
-              <Text variant="muted" size="xs">
-                {REPO_LINKS_STRINGS.installHelp}{' '}
-                {answer.installUrl && (
-                  <a
-                    className="org-repo-link-install underline"
-                    href={answer.installUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {REPO_LINKS_STRINGS.install}
-                  </a>
+                {repos?.length === 0 && (
+                  <Text variant="muted" size="xs">
+                    {REPO_LINKS_STRINGS.noRepos}
+                  </Text>
                 )}
-              </Text>
-            </form>
+                <div className="org-repo-link-fields flex flex-wrap items-end gap-3">
+                  <div className="org-repo-link-repo min-w-0 flex-1 basis-64">
+                    <Select
+                      label={REPO_LINKS_STRINGS.repoLabel}
+                      placeholder={REPO_LINKS_STRINGS.repoPlaceholder}
+                      options={(repos ?? []).map((repo) => ({
+                        value: String(repo.id),
+                        label: repo.fullName,
+                      }))}
+                      value={repoId}
+                      disabled={!repos?.length || busy !== null}
+                      onValueChange={setRepoId}
+                    />
+                  </div>
+                  <div className="org-repo-link-team w-56">
+                    <Select
+                      label={REPO_LINKS_STRINGS.teamLabel}
+                      placeholder={REPO_LINKS_STRINGS.teamPlaceholder}
+                      options={answer.teams.map((team) => ({ value: team.id, label: team.name }))}
+                      value={teamId}
+                      disabled={busy !== null}
+                      onValueChange={setTeamId}
+                    />
+                  </div>
+                  <Button type="submit" disabled={!repoId || !teamId || busy !== null}>
+                    {busy === 'link' ? REPO_LINKS_STRINGS.linking : REPO_LINKS_STRINGS.link}
+                  </Button>
+                </div>
+                <Text variant="muted" size="xs">
+                  {REPO_LINKS_STRINGS.installHelp}{' '}
+                  {answer.installUrl && (
+                    <a
+                      className="org-repo-link-install underline"
+                      href={answer.installUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {REPO_LINKS_STRINGS.install}
+                    </a>
+                  )}
+                </Text>
+              </form>
+            )}
           </>
         )}
         {confirming && (

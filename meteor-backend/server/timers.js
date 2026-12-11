@@ -977,7 +977,8 @@ Meteor.methods({
         kind: 'timer',
         action: 'delete',
         targetId: entryId,
-        payload: { notifyAdmins },
+        // The ticket is named so its label can be redacted after the entry is gone (#939).
+        payload: { notifyAdmins, ...(ticket ? { ticketId: entry.ticketId } : {}) },
         label: `${ticket?.title ?? `#${entry.ticketId}`} — ${entry.date}`,
         description,
         videoUrl,
