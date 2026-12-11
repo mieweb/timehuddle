@@ -76,7 +76,8 @@ async function refreshedToken(userId) {
   return answer.access_token;
 }
 
-async function send(path, token, { method = 'GET', body } = {}) {
+/** One request to GitHub's API with `token`; the answer is read by `readGithubAnswer`. */
+export async function sendToGithub(path, token, { method = 'GET', body } = {}) {
   return fetch(`${githubApiUrl()}${path}`, {
     method,
     headers: {
@@ -120,12 +121,20 @@ const markRejected = (userId) =>
 export async function githubRequest(path, userId, options) {
   const token = await currentToken(userId);
   if (!token) throw Object.assign(new Error('GitHub is not connected'), { status: 401 });
-  let res = await send(path, token, options);
+  let res = await sendToGithub(path, token, options);
   if (res.status === 401) {
     const fresh = await refreshedToken(userId);
-    if (fresh) res = await send(path, fresh, options);
+    if (fresh) res = await sendToGithub(path, fresh, options);
     if (res.status === 401) await markRejected(userId);
   }
+  return readGithubAnswer(res);
+}
+
+/**
+ * GitHub's answer as JSON, or null for none. Throws an Error with `status` on a
+ * refusal, and `rateLimited` for GitHub's rate limit.
+ */
+export async function readGithubAnswer(res) {
   if (!res.ok) {
     throw Object.assign(new Error(`GitHub answered ${res.status}`), {
       status: res.status,

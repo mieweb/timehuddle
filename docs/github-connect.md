@@ -33,3 +33,22 @@ Nothing is converted. A ticket that shows a GitHub issue is a TimeHuddle ticket 
 A member who can't read that address, or hasn't connected, sees the ticket as a plain link. Time on it stays in TimeHuddle: Redmine is the only source time is sent to.
 
 The connection lives in `github_links`, one row per member, separate from sign-in's `services.github`, which keeps no token.
+
+## Linking Repositories to Teams
+
+An owner of a TimeHuddle organization can link a GitHub repository to one of its teams, in **Settings → Organization → GitHub repositories**. The repository's open issues become the team's tickets, and stay in step: new issues are added and changed titles follow. An issue closed on GitHub leaves its ticket as it is, and pull requests aren't brought in. Everyone on the team sees the tickets, whether or not they connected GitHub themselves. See [#939](https://github.com/mieweb/timehuddle/issues/939).
+
+This reads through a GitHub App, not a member's connection. The repository's owner installs the app on it, which only makes it available; linking it to a team is the organization owner's step. To link, the owner needs their own GitHub connected (above) and able to read the repository, so installing the app on a repository doesn't let the owner of some other organization on the same server link it.
+
+Sync runs right after linking, then every 10 minutes where the backend runs its job processor (`METEOR_AGENDA_ENABLED=true`), and from **Sync now**. When GitHub stops giving the app a repository (the app was removed from it or uninstalled, or the repository was deleted), sync pauses: nothing is deleted or changed, the link shows **GitHub access removed**, and the organization's owners get a notification. Reinstalling the app on the repository resumes it.
+
+### Setting Up the GitHub App
+
+Once per deployment:
+
+1. Register a GitHub App under the org that runs the deployment: **Settings → Developer settings → GitHub Apps → New GitHub App**. Turn webhooks off.
+2. Give it **Issues: Read-only** under repository permissions. **Metadata: Read-only** is added with it.
+3. Generate a private key on the app's page, and note the app's ID and its slug (the last part of its public page, `github.com/apps/<slug>`).
+4. Set `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (the `.pem` file's contents, as is or base64-encoded on one line) and `GITHUB_APP_SLUG` in the backend's environment, and restart it.
+
+Until the ID and key are set, the card says GitHub repositories aren't set up, and everything else works. A developer can register an app under their own GitHub account and install it on their own repositories to try this locally.
