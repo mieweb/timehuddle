@@ -128,10 +128,8 @@ export async function subscribeToPush(): Promise<void> {
  */
 async function saveNativeToken(token: string): Promise<Response> {
   const platform = Capacitor.getPlatform() as 'ios' | 'android';
-  const appId = await App.getInfo().then(
-    ({ id }) => id,
-    () => undefined,
-  );
+  // Without its app a token would go to the wrong APNs topic, so a failed lookup fails registration.
+  const { id: appId } = await App.getInfo();
   const authToken = localStorage.getItem('meteor_resume_token') || sessionToken.get();
   return fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
     method: 'POST',

@@ -84,4 +84,14 @@ describe('shipped app identity on a device', () => {
     expect(nativeAppScheme()).toBe('timehuddle-dev-feature-a');
     expect(canUseSharedOAuth()).toBe(false);
   });
+
+  it('refuses shared OAuth when the app cannot say which app it is', async () => {
+    vi.doMock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }));
+    vi.doMock('@capacitor/app', () => ({
+      App: { getInfo: async () => Promise.reject(new Error('unavailable')) },
+    }));
+    const { nativeAppSchemeReady, canUseSharedOAuth } = await import('./nativeAppScheme');
+    await nativeAppSchemeReady;
+    expect(canUseSharedOAuth()).toBe(false);
+  });
 });
