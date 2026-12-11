@@ -38,6 +38,15 @@ describe('useConversationTopics', () => {
     await waitFor(() => expect(result.current.topics.byId.has(workday.id)).toBe(true));
   });
 
+  it('keeps a failed list failed, with one request, until the posts change', async () => {
+    listConversations.mockRejectedValue(new Error('offline'));
+    const posts: HuddlePost[] = [];
+    const { result } = renderHook(() => useConversationTopics('t1', posts));
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listConversations).toHaveBeenCalledTimes(1);
+  });
+
   it('reloads the list when the page is shown again, so a rename elsewhere arrives', async () => {
     listConversations.mockResolvedValue({ conversations: [workday] });
     renderHook(() => useConversationTopics('t1', []));

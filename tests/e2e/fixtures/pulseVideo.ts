@@ -23,9 +23,9 @@ export async function playPulseVideoCard(
   const card = scope.locator(
     videoid ? `.pulse-video-card[data-video-id="${videoid}"]` : '.pulse-video-card',
   );
-  const play = card.getByRole('button', { name: /^Play / }).first();
-  await expect(play).toBeVisible({ timeout });
-  await play.click();
+  const opener = card.getByRole('button', { name: /^Open .+ in video player$/ }).first();
+  await expect(opener).toBeVisible({ timeout });
+  await opener.click();
   const src = `[src*="/pulsevault/artifacts/${videoid ?? ''}"]`;
   const player = scope
     .page()

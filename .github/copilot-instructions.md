@@ -4,6 +4,10 @@
 
 This is a React 19 + Vite + Tailwind CSS 4 + TypeScript frontend application. The backend is a separate Fastify + MongoDB service located in `backend/`.
 
+## Pull request descriptions
+
+Follow the [repository PR description and screenshot instructions](../AGENTS.md#pull-request-descriptions) when opening or updating a PR.
+
 ## Working Effectively
 
 ### Node Version

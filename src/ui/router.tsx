@@ -42,14 +42,13 @@ export const useRouter = () => useContext(RouterContext);
  * default view, silently losing what the link was pointing at.
  *
  *   /app/timesheet → the personal timesheet, now Dashboard → Me → Timesheet
- *   /app/messages, /app/media → withdrawn for MVP; no replacement surface, so
- *     old bookmarks and already-delivered push notifications land on Dashboard
- *     rather than silently rendering it under the wrong URL.
+ *   /app/messages → Dashboard.
+ *   /app/media → the owner's personal media library in Settings.
  */
 const RETIRED_ROUTES: Record<string, string> = {
   '/app/timesheet': '/app/dashboard?view=timesheet',
   '/app/messages': '/app/dashboard',
-  '/app/media': '/app/dashboard',
+  '/app/media': '/app/settings?section=media',
   '/app/activity': '/app/settings?section=activity',
   '/app/org/members': '/app/organization?tab=members',
   '/app/org/usage': '/app/settings?section=usage',

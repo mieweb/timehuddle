@@ -1960,6 +1960,15 @@ Meteor.startup(async () => {
     },
   });
 
+  Wormhole.expose('huddle.getLinkedPost', {
+    description: "Read a linked post in the caller's Huddle, including posts outside the feed window.",
+    inputSchema: {
+      type: 'object',
+      properties: { teamId: { type: 'string' }, postId: { type: 'string' } },
+      required: ['teamId', 'postId'],
+    },
+  });
+
   Wormhole.expose('huddle.getPosts', {
     description:
       'Published huddle posts for a team, newest first, from `since` (default: last 30 days). `hasMore` is true when older posts exist.',
@@ -1984,6 +1993,18 @@ Meteor.startup(async () => {
     inputSchema: {
       type: 'object',
       properties: { since: { type: 'string', description: 'ISO date string' } },
+    },
+  });
+
+  Wormhole.expose('huddle.getProfilePosts', {
+    description: "A profile author's posts in Huddles the caller can read, newest first.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        userId: { type: 'string' },
+        cursor: { type: 'string', description: 'nextCursor from the previous page' },
+      },
+      required: ['userId'],
     },
   });
 
@@ -3237,8 +3258,15 @@ Meteor.startup(async () => {
   // ── Media CRUD ────────────────────────────────────────────────────────────
 
   Wormhole.expose('media.list', {
-    description: 'List media library items',
-    inputSchema: { type: 'object', properties: { limit: { type: 'integer' } } },
+    description: 'List your media library items. Gallery pages contain standalone images and videos.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer' },
+        gallery: { type: 'boolean' },
+        beforeId: { type: 'string', description: 'The nextBeforeId from a previous gallery page.' },
+      },
+    },
   });
   Wormhole.expose('media.listForUser', {
     description: 'List media for a user profile',
