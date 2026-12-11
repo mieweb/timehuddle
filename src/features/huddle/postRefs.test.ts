@@ -51,6 +51,12 @@ describe('postRefs', () => {
     });
   });
 
+  it('finds a picked mention whose name Markdown escapes', () => {
+    const members = [{ id: 'u-ops', name: '_ops_' }] as TeamMember[];
+    const text = 'Ping @\\_ops\\_ about the deploy';
+    expect(postRefsIn(text, { members, ticketIds: new Set() }).mentions).toEqual(['u-ops']);
+  });
+
   it("resolves mentions and the team's linked tickets", () => {
     const members = [{ id: 'u-pam', name: 'Pam Beesly' }] as TeamMember[];
     const text = 'With @Pam on [TH-1](/app/tickets/t1) and [x](/app/tickets/other)';

@@ -2,9 +2,8 @@
 /**
  * Build and sync the vendored @mieweb/ui (the vendor/ui submodule).
  *
- * vendor/ui tracks mieweb/ui's timehuddle/next integration branch, where
- * changes waiting on their upstream PRs are merged; TimeHuddle consumes it as
- * the committed
+ * vendor/ui tracks mieweb/ui's main branch; TimeHuddle consumes it as the
+ * committed
  * vendor/mieweb-ui.tgz (`"@mieweb/ui": "file:vendor/mieweb-ui.tgz"`).
  *
  *   npm run ui:build   rebuild the tarball from vendor/ui's current commit
