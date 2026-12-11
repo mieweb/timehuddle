@@ -438,6 +438,7 @@ const OFF_THE_CLOCK = 'Off the clock';
 
 /** User-facing thread line text, kept in one place for translation. */
 const THREAD_TEXT = {
+  sharePost: 'Share post',
   you: 'You',
   unknown: 'Unknown',
   clockedIn: (who: string, when: string) => `${who} clocked in · ${when}`,
@@ -714,6 +715,10 @@ function postLabelParts(post: HuddlePost, isSessionPost: boolean): string[] {
  *  its text, so an edit or a copy leaves it out. */
 function postLabel(post: HuddlePost, isSessionPost: boolean): string | undefined {
   const parts = postLabelParts(post, isSessionPost);
+  if (!isAwaitingDelivery(post)) {
+    const params = new URLSearchParams({ post: post.id, team: post.teamId });
+    parts.push(`[${THREAD_TEXT.sharePost}](/app/huddle?${params}#share-post)`);
+  }
   return parts.length > 0 ? parts.join(' · ') : undefined;
 }
 
