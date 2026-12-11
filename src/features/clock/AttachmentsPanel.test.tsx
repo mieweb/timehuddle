@@ -167,6 +167,8 @@ describe('AttachmentsPanel', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     });
-    expect(screen.getAllByRole('button', { name: 'Open Morning standup in video player' })).toHaveLength(2);
+    expect(
+      screen.getAllByRole('button', { name: 'Open Morning standup in video player' }),
+    ).toHaveLength(2);
   });
 });
