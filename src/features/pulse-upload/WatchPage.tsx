@@ -18,8 +18,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { resolveMediaUrl, videoApi, type VideoPublicInfo } from '@lib/api';
 import { Logo } from '../../ui/Logo';
 import { ARTIFACT_ID, artifactPath, posterPath, videoLabel } from './artifact';
-import { readVideoPosition, saveVideoPosition } from './videoPlaybackPosition';
-import { getVideoFullscreenTarget } from './videoPresentation';
+import {
+  readVideoIntent,
+  readVideoPosition,
+  saveVideoIntent,
+  saveVideoPosition,
+} from './videoPlaybackPosition';
+import { videoPresentation } from './videoPresentation';
 import { VideoMenu } from './VideoMenu';
 
 /** User-facing copy, kept together for translation. */
@@ -64,6 +69,25 @@ const cornerButton =
   'absolute start-2 top-2 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm hover:bg-black/65 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none pointer-fine:h-9 pointer-fine:w-9';
 
 export function WatchPage({ videoId }: { videoId: string }) {
+  const [sessionVersion, setSessionVersion] = useState(0);
+  useEffect(() => {
+    // The public site has no SessionProvider. A sign-in/out in another tab
+    // invalidates both the watch metadata and the current video's history.
+    const changed = (event: StorageEvent) => {
+      if (
+        event.key === null ||
+        event.key === 'meteor_resume_token' ||
+        event.key === 'timecore_session_token'
+      )
+        setSessionVersion((version) => version + 1);
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, []);
+  return <WatchVideo key={`${videoId}:${sessionVersion}`} videoId={videoId} />;
+}
+
+function WatchVideo({ videoId }: { videoId: string }) {
   const [info, setInfo] = useState<VideoPublicInfo | null>(null);
   const [missing, setMissing] = useState(false);
 
@@ -123,9 +147,11 @@ export function WatchPage({ videoId }: { videoId: string }) {
             // As in Huddle's media view: the clip edge to edge under the
             // player's touch-first controls, its name over the top.
             layout="overlay"
-            getPlaybackFullscreenTarget={getVideoFullscreenTarget}
+            {...videoPresentation}
             items={[videoId]}
             getInitialPlaybackTimeMs={(id) => readVideoPosition(info?.viewerId, id)}
+            getInitialPlaybackIntent={(id) => readVideoIntent(info?.viewerId, id)}
+            onPlaybackIntentChange={(id, intent) => saveVideoIntent(info?.viewerId, id, intent)}
             onPlaybackPositionChange={
               info && info.viewerId !== undefined
                 ? (id, timeMs) => saveVideoPosition(info.viewerId, id, timeMs)

@@ -158,7 +158,7 @@ describe('AttachmentsPanel', () => {
 
   it("renames every card of a video, however each row's URL was stored", async () => {
     await renderPanel();
-    expect(screen.getAllByRole('button', { name: 'Play Standup' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Open Standup in video player' })).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: 'More for Standup' })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Video name' }), {
@@ -167,6 +167,6 @@ describe('AttachmentsPanel', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     });
-    expect(screen.getAllByRole('button', { name: 'Play Morning standup' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Open Morning standup in video player' })).toHaveLength(2);
   });
 });

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { videoApi, type VideoPublicInfo } from '@lib/api';
 import { VideoFeedView, type FeedVideo } from './VideoFeedView';
 import { WatchPage } from './WatchPage';
+import { saveVideoIntent, saveVideoPosition } from './videoPlaybackPosition';
 
 vi.mock('@lib/api', () => ({
   resolveMediaUrl: (path: string) => path,
@@ -83,6 +84,37 @@ describe('VideoFeedView', () => {
       }),
     );
     await waitFor(() => expect(reopened.currentTime).toBe(21.375));
+  });
+
+  it('switches watch-page progress when another tab changes account', async () => {
+    localStorage.clear();
+    const publicInfo = (viewerId: string): VideoPublicInfo => ({
+      videoId: FIRST,
+      viewerId,
+      name: null,
+      author: null,
+      canRename: false,
+      addedAt: null,
+    });
+    vi.mocked(videoApi.publicInfo)
+      .mockResolvedValueOnce(publicInfo('viewer-1'))
+      .mockResolvedValueOnce(publicInfo('viewer-2'));
+    saveVideoIntent('viewer-1', FIRST, 'pause');
+    saveVideoPosition('viewer-1', FIRST, 12300);
+    saveVideoPosition('viewer-2', FIRST, 3100);
+    saveVideoIntent('viewer-2', FIRST, 'pause');
+    const view = render(<WatchPage videoId={FIRST} />);
+    const first = view.container.querySelector('video')!;
+    Object.defineProperty(first, 'readyState', { configurable: true, value: 1 });
+    fireEvent.loadedMetadata(first);
+    await waitFor(() => expect(first.currentTime).toBe(12.3));
+    fireEvent(window, new StorageEvent('storage', { key: 'meteor_resume_token' }));
+    const second = view.container.querySelector('video')!;
+    expect(second).not.toBe(first);
+    Object.defineProperty(second, 'readyState', { configurable: true, value: 1 });
+    fireEvent.loadedMetadata(second);
+    await waitFor(() => expect(second.currentTime).toBe(3.1));
+    expect(second.paused).toBe(true);
   });
 
   it('closes on Back and returns focus to the ▶ that opened it', () => {

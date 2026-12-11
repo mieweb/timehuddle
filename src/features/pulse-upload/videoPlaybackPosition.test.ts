@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { readVideoPosition, saveVideoPosition } from './videoPlaybackPosition';
+import {
+  readVideoPosition,
+  readVideoIntent,
+  saveVideoIntent,
+  saveVideoPosition,
+} from './videoPlaybackPosition';
 
 const video = '0b7e7c1e-5a3f-4c1d-9e2a-6f1d2c3b4a59';
 describe('video playback history', () => {
@@ -22,6 +27,24 @@ describe('video playback history', () => {
     saveVideoPosition('one', video, 0);
     expect(readVideoPosition('one', video)).toBe(0);
     expect(readVideoPosition(null, video)).toBe(13000);
+  });
+
+  it('loads position-only history and keeps pause at zero isolated by viewer', () => {
+    localStorage.setItem('timehuddle:video:user:one', JSON.stringify([[video, 9000]]));
+    expect(readVideoPosition('one', video)).toBe(9000);
+    expect(readVideoIntent('one', video)).toBeNull();
+    saveVideoIntent('one', video, 'pause');
+    saveVideoPosition('one', video, 0);
+    saveVideoIntent('two', video, 'play');
+    saveVideoIntent(undefined, video, 'pause');
+    expect(readVideoIntent('one', video.toUpperCase())).toBe('pause');
+    expect(readVideoPosition('one', video)).toBe(0);
+    expect(readVideoIntent('two', video)).toBe('play');
+    expect(readVideoIntent(null, video)).toBeNull();
+    expect(readVideoIntent(undefined, video)).toBeUndefined();
+    saveVideoIntent('one', video, null);
+    expect(localStorage.getItem('timehuddle:video:user:one')).toBeNull();
+    expect(readVideoIntent('two', video)).toBe('play');
   });
 
   it('recovers from malformed storage and bounds the history per viewer', () => {

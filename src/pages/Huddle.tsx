@@ -101,10 +101,12 @@ import { SCHEDULE_TEXT, type PostSchedule } from '../features/huddle/postSchedul
 import { PulseButton } from '../features/pulse-upload/PulseButton';
 import { pulseArtifactId, videoLabel } from '../features/pulse-upload/artifact';
 import {
+  readVideoIntent,
   readVideoPosition,
+  saveVideoIntent,
   saveVideoPosition,
 } from '../features/pulse-upload/videoPlaybackPosition';
-import { getVideoFullscreenTarget } from '../features/pulse-upload/videoPresentation';
+import { videoPresentation } from '../features/pulse-upload/videoPresentation';
 import { PulseVideoPlayer, VIDEO_CARD_SIZE } from '../features/pulse-upload/PulseVideoPlayer';
 import { VideoMenu } from '../features/pulse-upload/VideoMenu';
 import { noteVideoNames, useVideoNamesVersion } from '../features/pulse-upload/videoNames';
@@ -951,11 +953,11 @@ export default function Huddle() {
           title={videoLabel(attachment.title, attachment.id)}
           caption={attachment.title}
           renamable={ownsVideo(attachment.id)}
-          onOpen={open && (() => open(true))}
+          onOpen={open && (() => open(readVideoIntent(user?.id, attachment.id) !== 'pause'))}
           launchId={launchId}
         />
       ) : null,
-    [ownsVideo],
+    [ownsVideo, user?.id],
   );
   // The conversation's media view (SuperChat's feed of its photos and
   // videos). Opening one is a tap to watch it, so a clip starts with its sound,
@@ -966,10 +968,14 @@ export default function Huddle() {
       // Mobile first: each clip edge to edge, and on a phone the media view
       // takes the whole screen above the message box.
       layout: 'overlay',
-      getPlaybackFullscreenTarget: getVideoFullscreenTarget,
+      ...videoPresentation,
       muted: false,
       getInitialPlaybackTimeMs: ({ attachment }) =>
         readVideoPosition(user?.id, pulseVideoOfMedia(attachment)),
+      getInitialPlaybackIntent: ({ attachment }) =>
+        readVideoIntent(user?.id, pulseVideoOfMedia(attachment)),
+      onPlaybackIntentChange: ({ attachment }, intent) =>
+        saveVideoIntent(user?.id, pulseVideoOfMedia(attachment), intent),
       onPlaybackPositionChange: ({ attachment }, timeMs) =>
         saveVideoPosition(user?.id, pulseVideoOfMedia(attachment), timeMs),
       // A Pulse video's menu; an image or an uploaded file has none.

@@ -1,8 +1,8 @@
 /**
  * PulseVideoPlayer — how a Pulse video shows anywhere in the app (Huddle posts,
  * ticket and clock-session attachments, timesheet walkthroughs): its poster
- * frame with its name and a play button, which opens the host's feed to play
- * it (Huddle's media view, VideoFeedView elsewhere).
+ * frame and a button that opens the video in the host's feed (Huddle's
+ * media view, VideoFeedView elsewhere). The player restores the viewer's state.
  *
  * Takes the PulseVault artifact **id**, never a URL, and builds every URL
  * itself (see artifact.ts), so it can only ever point at this backend. The
@@ -70,7 +70,7 @@ function posterUrl(video: string, attempt: number): string {
 /** User-facing copy, kept together for translation. */
 const PLAYER_COPY = {
   untitled: 'Pulse video',
-  play: (video: string) => `Play ${video}`,
+  open: (video: string) => `Open ${video} in video player`,
 };
 
 /**
@@ -114,7 +114,7 @@ interface PulseVideoPlayerProps {
   /** Where the host lets the viewer take it off (a ticket's Videos): the menu offers Remove. */
   onRemove?: () => void;
   /**
-   * ▶: the host's feed, playing this video (Huddle's media view, VideoFeedView).
+   * Opens this video in the host's feed (Huddle's media view, VideoFeedView).
    * Without it ▶ is off (SuperChat while the message is being edited).
    */
   onOpen?: () => void;
@@ -172,7 +172,7 @@ function PulseVideoCard({
         onClick={onOpen}
         disabled={!onOpen}
         data-media-launch-id={launchId}
-        aria-label={PLAYER_COPY.play(name)}
+        aria-label={PLAYER_COPY.open(name)}
       >
         {poster.src === null ? (
           <span className="pulse-video-poster-placeholder block aspect-video w-full" />

@@ -14,8 +14,13 @@ import { resolveMediaUrl } from '@lib/api';
 import { useEscapeWithin } from '@lib/useEscapeWithin';
 import { useSession } from '@lib/useSession';
 import { artifactPath, posterPath, videoLabel } from './artifact';
-import { readVideoPosition, saveVideoPosition } from './videoPlaybackPosition';
-import { getVideoFullscreenTarget } from './videoPresentation';
+import {
+  readVideoIntent,
+  readVideoPosition,
+  saveVideoIntent,
+  saveVideoPosition,
+} from './videoPlaybackPosition';
+import { videoPresentation } from './videoPresentation';
 import { VideoMenu } from './VideoMenu';
 
 /** User-facing copy, kept together for translation. */
@@ -103,12 +108,14 @@ export function VideoFeedView({ videos, openId, onClose, onRenamed }: VideoFeedV
         <MediaFeed
           key={user?.id}
           getInitialPlaybackTimeMs={(video) => readVideoPosition(user?.id, video.id)}
+          getInitialPlaybackIntent={(video) => readVideoIntent(user?.id, video.id)}
+          onPlaybackIntentChange={(video, intent) => saveVideoIntent(user?.id, video.id, intent)}
           onPlaybackPositionChange={(video, timeMs) =>
             saveVideoPosition(user?.id, video.id, timeMs)
           }
           className="h-full"
           layout="overlay"
-          getPlaybackFullscreenTarget={getVideoFullscreenTarget}
+          {...videoPresentation}
           items={videos}
           getId={(video) => video.id}
           getMedia={(video) => ({
@@ -131,7 +138,11 @@ export function VideoFeedView({ videos, openId, onClose, onRenamed }: VideoFeedV
           defaultActiveItemId={openId}
           // Started by the ▶ that opened it, with its sound; as in Huddle's
           // media view, each one plays as it's scrolled to.
-          playbackRequest={{ itemId: openId, requestId: openId }}
+          playbackRequest={
+            readVideoIntent(user?.id, openId) === 'pause'
+              ? undefined
+              : { itemId: openId, requestId: openId }
+          }
           muted={false}
           allowFullscreen={false}
           labels={{ feed: FEED_COPY.feed }}
