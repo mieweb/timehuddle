@@ -130,7 +130,12 @@ import {
   detectGroupMentions,
   useTeamMentions,
 } from '../features/huddle/useTeamMentions';
-import { PERSON_LINKS, TICKET_LINKS, useTicketTrigger } from '../features/huddle/referenceTriggers';
+import {
+  PERSON_LINKS,
+  TICKET_LINKS,
+  usePersonTrigger,
+  useTicketTrigger,
+} from '../features/huddle/referenceTriggers';
 import { editedTicketIds } from '../features/huddle/planItems';
 import { fetchTeamRefs, postRefsIn, refsNeeded } from '../features/huddle/postRefs';
 import { fetchTicketVideos } from '../features/huddle/ticketVideos';
@@ -415,6 +420,9 @@ export default function Huddle() {
 
   // @mentions reach the whole team, not just whoever is in the open thread.
   const mentions = useTeamMentions(postingTeamId);
+  // A teammate picked with `@` goes in as a link to their profile, which the
+  // posted message draws as a chip.
+  const personTrigger = usePersonTrigger(mentions);
   // `#` searches the team's tickets; a pick goes in as a link to it. The
   // Ticket button types the `#` (TicketButton).
   const ticketTrigger = useTicketTrigger(
@@ -2012,11 +2020,11 @@ export default function Huddle() {
                           // SuperChat shows Send busy in the conversation whose post
                           // is on its way; tickets' videos still loading at send are
                           // read in handleSend.
-                          mentionOptions: [
-                            ...(scope === 'team' ? GROUP_MENTION_OPTIONS : []),
-                            ...mentions.options,
-                          ],
-                          triggers: postingTeamId ? [ticketTrigger] : undefined,
+                          // Teammates come from personTrigger alone: listing the
+                          // roster here too offered each person twice, and that
+                          // entry inserted plain `@First` instead of a chip.
+                          mentionOptions: scope === 'team' ? GROUP_MENTION_OPTIONS : [],
+                          triggers: postingTeamId ? [personTrigger, ticketTrigger] : undefined,
                           sendOptions: postingTeamId
                             ? [
                                 {
