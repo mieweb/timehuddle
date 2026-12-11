@@ -27,7 +27,7 @@ export const REPO_LINK_DIALOG_STRINGS = {
     `${repo} is linked to ${team}, with ${tickets === 1 ? '1 ticket' : `${tickets} tickets`}. Either way, sync stops.`,
   keepExplained: 'Keep ticket details: the tickets stay as they are.',
   removeExplained:
-    'Remove ticket details: each ticket keeps its time, but shows only its issue number, such as #482. Its title, repository name and GitHub link are cleared everywhere the team sees them, including past time and Huddle updates.',
+    'Remove ticket details: each ticket keeps its time, but shows only its issue number, such as #482. Its title, repository name and GitHub link are cleared from the ticket, its past time and timesheet requests, Huddle updates, activity, and notifications about it.',
   keep: 'Unlink and keep ticket details',
   remove: 'Unlink and remove ticket details',
 } as const;

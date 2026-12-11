@@ -57,6 +57,7 @@ export const REPO_LINKS_STRINGS = {
   synced: (result: RepoSyncResult, fullName: string) => {
     if ('paused' in result) return `${fullName}: GitHub access removed. Sync is paused.`;
     if ('busy' in result) return `${fullName} is already syncing.`;
+    if ('teamGone' in result) return `${fullName}: its team was deleted. Unlink it.`;
     if ('failed' in result)
       return `${fullName} is linked, but the first sync failed. Try Sync now.`;
     return `${fullName} synced: ${result.created} new, ${result.updated} renamed.`;
@@ -168,6 +169,15 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // Back from installing the app on GitHub (another tab), the new repos show.
+  useEffect(() => {
+    const reload = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', reload);
+    return () => document.removeEventListener('visibilitychange', reload);
   }, [load]);
 
   const act = async (key: string, task: () => Promise<string>) => {

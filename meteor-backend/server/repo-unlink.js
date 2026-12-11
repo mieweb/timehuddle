@@ -79,6 +79,10 @@ async function removeDetailsOf(ticket, fullName) {
       { 'data.ticketId': id, 'data.ticketTitle': { $exists: true } },
       { $set: { 'data.ticketTitle': name } },
     );
+  // A request's label names the ticket its entry was on when it was asked:
+  // an update's `baseline`, a deletion's `payload` (older deletions name none,
+  // so their entry, while it lasts, says which). An update's `payload.ticketId`
+  // is where it moves to, so it is never matched.
   const entries = await rawDb()
     .collection('workitems')
     .find({ ticketId: id }, { projection: { _id: 1 } })
@@ -86,9 +90,15 @@ async function removeDetailsOf(ticket, fullName) {
   await rewriteEach(
     'timesheetchangerequests',
     {
+      kind: 'timer',
       $or: [
-        { 'payload.ticketId': id },
-        { targetId: { $in: entries.map((entry) => entry._id.toHexString()) } },
+        { action: 'update', 'baseline.ticketId': id },
+        { action: 'delete', 'payload.ticketId': id },
+        {
+          action: 'delete',
+          'payload.ticketId': { $exists: false },
+          targetId: { $in: entries.map((entry) => entry._id.toHexString()) },
+        },
       ],
     },
     'label',
@@ -124,7 +134,14 @@ async function unlinkClaimed(link, linkId, removeDetails) {
     { fields: { title: 1, github: 1 } },
   ).fetchAsync();
   if (removeDetails) {
-    for (const ticket of tickets) await removeDetailsOf(ticket, link.fullName);
+    for (const ticket of tickets) {
+      // Its GitHub link was replaced (say by a Redmine link): no longer this repo's details.
+      if (!ticket.github?.startsWith('https://github.com/')) {
+        await Tickets.updateAsync(ticket._id, { $unset: { repoLinkId: 1 } });
+        continue;
+      }
+      await removeDetailsOf(ticket, link.fullName);
+    }
     // The paused-sync notice named the repository.
     await rewriteEach('notifications', { 'data.linkId': linkId }, 'body', (body) =>
       textWithout(body, [link.fullName], REDACTED_REPO),

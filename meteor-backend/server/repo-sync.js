@@ -15,7 +15,7 @@ import { MongoInternals } from 'meteor/mongo';
 
 import { RepoLinks, Tickets, rawDb } from './collections';
 import { GITHUB_HOST } from './github-client';
-import { installationFor, repoRequest } from './github-app';
+import { githubAppConfigured, installationFor, repoRequest } from './github-app';
 import { createNotification, findTeam } from './notify-core';
 import { carryLockId, withCarryLock } from './ticket-carry-core';
 import { insertTicket } from './tickets';
@@ -187,6 +187,9 @@ export async function syncLink(linkId) {
   const link = await claimSync(linkId);
   if (!link) return { busy: true };
   try {
+    // A deleted team's link stays until an owner unlinks it, but never syncs.
+    const team = await findTeam(link.teamId);
+    if (!team || team.orgId !== link.orgId) return { teamGone: true };
     const access = await reachRepo(link);
     if (!access) return await pauseLink(link);
     const issues = await openIssues(access);
@@ -220,6 +223,7 @@ export async function syncLink(linkId) {
 
 /** Sync every link, paused ones included, so a reinstalled app is noticed. One failing doesn't stop the rest. */
 export async function syncAllLinks() {
+  if (!githubAppConfigured()) return;
   const all = await links()
     .find({}, { projection: { _id: 1 } })
     .toArray();

@@ -3372,7 +3372,11 @@ export interface LinkableRepo {
 }
 
 export type RepoSyncResult =
-  { created: number; updated: number } | { paused: true } | { busy: true } | { failed: true };
+  | { created: number; updated: number }
+  | { paused: true }
+  | { busy: true }
+  | { teamGone: true }
+  | { failed: true };
 
 /** Linking GitHub repositories to teams, for org owners (#939). */
 export const repoLinksApi = {

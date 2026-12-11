@@ -282,7 +282,10 @@ describe('unlinking', () => {
       teamId,
       userId: id.owner,
       kind: 'timer',
+      action: 'update',
       targetId: entry.toHexString(),
+      baseline: { ticketId },
+      payload: { note: 'moved' },
       label: `${title} — 2026-12-10`,
       status: 'pending',
     });
@@ -380,6 +383,55 @@ describe('unlinking', () => {
     expect(notice?.body).toBe('Ada assigned you "#482"');
     const request = await db.collection('timesheetchangerequests').findOne({ targetId: entryId });
     expect(request?.label).toBe('#482 — 2026-12-10');
+  });
+
+  it('leaves a moved entry’s request to the ticket it was moved from', async () => {
+    const from = await seedLink('acme/payroll', 'Moved from here');
+    const to = await seedLink('acme/billing', 'Moved to here');
+    const db = await getDb();
+    // Asked on `from`'s entry, moving it to `to`.
+    await db
+      .collection('timesheetchangerequests')
+      .updateOne({ targetId: from.entryId }, { $set: { 'payload.ticketId': to.ticketId } });
+
+    expect((await remove('owner', to.linkId, true)).ok).toBe(true);
+    const request = await db
+      .collection('timesheetchangerequests')
+      .findOne({ targetId: from.entryId });
+    expect(request?.label).toBe('Moved from here — 2026-12-10');
+  });
+
+  it('only detaches a ticket whose GitHub link was replaced since', async () => {
+    const { linkId, ticket } = await seedLink('acme/payroll', 'Now on Redmine');
+    const db = await getDb();
+    await db
+      .collection('tickets')
+      .updateOne({ _id: ticket }, { $set: { github: '', linkedIssue: { id: '7' } } });
+
+    expect((await remove('owner', linkId, true)).ok).toBe(true);
+    const kept = await db.collection('tickets').findOne({ _id: ticket });
+    expect(kept?.title).toBe('Now on Redmine');
+    expect(kept?.repoLinkId).toBeUndefined();
+  });
+
+  it('never syncs a link whose team was deleted', async () => {
+    const db = await getDb();
+    const { insertedId } = await db.collection('repo_links').insertOne({
+      orgId,
+      teamId: new ObjectId().toHexString(),
+      repoId: Math.floor(Math.random() * 1e9),
+      fullName: 'acme/gone',
+      installationId: 1,
+      createdBy: id.owner,
+      createdAt: new Date(),
+    });
+    const res = await wormhole<{ teamGone?: boolean }>(
+      'repoLinks.syncNow',
+      { orgId, linkId: insertedId.toHexString() },
+      jwt.owner,
+    );
+    expect(res.result).toEqual({ teamGone: true });
+    await db.collection('repo_links').deleteOne({ _id: insertedId });
   });
 
   it('needs an explicit keep or remove', async () => {
