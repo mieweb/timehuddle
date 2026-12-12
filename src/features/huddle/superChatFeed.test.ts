@@ -452,6 +452,7 @@ describe('postsToConversations', () => {
       const message = messageOf(scheduled());
       expect(message.scheduledFor).toBe(new Date(OCT_1_0900).toISOString());
       expect(message.label).toContain('Only you can see this until it is sent');
+      expect(message.label).toContain('[Reschedule](/app/huddle?team=team-1&reschedule=p-sched)');
       expect(message.time).toBe(new Date(OCT_1_0900).toISOString());
     });
 
@@ -459,6 +460,7 @@ describe('postsToConversations', () => {
       const deliveredAt = new Date(SEP_29_1032).toISOString();
       const message = messageOf(scheduled({ deliveredAt }));
       expect(message.scheduledFor).toBeUndefined();
+      expect(message.label ?? '').not.toContain('Reschedule');
       expect(message.text).toBe('Checklist UI is done.');
       expect(message.time).toBe(deliveredAt);
     });
