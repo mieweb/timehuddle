@@ -190,7 +190,7 @@ Meteor.methods({
    * again here, not only in the list: the caller can read it, and the app is
    * installed on it. Returns `{ link, sync }`.
    */
-  async 'repoLinks.create'({ orgId, teamId, repoId, confirmed } = {}) {
+  async 'repoLinks.create'({ orgId, teamId, repoId, confirmed, warnedPrivate } = {}) {
     const { userId } = await requireIdentity(this);
     await requireOrgOwner(orgId, userId, OWNERS_ONLY);
     requireConfirmed(confirmed);
@@ -214,7 +214,10 @@ Meteor.methods({
         teamId,
         repoId,
         fullName: repo.full_name,
-        isPrivate: Boolean(repo.private),
+        // Private only if the owner saw the private warning: one who saw the
+        // public wording (the repo went private while Settings was open) agreed
+        // to share a public repo, so sync holds it until an owner confirms.
+        isPrivate: Boolean(repo.private) && warnedPrivate === true,
         installationId: installation.id,
         createdBy: userId,
         createdAt: new Date(),

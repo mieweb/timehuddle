@@ -3000,6 +3000,11 @@ Meteor.startup(async () => {
           description:
             "Must be true: everyone with access to the team's tickets will see the repository's issue titles, numbers and links, even if they can't open the repository on GitHub",
         },
+        warnedPrivate: {
+          type: 'boolean',
+          description:
+            'Whether the warning the owner confirmed was the private-repository one. Without it, a private repository is held until an owner confirms sharing it.',
+        },
       },
       required: ['orgId', 'teamId', 'repoId', 'confirmed'],
     },

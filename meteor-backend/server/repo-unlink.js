@@ -85,13 +85,16 @@ async function removeDetailsOf(ticket, fullName) {
     'content.text',
     (text) => postTextWithout(text, id, name),
   );
+  // Notification text first: some notices keep no title of their own, so
+  // their old title is known only from activity. Rewritten last, a retry
+  // after a failure here would no longer know it.
+  await rewriteEach('notifications', { 'data.ticketId': id }, 'body', plain);
   await rawDb()
     .collection('activities')
     .updateMany(
       { 'payload.ticketId': id, 'payload.ticketTitle': { $exists: true } },
       { $set: { 'payload.ticketTitle': name } },
     );
-  await rewriteEach('notifications', { 'data.ticketId': id }, 'body', plain);
   await rawDb()
     .collection('notifications')
     .updateMany(

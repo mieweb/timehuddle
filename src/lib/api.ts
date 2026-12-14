@@ -3387,13 +3387,17 @@ export type RepoSyncResult =
 export const repoLinksApi = {
   list: (orgId: string) => wormholeCall<RepoLinksAnswer>('repoLinks.list', { orgId }),
   available: (orgId: string) => wormholeCall<LinkableRepo[]>('repoLinks.available', { orgId }),
-  /** Only after the owner confirmed the warning about who will see the issues. */
-  create: (orgId: string, teamId: string, repoId: number) =>
+  /**
+   * Only after the owner confirmed the warning about who will see the issues;
+   * `warnedPrivate` says whether it was the private-repository wording.
+   */
+  create: (orgId: string, teamId: string, repoId: number, warnedPrivate: boolean) =>
     wormholeCall<{ link: RepoLink; sync: RepoSyncResult }>('repoLinks.create', {
       orgId,
       teamId,
       repoId,
       confirmed: true,
+      warnedPrivate,
     }),
   /** Resume a link whose repository became private, after the owner confirmed the warning again. */
   confirmPrivate: (orgId: string, linkId: string) =>

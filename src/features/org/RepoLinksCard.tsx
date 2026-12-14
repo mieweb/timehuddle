@@ -242,7 +242,7 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
 
   const linkRepo = (repo: LinkableRepo) =>
     void act('link', async () => {
-      const { sync } = await repoLinksApi.create(orgId, teamId, repo.id);
+      const { sync } = await repoLinksApi.create(orgId, teamId, repo.id, repo.private);
       setRepoId('');
       setConfirming(null);
       return REPO_LINKS_STRINGS.synced(sync, repo.fullName);
