@@ -201,13 +201,13 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
 
 ### M6 — Release Note and Hand-off
 
-- [ ] Add `release-notes/<next version>.md` following [release-notes/README.md](../release-notes/README.md):
+- [x] Add `release-notes/<next version>.md` following [release-notes/README.md](../release-notes/README.md):
   - Standups replace workdays.
   - Admins start them.
   - Clock-ins no longer open a new day.
   - The new notification.
-- [ ] `npm run lint && npm run typecheck && npm run format`
-- [ ] Run the meteor-backend unit tests and the Vitest suite. Vitest runs in no CI workflow, so run it locally.
+- [x] `npm run lint && npm run typecheck && npm run format`
+- [x] Run the meteor-backend unit tests and the Vitest suite. Vitest runs in no CI workflow, so run it locally.
 - [ ] **Browser smoke test** at `localhost:3000`, with two users (an admin and a member):
   1. The member sees no button. The admin sees **Start standup**.
   2. The member clocks in: the post lands in the live standup, and no new standup appears.
