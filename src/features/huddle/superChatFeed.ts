@@ -627,6 +627,12 @@ interface ClockLineContext {
 interface StandupSpan {
   from: number;
   to: number;
+  /**
+   * For one nobody started: how far back the clock-in of a shift still running
+   * when it opened may be (the close of the standup before it), so the clock-in
+   * that opened it shows, however long its plan took to post.
+   */
+  reachBack: number | null;
 }
 
 /**
@@ -639,27 +645,29 @@ export function standupSpan(
   topics?: ConversationTopics,
 ): StandupSpan | null {
   if (topic?.kind !== 'workday' || !topic.startedAt) return null;
-  let from = Date.parse(topic.startedAt);
-  // One nobody started opened with a post or clock-in (#957 D7), a moment after
-  // that clock-in was pressed: reach back just far enough to hold it, but not
-  // past the standup before it.
-  if (!topic.startedBy) {
-    const before = [...(topics?.byId.values() ?? [])]
-      .map((t) => (t.kind === 'workday' && t.closedAt ? Date.parse(t.closedAt) : -Infinity))
-      .filter((closedAt) => closedAt <= from);
-    from = Math.max(from - OPENING_GRACE_MS, ...before);
-  }
-  return { from, to: topic.closedAt ? Date.parse(topic.closedAt) : Infinity };
+  const from = Date.parse(topic.startedAt);
+  const to = topic.closedAt ? Date.parse(topic.closedAt) : Infinity;
+  if (topic.startedBy) return { from, to, reachBack: null };
+  // Opened by a post or clock-in (#957 D7), after that clock-in was pressed.
+  const closes = [...(topics?.byId.values() ?? [])]
+    .map((t) => (t.kind === 'workday' && t.closedAt ? Date.parse(t.closedAt) : -Infinity))
+    .filter((closedAt) => closedAt <= from);
+  return { from, to, reachBack: Math.max(-Infinity, ...closes) };
 }
-
-/** How long before an unstarted standup opened its opening clock-in may be. */
-const OPENING_GRACE_MS = 60_000;
 
 const inSpan = (span: StandupSpan | null, at: number) => !span || (at >= span.from && at < span.to);
 
+/** Whether `session`'s clock-in shows in `span`: in it, or the one that opened it. */
+const clockInInSpan = (span: StandupSpan | null, { startTime, endTime }: SessionInfo) =>
+  inSpan(span, startTime) ||
+  (span?.reachBack != null &&
+    startTime >= span.reachBack &&
+    startTime < span.from &&
+    (endTime ?? Infinity) >= span.from);
+
 /** Whether any of `session`'s clock lines falls in `span`: what systemMessagesForSession shows. */
 const sessionInSpan = (session: SessionInfo, span: StandupSpan, now: number) =>
-  inSpan(span, session.startTime) || inSpan(span, session.endTime ?? now);
+  clockInInSpan(span, session) || inSpan(span, session.endTime ?? now);
 
 function clockLineWhen(epochMs: number, includeDay: boolean): string {
   const time = formatClockTime(epochMs);
@@ -684,7 +692,7 @@ function systemMessagesForSession(
   const who = isViewer ? THREAD_TEXT.you : session.userName;
   const { clockEventId, startTime, endTime } = session;
   const messages: SuperChatMessage[] = [];
-  if (inSpan(span, startTime)) {
+  if (clockInInSpan(span, session)) {
     messages.push(
       systemLine(
         `${clockEventId}:clock-in`,

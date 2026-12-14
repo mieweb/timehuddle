@@ -249,6 +249,27 @@ describe('postsToConversations', () => {
         expect(thread.thread.map((m) => m.text)).toContain('You clocked in · 8:58 AM');
       });
 
+      it('shows that clock-in however long the plan took to post', () => {
+        // The press is kept while uploads finish (up to 30 minutes).
+        const first = {
+          ...standup(hex('a'), iso(SEP_29_0858 + 10 * 60_000), null),
+          startedBy: null,
+        };
+        const session = { startTime: SEP_29_0858, endTime: null };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const [thread] = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          toConversationTopics([first]),
+        );
+        expect(thread.thread.map((m) => m.text)).toContain('You clocked in · 8:58 AM');
+      });
+
       it("keeps an older day's lines out of a standup nobody started", () => {
         const legacy = standup(hex('a'), null, iso(SEP_29_0930));
         const auto = { ...standup(hex('b'), iso(SEP_29_1032 + 5 * 60_000), null), startedBy: null };
