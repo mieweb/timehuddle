@@ -80,5 +80,10 @@ export function isObjectIdHex(id) {
   return typeof id === 'string' && /^[0-9a-f]{24}$/i.test(id);
 }
 
+/** A document's id as a string: legacy documents (teams, say) have string ids, not ObjectIds. */
+export function idOf(doc) {
+  return typeof doc._id === 'string' ? doc._id : doc._id.toHexString();
+}
+
 /** Mongo's error code for a write that violates a unique index. */
 export const DUPLICATE_KEY_ERROR_CODE = 11000;

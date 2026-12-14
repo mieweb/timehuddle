@@ -12,10 +12,17 @@
  * must not let the owner of some other organization on this server link it.
  */
 import { Meteor } from 'meteor/meteor';
-import { Mongo, MongoInternals } from 'meteor/mongo';
+import { MongoInternals } from 'meteor/mongo';
 
 import { requireIdentity } from './auth-bridge';
-import { DUPLICATE_KEY_ERROR_CODE, RepoLinks, Teams, Tickets, isValidId } from './collections';
+import {
+  DUPLICATE_KEY_ERROR_CODE,
+  RepoLinks,
+  Teams,
+  Tickets,
+  idOf,
+  isValidId,
+} from './collections';
 import { githubRequest } from './github-client';
 import {
   githubAppConfigured,
@@ -23,6 +30,7 @@ import {
   installationFor,
   installedRepos,
 } from './github-app';
+import { findTeam } from './notify-core';
 import { requireOrgOwner } from './organizations';
 import { syncLink } from './repo-sync';
 import { unlinkRepo } from './repo-unlink';
@@ -58,7 +66,7 @@ function notSetUp() {
 
 /** The org's shared team `teamId`; personal teams and other orgs' teams are refused. */
 async function requireOrgTeam(orgId, teamId) {
-  const team = isValidId(teamId) ? await Teams.findOneAsync(new Mongo.ObjectID(teamId)) : null;
+  const team = await findTeam(teamId);
   if (!team || team.orgId !== orgId || team.isPersonal) {
     throw new Meteor.Error('not-found', 'Pick one of this organization’s teams.');
   }
@@ -112,9 +120,9 @@ async function publicLinks(orgId) {
     { orgId, isPersonal: { $ne: true } },
     { fields: { name: 1 }, sort: { name: 1 } },
   ).fetchAsync();
-  const teamName = new Map(teams.map((team) => [team._id.toHexString(), team.name]));
+  const teamName = new Map(teams.map((team) => [idOf(team), team.name]));
   return {
-    teams: teams.map((team) => ({ id: team._id.toHexString(), name: team.name })),
+    teams: teams.map((team) => ({ id: idOf(team), name: team.name })),
     links: await Promise.all(
       links.map(async (link) => {
         const id = link._id.toHexString();

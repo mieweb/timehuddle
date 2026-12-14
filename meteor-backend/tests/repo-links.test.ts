@@ -151,6 +151,37 @@ describe('who may see linked repositories', () => {
   });
 });
 
+describe('a team with a legacy string id', () => {
+  it('is listed with the others, and can be picked to link to', async () => {
+    const db = await getDb();
+    const legacyId = `Legacy${Date.now()}`;
+    await db.collection('teams').insertOne({
+      _id: legacyId as never,
+      orgId,
+      name: 'Legacy team',
+      isPersonal: false,
+      members: [id.owner],
+      admins: [id.owner],
+      createdAt: new Date(),
+    });
+    try {
+      const res = await wormhole<{ teams: { id: string }[] }>(
+        'repoLinks.list',
+        { orgId },
+        jwt.owner,
+      );
+      expect(res.ok).toBe(true);
+      expect(res.result.teams.map((team) => team.id).sort()).toEqual([legacyId, teamId].sort());
+      // Past the team check, the owner's GitHub connection is asked for.
+      const linked = await create('owner', { teamId: legacyId });
+      expect(linked.error).not.toMatch(/Pick one of this organization/);
+      expect(linked.error).toMatch(/Connect GitHub/);
+    } finally {
+      await db.collection('teams').deleteOne({ _id: legacyId as never });
+    }
+  });
+});
+
 describe('who may link a repository', () => {
   it('refuses a team admin and another org’s owner, before asking GitHub', async () => {
     for (const who of ['admin', 'other']) {
@@ -374,10 +405,14 @@ describe('unlinking', () => {
       .updateOne({ repoLinkId: linkId }, { $set: { title: 'New payroll name' } });
     // A deletion request, approved: its entry is gone and only the ticket id names it.
     await db.collection('workitems').deleteOne({ _id: new ObjectId(entryId) });
-    await db.collection('timesheetchangerequests').updateOne(
-      { targetId: entryId },
-      { $set: { action: 'delete', payload: { notifyAdmins: true, ticketId }, status: 'approved' } },
-    );
+    await db
+      .collection('timesheetchangerequests')
+      .updateOne(
+        { targetId: entryId },
+        {
+          $set: { action: 'delete', payload: { notifyAdmins: true, ticketId }, status: 'approved' },
+        },
+      );
 
     expect((await remove('owner', linkId, true)).ok).toBe(true);
     const notice = await db.collection('notifications').findOne({ 'data.ticketId': ticketId });
@@ -419,7 +454,9 @@ describe('unlinking', () => {
     expect(kept).toMatchObject({ title: '#482', github: 'https://example.com/elsewhere' });
     expect(kept?.repoLinkId).toBeUndefined();
     expect(kept?.repoIssueUrl).toBeUndefined();
-    const post = await db.collection('huddlePosts').findOne({ 'content.text': { $regex: ticketId } });
+    const post = await db
+      .collection('huddlePosts')
+      .findOne({ 'content.text': { $regex: ticketId } });
     expect(post?.content.text).toBe(`*Worked 2h on [#482](/app/tickets/${ticketId})*`);
     const notice = await db.collection('notifications').findOne({ 'data.ticketId': ticketId });
     expect(notice?.body).toBe('Ada assigned you "#482"');
