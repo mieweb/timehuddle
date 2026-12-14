@@ -225,7 +225,7 @@ export async function resolvePostConversation(
       const open = await findOpenWorkday(teamId);
       throw new Meteor.Error(
         'conversation-closed',
-        'That workday closed and no longer takes new posts',
+        'That standup closed and no longer takes new posts',
         { openConversationId: open ? open._id.toHexString() : null },
       );
     }

@@ -232,7 +232,7 @@ describe('checkStartDateKey (R9)', () => {
     expect(checkStartDateKey('2026-11-10', null, now)).toBeTruthy();
     expect(checkStartDateKey('2026-11-14', null, now)).toBeTruthy();
   });
-  it('refuses a date earlier than the workday already open', () => {
+  it('refuses a date earlier than the standup already open', () => {
     expect(checkStartDateKey('2026-11-11', '2026-11-12', now)).toBeTruthy();
   });
 });

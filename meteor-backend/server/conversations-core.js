@@ -185,7 +185,7 @@ export function checkStartDateKey(dateKey, openDateKey, now) {
   const today = Date.parse(`${utcDateKey(now)}T00:00:00Z`);
   if (Math.abs(ms - today) > DAY_MS) return "dateKey must be within a day of today's date";
   if (openDateKey && dateKey < openDateKey) {
-    return 'dateKey is earlier than the workday already open';
+    return 'dateKey is earlier than the standup already open';
   }
   return null;
 }
