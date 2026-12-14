@@ -243,6 +243,7 @@ describe('unlinking', () => {
       github: url,
       linkIsIssue: true,
       repoLinkId: linkId,
+      repoIssueUrl: url,
       status: 'open',
       createdBy: id.owner,
       createdAt: new Date(),
@@ -401,17 +402,75 @@ describe('unlinking', () => {
     expect(request?.label).toBe('Moved from here — 2026-12-10');
   });
 
-  it('only detaches a ticket whose GitHub link was replaced since', async () => {
-    const { linkId, ticket } = await seedLink('acme/payroll', 'Now on Redmine');
+  it('still clears the copies of a ticket whose link a member replaced, and keeps the new link', async () => {
+    const { linkId, ticket, ticketId } = await seedLink('acme/payroll', 'Fix payroll export');
     const db = await getDb();
-    await db
-      .collection('tickets')
-      .updateOne({ _id: ticket }, { $set: { github: '', linkedIssue: { id: '7' } } });
+    // Through the ticket's Link editor: the sync no longer shows it as the issue.
+    const edited = await wormhole(
+      'tickets.update',
+      { ticketId, github: 'https://example.com/elsewhere', linkIsIssue: false },
+      jwt.owner,
+    );
+    expect(edited.ok).toBe(true);
+    expect((await db.collection('tickets').findOne({ _id: ticket }))?.repoLinkId).toBe(linkId);
 
     expect((await remove('owner', linkId, true)).ok).toBe(true);
     const kept = await db.collection('tickets').findOne({ _id: ticket });
-    expect(kept?.title).toBe('Now on Redmine');
+    expect(kept).toMatchObject({ title: '#482', github: 'https://example.com/elsewhere' });
     expect(kept?.repoLinkId).toBeUndefined();
+    expect(kept?.repoIssueUrl).toBeUndefined();
+    const post = await db.collection('huddlePosts').findOne({ 'content.text': { $regex: ticketId } });
+    expect(post?.content.text).toBe(`*Worked 2h on [#482](/app/tickets/${ticketId})*`);
+    const notice = await db.collection('notifications').findOne({ 'data.ticketId': ticketId });
+    expect(notice?.body).toBe('Ada assigned you "#482"');
+  });
+
+  it('two unlinks at once both clear their titles from an update naming both', async () => {
+    const payroll = await seedLink('acme/payroll', 'Payroll secret');
+    const billing = await seedLink('acme/billing', 'Billing secret');
+    const db = await getDb();
+    const { insertedId } = await db.collection('huddlePosts').insertOne({
+      teamId,
+      userId: id.owner,
+      content: {
+        text:
+          `*Worked on [payroll-482: Payroll secret](/app/tickets/${payroll.ticketId}) and ` +
+          `[billing-482: Billing secret](/app/tickets/${billing.ticketId})*`,
+        mentions: [],
+      },
+      createdAt: new Date(),
+    });
+
+    const [a, b] = await Promise.all([
+      remove('owner', payroll.linkId, true),
+      remove('owner', billing.linkId, true),
+    ]);
+    expect(a.ok && b.ok).toBe(true);
+    const post = await db.collection('huddlePosts').findOne({ _id: insertedId });
+    expect(post?.content.text).toBe(
+      `*Worked on [#482](/app/tickets/${payroll.ticketId}) and [#482](/app/tickets/${billing.ticketId})*`,
+    );
+  });
+
+  it('never syncs a link whose unlink stopped partway, and finishes it when run again', async () => {
+    const { linkId, ticket } = await seedLink('acme/payroll', 'Fix payroll export');
+    const db = await getDb();
+    await db
+      .collection('repo_links')
+      .updateOne({ _id: new ObjectId(linkId) }, { $set: { unlinkingSince: new Date() } });
+
+    const sync = await wormhole('repoLinks.syncNow', { orgId, linkId }, jwt.owner);
+    expect(sync.result).toEqual({ busy: true });
+    const list = await wormhole<{ links: { id: string; unlinkingSince: string | null }[] }>(
+      'repoLinks.list',
+      { orgId },
+      jwt.owner,
+    );
+    expect(list.result.links.find((link) => link.id === linkId)?.unlinkingSince).toBeTruthy();
+
+    expect((await remove('owner', linkId, true)).ok).toBe(true);
+    expect((await db.collection('tickets').findOne({ _id: ticket }))?.title).toBe('#482');
+    expect(await db.collection('repo_links').countDocuments({ _id: new ObjectId(linkId) })).toBe(0);
   });
 
   it('never syncs a link whose team was deleted', async () => {
@@ -432,6 +491,30 @@ describe('unlinking', () => {
     );
     expect(res.result).toEqual({ teamGone: true });
     await db.collection('repo_links').deleteOne({ _id: insertedId });
+  });
+
+  it('resuming a link that became private is for an owner who confirms the warning again', async () => {
+    const { linkId } = await seedLink('acme/payroll', 'Fix payroll export');
+    const db = await getDb();
+    await db
+      .collection('repo_links')
+      .updateOne(
+        { _id: new ObjectId(linkId) },
+        { $set: { isPrivate: false, madePrivateAt: new Date() } },
+      );
+    const confirm = (who: string, confirmed: unknown) =>
+      wormhole('repoLinks.confirmPrivate', { orgId, linkId, confirmed }, jwt[who]);
+
+    const byAdmin = await confirm('admin', true);
+    expect(byAdmin.error).toMatch(/Only an organization owner/);
+    const unconfirmed = await confirm('owner', undefined);
+    expect(unconfirmed.error).toMatch(/Confirm that the team may see/);
+    // Not until the owner's own GitHub connection reads the repository.
+    const unconnected = await confirm('owner', true);
+    expect(unconnected.ok).toBe(false);
+    const link = await db.collection('repo_links').findOne({ _id: new ObjectId(linkId) });
+    expect(link).toMatchObject({ isPrivate: false });
+    expect(link?.madePrivateAt).toBeTruthy();
   });
 
   it('needs an explicit keep or remove', async () => {

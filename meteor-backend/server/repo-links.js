@@ -79,6 +79,24 @@ async function readableRepo(userId, repoId) {
   throw new Meteor.Error('forbidden', 'Your GitHub account can’t read that repository.');
 }
 
+/** Refused unless the owner saw who will see the issues (Settings' warning) and agreed. */
+function requireConfirmed(confirmed) {
+  if (confirmed !== true) {
+    throw new Meteor.Error(
+      'confirmation-required',
+      'Confirm that the team may see this repository’s issue titles, numbers and links.',
+    );
+  }
+}
+
+/** Sync `linkId` right after the owner agreed to share it; a failure is reported, not thrown. */
+function firstSync(linkId) {
+  return syncLink(linkId).catch((err) => {
+    console.error('[repo-links] first sync failed:', err?.message ?? err);
+    return { failed: true };
+  });
+}
+
 /** Link `linkId`, if it belongs to org `orgId`. */
 async function requireOrgLink(orgId, linkId) {
   const link = isValidId(linkId)
@@ -109,6 +127,8 @@ async function publicLinks(orgId) {
           isPrivate: link.isPrivate ?? null,
           lastSyncedAt: link.lastSyncedAt ?? null,
           accessRemovedAt: link.accessRemovedAt ?? null,
+          madePrivateAt: link.madePrivateAt ?? null,
+          unlinkingSince: link.unlinkingSince ?? null,
           ticketCount: await Tickets.find({
             repoLinkId: id,
             status: { $ne: 'deleted' },
@@ -165,13 +185,7 @@ Meteor.methods({
   async 'repoLinks.create'({ orgId, teamId, repoId, confirmed } = {}) {
     const { userId } = await requireIdentity(this);
     await requireOrgOwner(orgId, userId, OWNERS_ONLY);
-    // The owner saw who will see the issues (Settings' warning) and agreed.
-    if (confirmed !== true) {
-      throw new Meteor.Error(
-        'confirmation-required',
-        'Confirm that the team may see this repository’s issue titles, numbers and links.',
-      );
-    }
+    requireConfirmed(confirmed);
     if (!githubAppConfigured()) throw notSetUp();
     await requireOrgTeam(orgId, teamId);
     if (!Number.isSafeInteger(repoId) || repoId <= 0) {
@@ -204,12 +218,28 @@ Meteor.methods({
       throw err;
     }
     const linkId = insertedId.toHexString();
-    const sync = await syncLink(linkId).catch((err) => {
-      console.error('[repo-links] first sync failed:', err?.message ?? err);
-      return { failed: true };
-    });
+    const sync = await firstSync(linkId);
     const { links } = await publicLinks(orgId);
     return { link: links.find((link) => link.id === linkId), sync };
+  },
+
+  /**
+   * Resume a link held because its repository became private on GitHub,
+   * once an owner who can read it now, with their own connection, `confirmed`
+   * the team may see its issues. Returns what the sync then did.
+   */
+  async 'repoLinks.confirmPrivate'({ orgId, linkId, confirmed } = {}) {
+    const { userId } = await requireIdentity(this);
+    await requireOrgOwner(orgId, userId, OWNERS_ONLY);
+    requireConfirmed(confirmed);
+    if (!githubAppConfigured()) throw notSetUp();
+    const link = await requireOrgLink(orgId, linkId);
+    const repo = await readableRepo(userId, link.repoId);
+    await RepoLinks.rawCollection().updateOne(
+      { _id: link._id },
+      { $set: { isPrivate: Boolean(repo.private) }, $unset: { madePrivateAt: 1 } },
+    );
+    return firstSync(linkId);
   },
 
   /**

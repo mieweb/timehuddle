@@ -40,7 +40,7 @@ describe('what a sync changes', () => {
     const tickets = [{ _id: 'mine', github: url(1), title: 'Fix export' }];
     const plan = planSync(issues.slice(0, 1), tickets, 'L');
     expect(plan.create).toEqual([]);
-    expect(plan.adopt).toEqual(['mine']);
+    expect(plan.adopt).toEqual([{ ticketId: 'mine', url: url(1) }]);
   });
 
   it('follows a title changed on GitHub, and leaves an unchanged one alone', () => {
@@ -59,7 +59,7 @@ describe('what a sync changes', () => {
       { _id: 'newer', github: url(1), title: 'Stale' },
     ];
     const plan = planSync(issues.slice(0, 1), tickets, 'L');
-    expect(plan.adopt).toEqual(['oldest']);
+    expect(plan.adopt).toEqual([{ ticketId: 'oldest', url: url(1) }]);
     expect(plan.retitle).toEqual([{ ticketId: 'oldest', title: 'Fix export' }]);
   });
 });

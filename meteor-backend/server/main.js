@@ -3004,6 +3004,23 @@ Meteor.startup(async () => {
       required: ['orgId', 'teamId', 'repoId', 'confirmed'],
     },
   });
+  Wormhole.expose('repoLinks.confirmPrivate', {
+    description:
+      'Resume syncing a linked GitHub repository that became private, once an org owner who can read it confirms its team may see its issues (org owners only)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        orgId: { type: 'string' },
+        linkId: { type: 'string' },
+        confirmed: {
+          type: 'boolean',
+          description:
+            "Must be true: everyone with access to the team's tickets will see the now-private repository's issue titles, numbers and links",
+        },
+      },
+      required: ['orgId', 'linkId', 'confirmed'],
+    },
+  });
   Wormhole.expose('repoLinks.remove', {
     description:
       "Unlink a GitHub repository from its team; removeDetails also clears its tickets' titles, repository and address, leaving each its issue number (org owners only)",

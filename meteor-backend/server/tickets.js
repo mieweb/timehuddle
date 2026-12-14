@@ -406,8 +406,6 @@ Meteor.methods({
       }
       requireLinkIsIssue(linkIsIssue);
       $set.github = github;
-      // A link changed by hand is no longer a linked repository's (#939).
-      if (ticket.repoLinkId && github !== ticket.github) $unset.repoLinkId = '';
       if (!github.trim()) $unset.linkIsIssue = '';
       else if (linkIsIssue !== undefined) $set.linkIsIssue = linkIsIssue;
     }

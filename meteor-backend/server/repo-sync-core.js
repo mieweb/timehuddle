@@ -22,11 +22,12 @@ export function openIssuesOf(items) {
 
 /**
  * What to change so every open issue has its ticket, given the team's live
- * tickets displayed as any of them (`{ _id, github, title, repoLinkId? }`,
- * oldest first, since the oldest is the one actions land on).
+ * tickets displayed as any of them (`{ _id, github, title, repoLinkId?,
+ * repoIssueUrl? }`, oldest first, since the oldest is the one actions land on).
  *
- * Returns `{ create, adopt, retitle }`: issues with no ticket yet, ticket ids to
- * mark as this link's, and `{ ticketId, title }` for titles GitHub changed.
+ * Returns `{ create, adopt, retitle }`: issues with no ticket yet,
+ * `{ ticketId, url }` for tickets to mark as this link's issue `url`, and
+ * `{ ticketId, title }` for titles GitHub changed.
  */
 export function planSync(issues, tickets, linkId) {
   const byUrl = new Map();
@@ -38,7 +39,8 @@ export function planSync(issues, tickets, linkId) {
       plan.create.push(issue);
       continue;
     }
-    if (ticket.repoLinkId !== linkId) plan.adopt.push(ticket._id);
+    if (ticket.repoLinkId !== linkId || ticket.repoIssueUrl !== issue.url)
+      plan.adopt.push({ ticketId: ticket._id, url: issue.url });
     if (ticket.title !== issue.title)
       plan.retitle.push({ ticketId: ticket._id, title: issue.title });
   }

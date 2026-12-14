@@ -42,6 +42,8 @@ This reads through a GitHub App, not a member's connection. The repository's own
 
 Sync runs right after linking, then every 10 minutes where the backend runs its job processor (`METEOR_AGENDA_ENABLED=true`), and from **Sync now**. When GitHub stops giving the app a repository (the app was removed from it or uninstalled, or the repository was deleted), sync pauses: nothing is deleted or changed, the link shows **GitHub access removed**, and the organization's owners get a notification. Reinstalling the app on the repository resumes it.
 
+A repository linked while public that later becomes private pauses the same way, showing **Now private**, since the owner who linked it agreed to share a public one. Sync resumes once an organization owner who can read it on GitHub confirms the sharing warning again (**Review sharing**). An unlink that stops partway shows **Unlink not finished** and never syncs again; unlinking again finishes it.
+
 ### Setting Up the GitHub App
 
 Once per deployment:

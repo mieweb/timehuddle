@@ -11,6 +11,7 @@ vi.mock('../../lib/api', () => ({
     available: vi.fn(),
     create: vi.fn(),
     syncNow: vi.fn(),
+    confirmPrivate: vi.fn(),
     remove: vi.fn(),
   },
 }));
@@ -26,6 +27,8 @@ const link = {
   ticketCount: 3,
   lastSyncedAt: '2026-12-10T12:00:00Z',
   accessRemovedAt: null,
+  madePrivateAt: null,
+  unlinkingSince: null,
 };
 
 beforeEach(() => {
@@ -82,6 +85,37 @@ describe('RepoLinksCard', () => {
     render(<RepoLinksCard orgId="org-a" />);
     expect(await screen.findByText('GitHub access removed')).toBeTruthy();
     expect(screen.getByText(/sync is paused/)).toBeTruthy();
+  });
+
+  it('resumes a link that became private only after the owner confirms the warning again', async () => {
+    api.list.mockResolvedValue({
+      configured: true,
+      installUrl: null,
+      teams: [],
+      links: [{ ...link, isPrivate: false, madePrivateAt: '2026-12-14T10:00:00Z' }],
+    });
+    api.confirmPrivate.mockResolvedValue({ created: 0, updated: 0 });
+    render(<RepoLinksCard orgId="org-a" />);
+    expect(await screen.findByText('Now private')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Review sharing: acme/payroll' }));
+    expect(screen.getByText('Link acme/payroll to Payroll?')).toBeTruthy();
+    expect(api.confirmPrivate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link repository and sync tickets' }));
+    await waitFor(() => expect(api.confirmPrivate).toHaveBeenCalledWith('org-a', 'L1'));
+  });
+
+  it('offers only Unlink on a link whose unlink stopped partway', async () => {
+    api.list.mockResolvedValue({
+      configured: true,
+      installUrl: null,
+      teams: [],
+      links: [{ ...link, unlinkingSince: '2026-12-14T10:00:00Z' }],
+    });
+    render(<RepoLinksCard orgId="org-a" />);
+    expect(await screen.findByText('Unlink not finished')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Unlink: acme/payroll' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sync now: acme/payroll' })).toBeNull();
   });
 
   it('links to installing the app when the server knows where', async () => {

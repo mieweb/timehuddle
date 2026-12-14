@@ -10,7 +10,7 @@ import {
   restoreBlockedMemberships,
   restoreLegacyRoleArrays,
 } from './org-helpers';
-import { buildAbilityFor } from './permissions';
+import { buildAbilityFor, isBlockedFromOrg } from './permissions';
 import { redmineUrlRefusal } from './redmine-client';
 import { DEFAULT_TICKET_PREFIX, normalizeSourcePrefixes, normalizeTicketPrefix } from './ticket-ids';
 import {
@@ -130,10 +130,7 @@ const PREFIXES_CHANGED = 'The ticket IDs changed while you were editing. Reload 
 // (a block keeps their `org_members` row).
 export async function isOrgOwner(orgId, userId) {
   if ((await getOrgMembership(orgId, userId))?.role !== 'owner') return false;
-  const blocked = await rawDb()
-    .collection('users')
-    .findOne({ _id: String(userId), 'blocked.orgId': orgId }, { projection: { _id: 1 } });
-  return !blocked;
+  return !(await isBlockedFromOrg(orgId, userId));
 }
 
 // The org, if `userId` owns it; otherwise `forbidden`, saying `refusal`.

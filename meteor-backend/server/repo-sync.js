@@ -10,6 +10,13 @@
  * changed, the link is marked `accessRemovedAt`, and the org's owners are told
  * once. They decide what happens to the tickets. Reinstalling the app on the
  * repository resumes it at the next sync.
+ *
+ * A repository linked while public that GitHub now says is private is held
+ * the same way (`madePrivateAt`): nothing more is copied until an org owner
+ * who can read it confirms the team may see it (`repoLinks.confirmPrivate`),
+ * since the owner who linked it agreed to share a public repository.
+ *
+ * A link being unlinked (`unlinkingSince`, repo-unlink.js) is never synced.
  */
 import { MongoInternals } from 'meteor/mongo';
 
@@ -51,22 +58,22 @@ async function ownerIdsOf(orgId) {
   return owners;
 }
 
-/** Pause the link and tell the owners, once: a link already paused stays quiet. */
-async function pauseLink(link) {
+/**
+ * Mark the link with `field` (now) and tell the owners `body(teamName)`, once:
+ * a link already marked stays quiet.
+ */
+async function holdLink(link, field, body) {
   const { modifiedCount } = await links().updateOne(
-    { _id: link._id, accessRemovedAt: { $exists: false } },
-    { $set: { accessRemovedAt: new Date() } },
+    { _id: link._id, [field]: { $exists: false } },
+    { $set: { [field]: new Date() } },
   );
-  if (!modifiedCount) return { paused: true };
+  if (!modifiedCount) return;
   const team = await findTeam(link.teamId);
-  const body =
-    `TimeHuddle can no longer read ${link.fullName} on GitHub. Its tickets in ` +
-    `${team?.name ?? 'the team'} stay as they are until you decide what to do with them.`;
   for (const userId of await ownerIdsOf(link.orgId)) {
     await createNotification({
       userId,
       title: 'GitHub repository',
-      body,
+      body: body(team?.name ?? 'the team'),
       data: {
         type: 'repo-link-paused',
         orgId: link.orgId,
@@ -76,7 +83,28 @@ async function pauseLink(link) {
       },
     }).catch((err) => console.error('[repo-sync] notice failed:', err));
   }
+}
+
+async function pauseLink(link) {
+  await holdLink(
+    link,
+    'accessRemovedAt',
+    (team) =>
+      `TimeHuddle can no longer read ${link.fullName} on GitHub. Its tickets in ` +
+      `${team} stay as they are until you decide what to do with them.`,
+  );
   return { paused: true };
+}
+
+async function holdNowPrivate(link) {
+  await holdLink(
+    link,
+    'madePrivateAt',
+    (team) =>
+      `${link.fullName} is now private on GitHub, so its issues stop syncing to ${team}. ` +
+      `An organization owner who can read it confirms in Settings before ${team} sees more of them.`,
+  );
+  return { madePrivate: true };
 }
 
 /**
@@ -125,7 +153,7 @@ function ticketsFor(teamId, issues) {
       linkIsIssue: { $ne: false },
       status: { $ne: 'deleted' },
     },
-    { sort: { createdAt: 1 }, fields: { github: 1, title: 1, repoLinkId: 1 } },
+    { sort: { createdAt: 1 }, fields: { github: 1, title: 1, repoLinkId: 1, repoIssueUrl: 1 } },
   ).fetchAsync();
 }
 
@@ -141,7 +169,9 @@ async function createTicket(link, linkId, fullName, issue) {
     async () => {
       const [existing] = await ticketsFor(link.teamId, [issue]);
       if (existing) {
-        await Tickets.updateAsync(existing._id, { $set: { repoLinkId: linkId } });
+        await Tickets.updateAsync(existing._id, {
+          $set: { repoLinkId: linkId, repoIssueUrl: issue.url },
+        });
         return;
       }
       await insertTicket(
@@ -153,6 +183,7 @@ async function createTicket(link, linkId, fullName, issue) {
           linkIsIssue: true,
           assignedTo: [],
           repoLinkId: linkId,
+          repoIssueUrl: issue.url,
         },
         { addToBoard: false, announce: false },
       );
@@ -162,19 +193,22 @@ async function createTicket(link, linkId, fullName, issue) {
 
 /**
  * Mark link `linkId` as syncing and return it, or null while another sync (or
- * an unlink) holds it. A claim older than SYNC_STALE_MS crashed and is taken over.
+ * an unlink) holds it. A claim older than SYNC_STALE_MS crashed and is taken
+ * over. With `unlink`, it is also marked as unlinking, for good: a sync never
+ * claims a link marked so, only another unlink does.
  */
-export async function claimSync(linkId) {
+export async function claimSync(linkId, { unlink = false } = {}) {
   const now = new Date();
   return links().findOneAndUpdate(
     {
       _id: new ObjectId(linkId),
+      ...(unlink ? {} : { unlinkingSince: { $exists: false } }),
       $or: [
         { syncingSince: { $exists: false } },
         { syncingSince: { $lt: new Date(now.getTime() - SYNC_STALE_MS) } },
       ],
     },
-    { $set: { syncingSince: now } },
+    { $set: { syncingSince: now, ...(unlink ? { unlinkingSince: now } : {}) } },
   );
 }
 
@@ -192,13 +226,14 @@ export async function syncLink(linkId) {
     if (!team || team.orgId !== link.orgId) return { teamGone: true };
     const access = await reachRepo(link);
     if (!access) return await pauseLink(link);
+    if (access.repo.private && link.isPrivate === false) return await holdNowPrivate(link);
     const issues = await openIssues(access);
     const plan = planSync(issues, await ticketsFor(link.teamId, issues), linkId);
     for (const issue of plan.create) {
       await createTicket(link, linkId, access.repo.full_name, issue);
     }
-    for (const ticketId of plan.adopt) {
-      await Tickets.updateAsync(ticketId, { $set: { repoLinkId: linkId } });
+    for (const { ticketId, url } of plan.adopt) {
+      await Tickets.updateAsync(ticketId, { $set: { repoLinkId: linkId, repoIssueUrl: url } });
     }
     for (const { ticketId, title } of plan.retitle) {
       await Tickets.updateAsync(ticketId, { $set: { title, updatedAt: new Date() } });
@@ -212,7 +247,7 @@ export async function syncLink(linkId) {
           fullName: access.repo.full_name,
           isPrivate: Boolean(access.repo.private),
         },
-        $unset: { accessRemovedAt: 1 },
+        $unset: { accessRemovedAt: 1, madePrivateAt: 1 },
       },
     );
     return { created: plan.create.length, updated: plan.retitle.length };

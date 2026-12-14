@@ -8,7 +8,13 @@
  *   text: Huddle updates, activity, notifications and timesheet change
  *   requests. Only the tickets this link synced or took over are touched;
  *   tickets are told apart by their own ids, so two repositories' #482 never
- *   mix. The rewrites are in repo-unlink-core.js.
+ *   mix. A ticket whose link a member replaced since keeps that new link, but
+ *   its copies are still cleared: `repoIssueUrl` says which issue it was
+ *   synced from. The rewrites are in repo-unlink-core.js.
+ *
+ * An unlink marks the link `unlinkingSince` first, and sync skips it from then
+ * on. One that fails partway leaves the mark, so no sync brings back a ticket
+ * it already cleared, and running it again picks up where it stopped.
  */
 import { MongoInternals } from 'meteor/mongo';
 
@@ -19,16 +25,25 @@ import { claimSync } from './repo-sync';
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 const REDACTED_REPO = 'a repository';
 
-/** Rewrite each matching document's `field` with `rewrite(doc)`; unchanged ones are left alone. */
+/**
+ * Rewrite each matching document's `field` with `rewrite(value, doc)`;
+ * unchanged ones are left alone. Each write only lands on the value it was
+ * worked out from: two unlinks rewriting one Huddle update (it named tickets
+ * from both repositories) would otherwise each put back what the other took
+ * out. A document changed meanwhile is read again and rewritten from that.
+ */
 async function rewriteEach(collection, selector, field, rewrite) {
   const docs = await rawDb().collection(collection).find(selector).toArray();
-  for (const doc of docs) {
-    const before = field.split('.').reduce((value, key) => value?.[key], doc);
-    const after = rewrite(before, doc);
-    if (after !== before) {
-      await rawDb()
+  for (let doc of docs) {
+    while (doc) {
+      const before = field.split('.').reduce((value, key) => value?.[key], doc);
+      const after = rewrite(before, doc);
+      if (after === before) break;
+      const { matchedCount } = await rawDb()
         .collection(collection)
-        .updateOne({ _id: doc._id }, { $set: { [field]: after } });
+        .updateOne({ _id: doc._id, [field]: before }, { $set: { [field]: after } });
+      if (matchedCount) break;
+      doc = await rawDb().collection(collection).findOne({ _id: doc._id });
     }
   }
 }
@@ -52,12 +67,16 @@ async function pastTitlesOf(id) {
  */
 async function removeDetailsOf(ticket, fullName) {
   const id = ticket._id.toHexString();
-  const name = bareNumberOf(ticket.github);
+  // A ticket synced before `repoIssueUrl` was kept still shows its issue.
+  const issueUrl = ticket.repoIssueUrl ?? ticket.github;
+  // A member replaced or cleared its link since: that link is theirs, and stays.
+  const keepsOwnLink = ticket.github !== issueUrl;
+  const name = bareNumberOf(issueUrl);
   const titles = [...new Set([ticket.title, ...(await pastTitlesOf(id))])]
     .filter((title) => typeof title === 'string' && title)
     .sort((a, b) => b.length - a.length);
   // The address first: it holds the repository name, which is also cleared.
-  const secrets = [ticket.github, ...titles, fullName].filter(Boolean);
+  const secrets = [issueUrl, ...titles, fullName].filter(Boolean);
   const plain = (text) => (typeof text === 'string' ? textWithout(text, secrets, name) : text);
 
   await rewriteEach(
@@ -105,24 +124,25 @@ async function removeDetailsOf(ticket, fullName) {
     (label) => (typeof label === 'string' ? labelWithout(label, name) : label),
   );
   await Tickets.updateAsync(ticket._id, {
-    $set: { title: name, github: '', updatedAt: new Date() },
-    $unset: { linkIsIssue: 1, repoLinkId: 1 },
+    $set: { title: name, updatedAt: new Date(), ...(keepsOwnLink ? {} : { github: '' }) },
+    $unset: { repoLinkId: 1, repoIssueUrl: 1, ...(keepsOwnLink ? {} : { linkIsIssue: 1 }) },
   });
 }
 
 /**
- * Unlink `linkId`, keeping or removing its tickets' details. Holds the link's
- * sync claim throughout, so no sync adds a ticket halfway. Returns
- * `{ tickets }`, how many tickets were the link's, or `{ busy: true }` while a
- * sync of it is running.
+ * Unlink `linkId`, keeping or removing its tickets' details. Marks the link
+ * as unlinking, which sync never touches, so no sync adds a ticket halfway or
+ * after a failure. Returns `{ tickets }`, how many tickets were the link's, or
+ * `{ busy: true }` while a sync of it is running.
  */
 export async function unlinkRepo(linkId, { removeDetails }) {
-  const link = await claimSync(linkId);
+  const link = await claimSync(linkId, { unlink: true });
   if (!link) return { busy: true };
   try {
     return await unlinkClaimed(link, linkId, removeDetails);
   } catch (err) {
-    // Let it be tried again now, not after the claim goes stale.
+    // Let it be tried again now, not after the claim goes stale. The
+    // unlinking mark stays: sync keeps away until an unlink finishes.
     await RepoLinks.rawCollection().updateOne({ _id: link._id }, { $unset: { syncingSince: 1 } });
     throw err;
   }
@@ -131,15 +151,10 @@ export async function unlinkRepo(linkId, { removeDetails }) {
 async function unlinkClaimed(link, linkId, removeDetails) {
   const tickets = await Tickets.find(
     { repoLinkId: linkId },
-    { fields: { title: 1, github: 1 } },
+    { fields: { title: 1, github: 1, repoIssueUrl: 1 } },
   ).fetchAsync();
   if (removeDetails) {
     for (const ticket of tickets) {
-      // Its GitHub link was replaced (say by a Redmine link): no longer this repo's details.
-      if (!ticket.github?.startsWith('https://github.com/')) {
-        await Tickets.updateAsync(ticket._id, { $unset: { repoLinkId: 1 } });
-        continue;
-      }
       await removeDetailsOf(ticket, link.fullName);
     }
     // The paused-sync notice named the repository.
@@ -149,7 +164,7 @@ async function unlinkClaimed(link, linkId, removeDetails) {
   } else {
     await Tickets.updateAsync(
       { repoLinkId: linkId },
-      { $unset: { repoLinkId: 1 } },
+      { $unset: { repoLinkId: 1, repoIssueUrl: 1 } },
       { multi: true },
     );
   }

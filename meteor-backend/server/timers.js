@@ -10,6 +10,7 @@
 import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
 import { Timers, WorkItems, Tickets, Teams, ClockEvents, isObjectIdHex, isValidId, rawDb } from './collections';
+import { readableTeamIds } from './permissions';
 import { requireIdentity } from './auth-bridge';
 import { createNotification, userDisplayName } from './notify-core';
 import { requiresApproval, submitChangeRequest } from './timesheet-change-requests';
@@ -1075,10 +1076,17 @@ Meteor.methods({
     const tickets = await Tickets.find({
       _id: { $in: ticketIds.map((id) => new Mongo.ObjectID(id)) },
       deleted: { $ne: true },
-    }, { fields: { title: 1 } }).fetchAsync();
+    }, { fields: { title: 1, teamId: 1 } }).fetchAsync();
+
+    // A teammate sees only tickets of teams they can read: sharing one team
+    // with this person doesn't show the titles of another's (#939).
+    const readable =
+      userId === requesterId
+        ? null
+        : await readableTeamIds(requesterId, tickets.map((t) => t.teamId));
 
     return {
-      items: tickets.map((t) => ({
+      items: tickets.filter((t) => !readable || readable.has(t.teamId)).map((t) => ({
         id: t._id.toHexString(),
         title: t.title,
       })),

@@ -3353,6 +3353,10 @@ export interface RepoLink {
   lastSyncedAt: string | null;
   /** Set when GitHub stopped giving TimeHuddle the repository: sync is paused. */
   accessRemovedAt: string | null;
+  /** Set when the repository, linked as public, became private: held until an owner confirms. */
+  madePrivateAt: string | null;
+  /** Set when an unlink started and hasn't finished: sync stays off until it does. */
+  unlinkingSince: string | null;
 }
 
 export interface RepoLinksAnswer {
@@ -3374,6 +3378,7 @@ export interface LinkableRepo {
 export type RepoSyncResult =
   | { created: number; updated: number }
   | { paused: true }
+  | { madePrivate: true }
   | { busy: true }
   | { teamGone: true }
   | { failed: true };
@@ -3390,6 +3395,9 @@ export const repoLinksApi = {
       repoId,
       confirmed: true,
     }),
+  /** Resume a link whose repository became private, after the owner confirmed the warning again. */
+  confirmPrivate: (orgId: string, linkId: string) =>
+    wormholeCall<RepoSyncResult>('repoLinks.confirmPrivate', { orgId, linkId, confirmed: true }),
   /** Unlink; `removeDetails` leaves its tickets called only by their issue numbers. */
   remove: (orgId: string, linkId: string, removeDetails: boolean) =>
     wormholeCall<{ tickets: number } | { busy: true }>('repoLinks.remove', {

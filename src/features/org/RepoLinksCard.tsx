@@ -54,8 +54,16 @@ export const REPO_LINKS_STRINGS = {
   accessRemoved: 'GitHub access removed',
   accessRemovedHelp:
     'TimeHuddle can no longer read this repository on GitHub, so sync is paused. Its tickets stay as they are. Reinstall the app on it to carry on.',
+  madePrivate: 'Now private',
+  madePrivateHelp:
+    'This repository became private on GitHub after it was linked, so sync is paused. An owner who can read it on GitHub confirms the team may see its issues.',
+  confirmPrivate: 'Review sharing',
+  unlinkUnfinished: 'Unlink not finished',
+  unlinkUnfinishedHelp: 'An unlink stopped partway, so sync is off. Unlink again to finish it.',
   synced: (result: RepoSyncResult, fullName: string) => {
     if ('paused' in result) return `${fullName}: GitHub access removed. Sync is paused.`;
+    if ('madePrivate' in result)
+      return `${fullName} is now private on GitHub. Sync is paused until an owner confirms sharing it.`;
     if ('busy' in result) return `${fullName} is already syncing.`;
     if ('teamGone' in result) return `${fullName}: its team was deleted. Unlink it.`;
     if ('failed' in result)
@@ -73,15 +81,19 @@ function LinkRow({
   link,
   busy,
   onSync,
+  onConfirmPrivate,
   onUnlink,
 }: {
   link: RepoLink;
   busy: boolean;
   /** Left out when the server has no GitHub App: the link can still be unlinked. */
   onSync?: () => void;
+  onConfirmPrivate?: () => void;
   onUnlink: () => void;
 }) {
   const paused = Boolean(link.accessRemovedAt);
+  const madePrivate = Boolean(link.madePrivateAt);
+  const unfinished = Boolean(link.unlinkingSince);
   return (
     <li className="org-repo-link-row flex flex-wrap items-start justify-between gap-2 py-3">
       <div className="org-repo-link-summary min-w-0 space-y-0.5">
@@ -93,6 +105,8 @@ function LinkRow({
             {REPO_LINKS_STRINGS.linkedTo(link.teamName)}
           </Text>
           {paused && <Badge variant="danger">{REPO_LINKS_STRINGS.accessRemoved}</Badge>}
+          {madePrivate && <Badge variant="warning">{REPO_LINKS_STRINGS.madePrivate}</Badge>}
+          {unfinished && <Badge variant="danger">{REPO_LINKS_STRINGS.unlinkUnfinished}</Badge>}
         </div>
         <Text size="xs" variant="muted">
           {REPO_LINKS_STRINGS.tickets(link.ticketCount)} ·{' '}
@@ -106,9 +120,31 @@ function LinkRow({
             {REPO_LINKS_STRINGS.accessRemovedHelp}
           </Text>
         )}
+        {madePrivate && (
+          <Text size="xs" variant="muted">
+            {REPO_LINKS_STRINGS.madePrivateHelp}
+          </Text>
+        )}
+        {unfinished && (
+          <Text size="xs" variant="muted">
+            {REPO_LINKS_STRINGS.unlinkUnfinishedHelp}
+          </Text>
+        )}
       </div>
       <ButtonGroup>
-        {onSync && (
+        {onConfirmPrivate && madePrivate && !unfinished && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-label={`${REPO_LINKS_STRINGS.confirmPrivate}: ${link.fullName}`}
+            onClick={onConfirmPrivate}
+          >
+            {REPO_LINKS_STRINGS.confirmPrivate}
+          </Button>
+        )}
+        {onSync && !unfinished && (
           <Button
             type="button"
             variant="outline"
@@ -149,6 +185,7 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
   const [status, setStatus] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<LinkableRepo | null>(null);
   const [unlinking, setUnlinking] = useState<RepoLink | null>(null);
+  const [reconfirming, setReconfirming] = useState<RepoLink | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -220,6 +257,13 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
         : REPO_LINKS_STRINGS.unlinked(link.fullName);
     });
 
+  const confirmPrivate = (link: RepoLink) =>
+    void act(link.id, async () => {
+      const result = await repoLinksApi.confirmPrivate(orgId, link.id);
+      setReconfirming(null);
+      return REPO_LINKS_STRINGS.synced(result, link.fullName);
+    });
+
   const syncNow = (link: RepoLink) =>
     void act(link.id, async () =>
       REPO_LINKS_STRINGS.synced(await repoLinksApi.syncNow(orgId, link.id), link.fullName),
@@ -262,6 +306,7 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
                     link={link}
                     busy={busy === link.id}
                     onSync={answer.configured ? () => syncNow(link) : undefined}
+                    onConfirmPrivate={answer.configured ? () => setReconfirming(link) : undefined}
                     onUnlink={() => setUnlinking(link)}
                   />
                 ))}
@@ -335,6 +380,16 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
             busy={busy === 'link'}
             onConfirm={() => linkRepo(confirming)}
             onCancel={() => setConfirming(null)}
+          />
+        )}
+        {reconfirming && (
+          <LinkConfirmDialog
+            repo={reconfirming.fullName}
+            team={reconfirming.teamName ?? ''}
+            isPrivate
+            busy={busy === reconfirming.id}
+            onConfirm={() => confirmPrivate(reconfirming)}
+            onCancel={() => setReconfirming(null)}
           />
         )}
         {unlinking && (
