@@ -87,7 +87,9 @@ async function isEnterpriseElevatedForTeamOrg(userId, team) {
   if (!team.orgId || !isValidId(team.orgId)) {
     return { elevated: false, enterpriseId: null };
   }
-  const org = await rawDb().collection('organizations').findOne({ _id: new ObjectId(team.orgId) });
+  const org = await rawDb()
+    .collection('organizations')
+    .findOne({ _id: new ObjectId(team.orgId) });
   const enterpriseId = org?.enterpriseId ?? null;
   if (!enterpriseId || !isValidId(enterpriseId)) {
     return { elevated: false, enterpriseId: null };
@@ -111,7 +113,10 @@ async function isEnterpriseElevatedForTeamOrg(userId, team) {
  */
 export async function buildTeamAbility(userId, teamId) {
   if (!isValidId(teamId)) return null;
-  const team = await Teams.findOneAsync(new Mongo.ObjectID(teamId));
+  // Legacy teams have string ids, which `new Mongo.ObjectID` refuses.
+  const team = await Teams.findOneAsync(
+    isObjectIdHex(teamId) ? new Mongo.ObjectID(teamId) : teamId,
+  );
   if (!team) return null;
 
   const role = await resolveOrgRoleForTeam(userId, team);

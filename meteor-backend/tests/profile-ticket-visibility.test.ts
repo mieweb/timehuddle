@@ -23,24 +23,26 @@ const jwt: Record<string, string> = {};
 const id: Record<string, string> = {};
 let payrollTeam: string;
 let mobileTeam: string;
+let legacyTeam: string;
 let privateTicket: string;
 let sharedTicket: string;
 
-async function addTeam(name: string, members: string[]) {
+/** A team; `legacyId` gives it a string id, as older teams have. */
+async function addTeam(name: string, members: string[], legacyId?: string) {
   const db = await getDb();
-  const _id = new ObjectId();
+  const _id = legacyId ?? new ObjectId();
   await db.collection('teams').insertOne({
-    _id,
+    _id: _id as never,
     orgId,
     parentTeamId: null,
     name,
-    code: `VIS${_id.toHexString().slice(-6).toUpperCase()}`,
+    code: `VIS${String(_id).slice(-6).toUpperCase()}`,
     isPersonal: false,
     members,
     admins: [],
     createdAt: new Date(),
   });
-  return _id.toHexString();
+  return String(_id);
 }
 
 /** A ticket in `teamId` that Alice worked on just now, with an activity naming it. */
@@ -112,24 +114,38 @@ beforeAll(async () => {
       { userId: id.alice, role: 'member' },
       { userId: id.bob, role: 'member' },
       { userId: id.carol, role: 'owner' },
-    ].map((row) => ({ _id: new ObjectId(), orgId, auto: false, createdAt: now, updatedAt: now, ...row })),
+    ].map((row) => ({
+      _id: new ObjectId(),
+      orgId,
+      auto: false,
+      createdAt: now,
+      updatedAt: now,
+      ...row,
+    })),
   );
-  await db
-    .collection('users')
-    .updateOne(
-      { _id: id.carol as never },
-      { $push: { blocked: { orgId, blockedBy: id.alice, blockedAt: now, removedFromTeams: [] } } as never },
-    );
+  await db.collection('users').updateOne(
+    { _id: id.carol as never },
+    {
+      $push: {
+        blocked: { orgId, blockedBy: id.alice, blockedAt: now, removedFromTeams: [] },
+      } as never,
+    },
+  );
 
   payrollTeam = await addTeam('Payroll', [id.alice]);
   mobileTeam = await addTeam('Mobile', [id.alice, id.bob]);
+  legacyTeam = await addTeam('Legacy', [id.alice], `Legacy${Date.now()}`);
   privateTicket = await addWorkedTicket(payrollTeam, 'Fix payroll export for Client X');
   sharedTicket = await addWorkedTicket(mobileTeam, 'Mobile login');
+  // Alice also worked in a team with a string id: the views must not fail on it.
+  await addWorkedTicket(legacyTeam, 'Legacy work');
 }, 30000);
 
 afterAll(async () => {
   const db = await getDb();
-  await db.collection('tickets').deleteMany({ teamId: { $in: [payrollTeam, mobileTeam] } });
+  await db
+    .collection('tickets')
+    .deleteMany({ teamId: { $in: [payrollTeam, mobileTeam, legacyTeam] } });
   await db.collection('activities').deleteMany({ userId: id.alice });
   await db.collection('workitems').deleteMany({ userId: id.alice });
   await db.collection('timers').deleteMany({ userId: id.alice });
@@ -169,9 +185,9 @@ describe('a teammate viewing a profile', () => {
       { userId: id.alice },
       jwt.alice,
     );
-    expect(summary.result.items.map((item) => item.id).sort()).toEqual(
-      [privateTicket, sharedTicket].sort(),
-    );
+    const ids = summary.result.items.map((item) => item.id);
+    expect(ids).toContain(privateTicket);
+    expect(ids).toContain(sharedTicket);
     const log = await wormhole<{ events: { payload: { ticketId?: string } }[] }>(
       'activity.log',
       {},
