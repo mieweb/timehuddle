@@ -3344,6 +3344,80 @@ export interface SourceSearchAnswer {
   issues: SourceSearchIssue[];
 }
 
+/** A GitHub repository linked to one of the organization's teams (#939). */
+export interface RepoLink {
+  id: string;
+  teamId: string;
+  teamName: string | null;
+  /** `owner/repo` */
+  fullName: string;
+  /** Whether the repository is private on GitHub; null when not known yet. */
+  isPrivate: boolean | null;
+  /** Live tickets the link's sync made or took over. */
+  ticketCount: number;
+  lastSyncedAt: string | null;
+  /** Set when GitHub stopped giving TimeHuddle the repository: sync is paused. */
+  accessRemovedAt: string | null;
+  /** Set when the repository, linked as public, became private: held until an owner confirms. */
+  madePrivateAt: string | null;
+  /** Set when an unlink started and hasn't finished: sync stays off until it does. */
+  unlinkingSince: string | null;
+}
+
+export interface RepoLinksAnswer {
+  /** Whether this server has a GitHub App to link repositories with. */
+  configured: boolean;
+  /** Where a repo's owner installs the app on GitHub, if known. */
+  installUrl: string | null;
+  teams: { id: string; name: string }[];
+  links: RepoLink[];
+}
+
+/** A repository the caller may link: the app is on it and they can read it. */
+export interface LinkableRepo {
+  id: number;
+  fullName: string;
+  private: boolean;
+}
+
+export type RepoSyncResult =
+  | { created: number; updated: number }
+  | { paused: true }
+  | { madePrivate: true }
+  | { busy: true }
+  | { teamGone: true }
+  | { failed: true };
+
+/** Linking GitHub repositories to teams, for org owners (#939). */
+export const repoLinksApi = {
+  list: (orgId: string) => wormholeCall<RepoLinksAnswer>('repoLinks.list', { orgId }),
+  available: (orgId: string) => wormholeCall<LinkableRepo[]>('repoLinks.available', { orgId }),
+  /**
+   * Only after the owner confirmed the warning about who will see the issues;
+   * `warnedPrivate` says whether it was the private-repository wording.
+   */
+  create: (orgId: string, teamId: string, repoId: number, warnedPrivate: boolean) =>
+    wormholeCall<{ link: RepoLink; sync: RepoSyncResult }>('repoLinks.create', {
+      orgId,
+      teamId,
+      repoId,
+      confirmed: true,
+      warnedPrivate,
+    }),
+  /** Resume a link whose repository became private, after the owner confirmed the warning again. */
+  confirmPrivate: (orgId: string, linkId: string) =>
+    wormholeCall<RepoSyncResult>('repoLinks.confirmPrivate', { orgId, linkId, confirmed: true }),
+  /** Unlink; `removeDetails` leaves its tickets called only by their issue numbers. */
+  remove: (orgId: string, linkId: string, removeDetails: boolean) =>
+    wormholeCall<{ tickets: number } | { busy: true }>('repoLinks.remove', {
+      orgId,
+      linkId,
+      removeDetails,
+    }),
+  syncNow: (orgId: string, linkId: string) =>
+    wormholeCall<RepoSyncResult>('repoLinks.syncNow', { orgId, linkId }),
+};
+
 export const sourcesApi = {
   /** What `query` finds on the member's connected GitHub; what's assigned to them with none. */
   search: (query: string): Promise<{ servers: SourceSearchAnswer[] }> =>

@@ -19,6 +19,7 @@ import { NOTIFICATION_DEFAULT_ROWS } from '../notifications/notificationCopy';
 import { DefaultsCard, type DefaultSettingRow } from '../settings/DefaultsCard';
 import { SETTINGS_STRINGS } from '../settings/settingsCopy';
 import { TicketIdsCard } from './TicketIdsCard';
+import { RepoLinksCard } from './RepoLinksCard';
 
 const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
   {
@@ -158,6 +159,7 @@ export const OrganizationSettings: React.FC = () => {
           sourcePrefixes={loaded.sourcePrefixes}
         />
       )}
+      {loaded.canEditTicketIds && <RepoLinksCard orgId={selectedOrgId} />}
     </>
   );
 };

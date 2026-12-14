@@ -30,6 +30,7 @@ import {
 } from './clock-core';
 import { createNotification, findTeam, notifyClockOut } from './notify-core';
 import { huddleUrl } from './huddle-url-core';
+import { syncAllLinks } from './repo-sync';
 import {
   deliverScheduledPost,
   isPostStillAwaitingDelivery,
@@ -43,6 +44,7 @@ const MENTION_RETRY_JOB = 'huddle-mention-retry';
 const MENTION_RETRY_DELAY_MS = 60_000; // 1 minute, backed off per attempt
 const MENTION_RETRY_MAX_ATTEMPTS = 5;
 const POST_SWEEP_JOB = 'huddle-post-sweep';
+const REPO_SYNC_JOB = 'repo-links-sync'; // #939: linked GitHub repositories → team tickets
 const POST_SWEEP_GRACE_MS = 60_000; // leave on-time delivery to the post's own job
 const POST_SWEEP_BATCH = 100; // posts per tick; any remainder waits for the next one
 
@@ -212,7 +214,10 @@ export async function initAgenda() {
     collection: 'agendajobs',
   });
   notificationChannel.on('error', (err) =>
-    console.error('[agenda] change-stream notification channel error (falling back to polling):', err)
+    console.error(
+      '[agenda] change-stream notification channel error (falling back to polling):',
+      err,
+    ),
   );
   _agenda = new Agenda({
     backend: new MongoBackend({ mongo: rawDb(), collection: 'agendajobs' }),
@@ -225,7 +230,10 @@ export async function initAgenda() {
   _agenda.define('shift-4h-reminder', async (job) => {
     const { clockEventId, userId, teamId } = job.attrs.data;
     const event = await findOpenEvent(clockEventId);
-    if (!event) { await job.remove(); return; } // already clocked out — nothing to do
+    if (!event) {
+      await job.remove();
+      return;
+    } // already clocked out — nothing to do
     await notifyUser(userId, {
       title: 'Huddle',
       body: 'Take a break. You have worked for 4 hours.',
@@ -266,7 +274,7 @@ export async function initAgenda() {
 
     await ClockEvents.updateAsync(
       { _id: event._id, endTime: null },
-      { $set: { notifiedAt7h45m: now } }
+      { $set: { notifiedAt7h45m: now } },
     );
 
     await scheduleMissedClockout(clockEventId, userId, teamId, event.startTime);
@@ -339,7 +347,7 @@ export async function initAgenda() {
       .collection('huddlePosts')
       .find(
         { deliveredAt: null, deliverAt: { $lte: new Date(Date.now() - POST_SWEEP_GRACE_MS) } },
-        { projection: { _id: 1 } }
+        { projection: { _id: 1 } },
       )
       .sort({ deliverAt: 1 })
       .limit(POST_SWEEP_BATCH)
@@ -357,17 +365,24 @@ export async function initAgenda() {
     }
   });
 
+  // ── Job: sync every linked GitHub repository with its team (#939) ──────
+  _agenda.define(REPO_SYNC_JOB, async () => {
+    await syncAllLinks();
+  });
+
   // ── Job: retry a delivery's failed mention notifications (#596) ─────────
   _agenda.define(MENTION_RETRY_JOB, async (job) => {
     const { postId, recipientIds, attempt = 1 } = job.attrs.data;
-    const stillFailed = recipientIds?.length ? await retryMentionNotifications(postId, recipientIds) : [];
+    const stillFailed = recipientIds?.length
+      ? await retryMentionNotifications(postId, recipientIds)
+      : [];
     if (!stillFailed.length) {
       await job.remove();
       return;
     }
     if (attempt >= MENTION_RETRY_MAX_ATTEMPTS) {
       console.error(
-        `[huddle] giving up on mention notifications for post ${postId}, recipients: ${stillFailed.join(', ')}`
+        `[huddle] giving up on mention notifications for post ${postId}, recipients: ${stillFailed.join(', ')}`,
       );
       await job.remove();
       return;
@@ -380,12 +395,13 @@ export async function initAgenda() {
   if (process.env.METEOR_AGENDA_ENABLED === 'true') {
     await _agenda.start();
     await _agenda.every('1 minute', POST_SWEEP_JOB);
+    await _agenda.every('10 minutes', REPO_SYNC_JOB);
     console.log(
-      '[agenda] processor started — jobs: shift-4h-reminder, shift-end-reminder, shift-auto-clockout, shift-missed-clockout, huddle-post-deliver, huddle-mention-retry, huddle-post-sweep'
+      '[agenda] processor started — jobs: shift-4h-reminder, shift-end-reminder, shift-auto-clockout, shift-missed-clockout, huddle-post-deliver, huddle-mention-retry, huddle-post-sweep, repo-links-sync',
     );
   } else {
     console.log(
-      '[agenda] jobs defined; processor disabled (set METEOR_AGENDA_ENABLED=true to run in Meteor)'
+      '[agenda] jobs defined; processor disabled (set METEOR_AGENDA_ENABLED=true to run in Meteor)',
     );
   }
 }
@@ -427,7 +443,7 @@ export async function rescheduleClockJobs(
   userId,
   teamId,
   newStartTimeMs,
-  autoClockoutAgreed
+  autoClockoutAgreed,
 ) {
   await cancelClockJobs(clockEventId);
   await scheduleClockJobs(clockEventId, userId, teamId, newStartTimeMs);

@@ -10,6 +10,7 @@
 import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
 import { Timers, WorkItems, Tickets, Teams, ClockEvents, isObjectIdHex, isValidId, rawDb } from './collections';
+import { readableTeamIds } from './permissions';
 import { requireIdentity } from './auth-bridge';
 import { createNotification, userDisplayName } from './notify-core';
 import { requiresApproval, submitChangeRequest } from './timesheet-change-requests';
@@ -977,7 +978,8 @@ Meteor.methods({
         kind: 'timer',
         action: 'delete',
         targetId: entryId,
-        payload: { notifyAdmins },
+        // The ticket is named so its label can be redacted after the entry is gone (#939).
+        payload: { notifyAdmins, ...(ticket ? { ticketId: entry.ticketId } : {}) },
         label: `${ticket?.title ?? `#${entry.ticketId}`} — ${entry.date}`,
         description,
         videoUrl,
@@ -1074,10 +1076,15 @@ Meteor.methods({
     const tickets = await Tickets.find({
       _id: { $in: ticketIds.map((id) => new Mongo.ObjectID(id)) },
       deleted: { $ne: true },
-    }, { fields: { title: 1 } }).fetchAsync();
+    }, { fields: { title: 1, teamId: 1 } }).fetchAsync();
+
+    // Only tickets of teams the viewer can read, the person themselves
+    // included: sharing one team doesn't show another's titles, and a member
+    // removed from a team stops seeing its titles change (#939).
+    const readable = await readableTeamIds(requesterId, tickets.map((t) => t.teamId));
 
     return {
-      items: tickets.map((t) => ({
+      items: tickets.filter((t) => readable.has(t.teamId)).map((t) => ({
         id: t._id.toHexString(),
         title: t.title,
       })),

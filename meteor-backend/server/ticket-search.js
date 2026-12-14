@@ -6,7 +6,7 @@
 import { Meteor } from 'meteor/meteor';
 
 import { requireIdentity } from './auth-bridge';
-import { Teams, Tickets, rawDb } from './collections';
+import { Teams, Tickets, idOf, rawDb } from './collections';
 import { optionalRedmineBaseUrl } from './redmine-client';
 import { matchAssignees } from './redmine-query';
 import { DEFAULT_TICKET_IDS, hostOf, ticketIdsFor } from './ticket-ids';
@@ -42,8 +42,7 @@ async function callerTeams(userId) {
     { fields: { _id: 1, orgId: 1, members: 1, admins: 1 } },
   ).fetchAsync();
   return docs.map((team) => ({
-    // Legacy teams can have string ids, as `teams.js` allows.
-    id: typeof team._id === 'string' ? team._id : team._id.toHexString(),
+    id: idOf(team),
     orgId: team.orgId ?? null,
     people: [...(team.members ?? []), ...(team.admins ?? [])],
   }));

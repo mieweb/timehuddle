@@ -62,13 +62,24 @@ export function buildAbilityFor(context) {
   return build();
 }
 
-/** Resolve the caller's org role for a team's parent org. */
+/**
+ * Whether `userId` is blocked from org `orgId`. A block keeps the person's
+ * `org_members` row and its role on purpose (organizations.js), so the role
+ * alone never says they may still act in the org.
+ */
+export async function isBlockedFromOrg(orgId, userId) {
+  const blocked = await rawDb()
+    .collection('users')
+    .findOne({ _id: String(userId), 'blocked.orgId': orgId }, { projection: { _id: 1 } });
+  return Boolean(blocked);
+}
+
+/** Resolve the caller's org role for a team's parent org; a blocked owner or admin is a member. */
 export async function resolveOrgRoleForTeam(userId, team) {
   if (!team.orgId || !isValidId(team.orgId)) return 'member';
   const membership = await rawDb().collection('org_members').findOne({ orgId: team.orgId, userId });
-  if (membership?.role === 'owner') return 'owner';
-  if (membership?.role === 'admin') return 'admin';
-  return 'member';
+  if (membership?.role !== 'owner' && membership?.role !== 'admin') return 'member';
+  return (await isBlockedFromOrg(team.orgId, userId)) ? 'member' : membership.role;
 }
 
 /** Determine whether the caller is an enterprise owner/admin above the team's org. */
@@ -76,7 +87,9 @@ async function isEnterpriseElevatedForTeamOrg(userId, team) {
   if (!team.orgId || !isValidId(team.orgId)) {
     return { elevated: false, enterpriseId: null };
   }
-  const org = await rawDb().collection('organizations').findOne({ _id: new ObjectId(team.orgId) });
+  const org = await rawDb()
+    .collection('organizations')
+    .findOne({ _id: new ObjectId(team.orgId) });
   const enterpriseId = org?.enterpriseId ?? null;
   if (!enterpriseId || !isValidId(enterpriseId)) {
     return { elevated: false, enterpriseId: null };
@@ -100,7 +113,10 @@ async function isEnterpriseElevatedForTeamOrg(userId, team) {
  */
 export async function buildTeamAbility(userId, teamId) {
   if (!isValidId(teamId)) return null;
-  const team = await Teams.findOneAsync(new Mongo.ObjectID(teamId));
+  // Legacy teams have string ids, which `new Mongo.ObjectID` refuses.
+  const team = await Teams.findOneAsync(
+    isObjectIdHex(teamId) ? new Mongo.ObjectID(teamId) : teamId,
+  );
   if (!team) return null;
 
   const role = await resolveOrgRoleForTeam(userId, team);
@@ -122,6 +138,20 @@ export async function buildTeamAbility(userId, teamId) {
   });
 
   return { team, scoped, ability };
+}
+
+/**
+ * Of `teamIds`, the teams whose tickets `userId` may read. For views of one
+ * person's work shown to another (their profile), which may only name
+ * tickets the viewer could open themselves.
+ */
+export async function readableTeamIds(userId, teamIds) {
+  const readable = new Set();
+  for (const teamId of new Set(teamIds)) {
+    const ctx = await buildTeamAbility(userId, teamId);
+    if (ctx?.scoped) readable.add(teamId);
+  }
+  return readable;
 }
 
 /** Throw unless the caller has access to the team. Returns the team. */
