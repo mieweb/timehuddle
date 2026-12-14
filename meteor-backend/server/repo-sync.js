@@ -27,7 +27,7 @@ import { createNotification, findTeam } from './notify-core';
 import { carryLockId, withCarryLock } from './ticket-carry-core';
 import { insertTicket } from './tickets';
 import { isOrgOwner } from './organizations';
-import { openIssuesOf, planSync } from './repo-sync-core';
+import { openIssuesOf, ownedElsewhere, planSync } from './repo-sync-core';
 
 /**
  * At most this many pages of 100 open issues and PRs are read, newest first.
@@ -167,7 +167,9 @@ async function createTicket(link, linkId, fullName, issue) {
     rawDb().collection('carry_locks'),
     carryLockId(link.teamId, ref),
     async () => {
-      const [existing] = await ticketsFor(link.teamId, [issue]);
+      const existing = (await ticketsFor(link.teamId, [issue])).find(
+        (ticket) => !ownedElsewhere(ticket, linkId),
+      );
       if (existing) {
         await Tickets.updateAsync(existing._id, {
           $set: { repoLinkId: linkId, repoIssueUrl: issue.url },

@@ -24,6 +24,8 @@ const id: Record<string, string> = {};
 let payrollTeam: string;
 let mobileTeam: string;
 let legacyTeam: string;
+let formerTeam: string;
+let formerTicket: string;
 let privateTicket: string;
 let sharedTicket: string;
 
@@ -139,13 +141,16 @@ beforeAll(async () => {
   sharedTicket = await addWorkedTicket(mobileTeam, 'Mobile login');
   // Alice also worked in a team with a string id: the views must not fail on it.
   await addWorkedTicket(legacyTeam, 'Legacy work');
+  // Alice worked in Former, then was taken off it, and no one else is on it.
+  formerTeam = await addTeam('Former', []);
+  formerTicket = await addWorkedTicket(formerTeam, 'Former team work');
 }, 30000);
 
 afterAll(async () => {
   const db = await getDb();
   await db
     .collection('tickets')
-    .deleteMany({ teamId: { $in: [payrollTeam, mobileTeam, legacyTeam] } });
+    .deleteMany({ teamId: { $in: [payrollTeam, mobileTeam, legacyTeam, formerTeam] } });
   await db.collection('activities').deleteMany({ userId: id.alice });
   await db.collection('workitems').deleteMany({ userId: id.alice });
   await db.collection('timers').deleteMany({ userId: id.alice });
@@ -194,6 +199,15 @@ describe('a teammate viewing a profile', () => {
       jwt.alice,
     );
     expect(log.result.events.map((event) => event.payload.ticketId)).toContain(privateTicket);
+  });
+
+  it('stops showing the person a team they were taken off', async () => {
+    const summary = await wormhole<{ items: { id: string }[] }>(
+      'timers.getUserWorkSummary',
+      { userId: id.alice },
+      jwt.alice,
+    );
+    expect(summary.result.items.map((item) => item.id)).not.toContain(formerTicket);
   });
 });
 

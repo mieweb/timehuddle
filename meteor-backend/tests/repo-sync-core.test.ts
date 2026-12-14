@@ -53,6 +53,14 @@ describe('what a sync changes', () => {
     ]);
   });
 
+  it("leaves another link's ticket to it, even pointed at this link's issue", () => {
+    const tickets = [{ _id: 'theirs', github: url(1), title: 'Old A title', repoLinkId: 'A' }];
+    const plan = planSync(issues.slice(0, 1), tickets, 'B');
+    expect(plan.create.map((issue) => issue.number)).toEqual([1]);
+    expect(plan.adopt).toEqual([]);
+    expect(plan.retitle).toEqual([]);
+  });
+
   it('acts on the oldest when the team has two tickets for one issue', () => {
     const tickets = [
       { _id: 'oldest', github: url(1), title: 'Stale' },

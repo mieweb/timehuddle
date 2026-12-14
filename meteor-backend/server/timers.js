@@ -1078,15 +1078,13 @@ Meteor.methods({
       deleted: { $ne: true },
     }, { fields: { title: 1, teamId: 1 } }).fetchAsync();
 
-    // A teammate sees only tickets of teams they can read: sharing one team
-    // with this person doesn't show the titles of another's (#939).
-    const readable =
-      userId === requesterId
-        ? null
-        : await readableTeamIds(requesterId, tickets.map((t) => t.teamId));
+    // Only tickets of teams the viewer can read, the person themselves
+    // included: sharing one team doesn't show another's titles, and a member
+    // removed from a team stops seeing its titles change (#939).
+    const readable = await readableTeamIds(requesterId, tickets.map((t) => t.teamId));
 
     return {
-      items: tickets.filter((t) => !readable || readable.has(t.teamId)).map((t) => ({
+      items: tickets.filter((t) => readable.has(t.teamId)).map((t) => ({
         id: t._id.toHexString(),
         title: t.title,
       })),

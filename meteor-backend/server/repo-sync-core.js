@@ -21,9 +21,20 @@ export function openIssuesOf(items) {
 }
 
 /**
+ * Whether another link synced `ticket`. It stays that link's, even when a
+ * member pointed it at an issue of this one: unlinking the other link must
+ * still find it to remove the titles it brought in. This link makes its own.
+ */
+export function ownedElsewhere(ticket, linkId) {
+  return Boolean(ticket.repoLinkId) && ticket.repoLinkId !== linkId;
+}
+
+/**
  * What to change so every open issue has its ticket, given the team's live
  * tickets displayed as any of them (`{ _id, github, title, repoLinkId?,
  * repoIssueUrl? }`, oldest first, since the oldest is the one actions land on).
+ *
+ * A ticket another link synced is left to that link (`ownedElsewhere`).
  *
  * Returns `{ create, adopt, retitle }`: issues with no ticket yet,
  * `{ ticketId, url }` for tickets to mark as this link's issue `url`, and
@@ -31,7 +42,10 @@ export function openIssuesOf(items) {
  */
 export function planSync(issues, tickets, linkId) {
   const byUrl = new Map();
-  for (const ticket of tickets) if (!byUrl.has(ticket.github)) byUrl.set(ticket.github, ticket);
+  for (const ticket of tickets) {
+    if (!ownedElsewhere(ticket, linkId) && !byUrl.has(ticket.github))
+      byUrl.set(ticket.github, ticket);
+  }
   const plan = { create: [], adopt: [], retitle: [] };
   for (const issue of issues) {
     const ticket = byUrl.get(issue.url);
