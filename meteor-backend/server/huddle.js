@@ -378,8 +378,6 @@ function toSessionShape(event) {
   return {
     startTime: typeof event.startTime === 'number' ? event.startTime : 0,
     endTime: rawEnd instanceof Date ? rawEnd.getTime() : typeof rawEnd === 'number' ? rawEnd : null,
-    // The workday the shift started in (#866): its clock lines show there.
-    ...(typeof event.conversationId === 'string' ? { conversationId: event.conversationId } : {}),
   };
 }
 
@@ -389,7 +387,7 @@ async function fetchOwnedSession(post) {
     .collection('clockevents')
     .findOne(
       { _id: toId(post.clockEventId), userId: post.userId, teamId: post.teamId },
-      { projection: { startTime: 1, endTime: 1, conversationId: 1 } },
+      { projection: { startTime: 1, endTime: 1 } },
     );
   return event ? toSessionShape(event) : undefined;
 }
@@ -406,7 +404,7 @@ async function attachSessions(posts) {
   const ids = withSession.map((p) => toId(p.clockEventId));
   const events = await rawDb()
     .collection('clockevents')
-    .find({ _id: { $in: ids } }, { projection: { userId: 1, teamId: 1, startTime: 1, endTime: 1, conversationId: 1 } })
+    .find({ _id: { $in: ids } }, { projection: { userId: 1, teamId: 1, startTime: 1, endTime: 1 } })
     .toArray();
   const eventsById = new Map(events.map((e) => [String(e._id), e]));
   for (const post of withSession) {

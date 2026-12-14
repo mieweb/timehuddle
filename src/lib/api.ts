@@ -1408,7 +1408,7 @@ export interface HuddlePost {
    * where the plan is the earliest eligible post among those loaded.
    */
   isSessionPlan?: boolean;
-  session?: { startTime: number; endTime: number | null; conversationId?: string };
+  session?: { startTime: number; endTime: number | null };
   /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
   timer?: {
     startTime: number;
@@ -1888,8 +1888,6 @@ export interface ClockEvent {
    * `clockApi.getPlan`; this is here to say it changed.
    */
   planRev?: number | null;
-  /** The Huddle workday this shift started in; its updates and wrap-up go there. Absent on older shifts. */
-  conversationId?: string;
 }
 
 /** An item of today's plan as shown: a ticket with its name and time this session, or a line of text. */

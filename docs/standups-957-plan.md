@@ -159,17 +159,17 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
 
 ### M4 — Client: One Routing Rule, and Clock Lines by Time
 
-- [ ] **Delete the client rows of "What Gets Deleted"**: ddp.ts, Huddle.tsx and superChatFeed.ts.
+- [x] **Delete the client rows of "What Gets Deleted"**: ddp.ts, Huddle.tsx and superChatFeed.ts.
   - `postDestination` falls back to the open thread, then to the open standup.
-- [ ] **`superChatFeed.ts`: add `inStandupSpan(topic, epochMs)`** (D9).
+- [x] **`superChatFeed.ts`: add `inStandupSpan(topic, epochMs)`** (D9).
   - It returns true when the topic isn't a workday, or has no `startedAt` (legacy rows behave as today), or `startedAt ≤ epochMs < (closedAt ?? ∞)`.
   - `systemMessagesForSession` takes the thread's topic and drops any clock line whose time is outside its span. One helper covers the clock-in, still-in and clock-out lines.
 - [x] **`notificationTopics.ts`: add `'standup-started'` to `WORKDAY_TYPES`**, so the bell opens the standup.
-- [ ] **Tests** in `superChatFeed.test.ts`:
+- [x] **Tests** in `superChatFeed.test.ts`:
   - `postDestination` without a shift.
   - A session that straddles a standup start shows "clocked in" only in the old standup and "clocked out" only in the new one.
   - A legacy workday still shows both lines.
-- [ ] Commit: "Route Huddle posts and clock lines to the standup open at the time"
+- [x] Commit: "Route Huddle posts and clock lines to the standup open at the time"
 
 ### M5 — Client: Standups Name, Time Range, Live/Closed, Start Button
 

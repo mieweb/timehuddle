@@ -289,28 +289,19 @@ export function postableTopics(
 
 /**
  * Where a post sent now goes: the conversation the writer picked, else the
- * open thread's conversation if it can take posts (a closed workday still can
- * within the team's window), otherwise the team's open workday. A running shift
- * stays in the workday it started in even after a teammate's clock-in opened
- * the next, so its workday replaces the open one: reading the open workday, or
- * a thread that takes no posts, still posts to the shift. Null when no workday
- * is open yet (the server opens one for the post).
+ * open thread's conversation if it can take posts (a closed standup still can
+ * within the team's window), otherwise the team's open standup (#957). Null
+ * when none is open yet (the server opens the team's first for the post).
  */
 export function postDestination(
   openThreadId: string | null | undefined,
   topics: ConversationTopics,
   chosenId?: string | null,
-  shiftWorkdayId?: string | null,
 ): HuddleConversation | null {
   const chosen = chosenId ? topics.byId.get(chosenId) : undefined;
   if (chosen && topicAcceptsPosts(chosen, topics.postWindowHours)) return chosen;
   const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
-  const shiftWorkday = shiftWorkdayId ? topics.byId.get(shiftWorkdayId) : undefined;
-  const shift = shiftWorkday?.kind === 'workday' ? shiftWorkday : null;
-  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) {
-    return shift && topic.id === topics.openWorkdayId ? shift : topic;
-  }
-  if (shift) return shift;
+  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) return topic;
   return topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
 }
 
@@ -565,10 +556,6 @@ function collectSessions(posts: HuddlePost[]): SessionInfo[] {
   const byId = new Map<string, SessionInfo>();
   for (const post of posts) {
     if (!post.clockEventId || !post.session) continue;
-    // A shift's clock lines belong to the workday it started in; a post that
-    // names it from another conversation doesn't carry them along.
-    const shiftDay = post.session.conversationId;
-    if (shiftDay && post.conversationId && post.conversationId !== shiftDay) continue;
     const createdAt = new Date(post.createdAt).getTime();
     const existing = byId.get(post.clockEventId);
     if (existing) {
@@ -593,7 +580,29 @@ interface ClockLineContext {
   includeDay: boolean;
   /** When the "still clocked in" line sorts: now, but never above a post already in the thread. */
   liveAt: number;
+  /** A standup thread's span: only clock lines inside it show there (#957). Null shows them all. */
+  span: StandupSpan | null;
 }
+
+interface StandupSpan {
+  from: number;
+  to: number;
+}
+
+/**
+ * When a standup ran (epoch ms): from its start to its close, or on for an open
+ * one (#957). Null for a team or direct conversation, and for a day from before
+ * #866 with no start time, whose clock lines all show as before.
+ */
+export function standupSpan(topic: HuddleConversation | null | undefined): StandupSpan | null {
+  if (topic?.kind !== 'workday' || !topic.startedAt) return null;
+  return {
+    from: Date.parse(topic.startedAt),
+    to: topic.closedAt ? Date.parse(topic.closedAt) : Infinity,
+  };
+}
+
+const inSpan = (span: StandupSpan | null, at: number) => !span || (at >= span.from && at < span.to);
 
 function clockLineWhen(epochMs: number, includeDay: boolean): string {
   const time = formatClockTime(epochMs);
@@ -612,29 +621,35 @@ function systemLine(id: string, text: string, epochMs: number): SuperChatMessage
 
 function systemMessagesForSession(
   session: SessionInfo,
-  { viewer, includeDay, liveAt }: ClockLineContext,
+  { viewer, includeDay, liveAt, span }: ClockLineContext,
 ): SuperChatMessage[] {
   const isViewer = session.userId === viewer.userId;
   const who = isViewer ? THREAD_TEXT.you : session.userName;
   const { clockEventId, startTime, endTime } = session;
-  const messages = [
-    systemLine(
-      `${clockEventId}:clock-in`,
-      THREAD_TEXT.clockedIn(who, clockLineWhen(startTime, includeDay)),
-      // Above the plan posted just before the clock started (SuperChat orders by time).
-      Math.min(startTime, session.firstPostAt),
-    ),
-  ];
-  if (endTime == null) {
+  const messages: SuperChatMessage[] = [];
+  if (inSpan(span, startTime)) {
     messages.push(
       systemLine(
-        `${clockEventId}:still-in`,
-        THREAD_TEXT.stillClockedIn(who, isViewer, clockLineWhen(startTime, includeDay)),
-        liveAt,
+        `${clockEventId}:clock-in`,
+        THREAD_TEXT.clockedIn(who, clockLineWhen(startTime, includeDay)),
+        // Above the plan posted just before the clock started (SuperChat orders by time).
+        Math.min(startTime, session.firstPostAt),
       ),
     );
+  }
+  if (endTime == null) {
+    if (inSpan(span, liveAt)) {
+      messages.push(
+        systemLine(
+          `${clockEventId}:still-in`,
+          THREAD_TEXT.stillClockedIn(who, isViewer, clockLineWhen(startTime, includeDay)),
+          liveAt,
+        ),
+      );
+    }
     return messages;
   }
+  if (!inSpan(span, endTime)) return messages;
   let outText = THREAD_TEXT.clockedOut(who, clockLineWhen(endTime, includeDay));
   // Shift length stays admin-only, matching the session title.
   if (viewer.isAdmin) outText += ` · ${formatDuration((endTime - startTime) / 1000)}`;
@@ -823,6 +838,8 @@ export function postsToConversations(
       viewer,
       includeDay: threadBy === 'person',
       liveAt: Math.max(now, ...groupPosts.map((p) => postTime(p) + 1)),
+      // A Conversation thread's key is its topic's id.
+      span: threadBy === 'conversation' ? standupSpan(topics?.byId.get(key)) : null,
     };
     const systemMessages = sessions.flatMap((s) => systemMessagesForSession(s, lineContext));
     const postMessages: SuperChatMessage[] = groupPosts.map((post) => ({
@@ -1113,7 +1130,7 @@ export function searchPosts(posts: HuddlePost[], query: string, viewer: InboxVie
 function clockLinesText(post: HuddlePost, viewer: InboxViewer): string {
   return collectSessions([post])
     .flatMap((session) =>
-      systemMessagesForSession(session, { viewer, includeDay: false, liveAt: 0 }),
+      systemMessagesForSession(session, { viewer, includeDay: false, liveAt: 0, span: null }),
     )
     .map((m) => m.text ?? '')
     .join('\n');

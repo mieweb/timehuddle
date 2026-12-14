@@ -532,12 +532,6 @@ export default function Huddle() {
   // session for the team in scope.
   const liveTeamIds = useMemo(() => (postingTeamId ? [postingTeamId] : []), [postingTeamId]);
   const { docs: liveClockEvents } = useLiveClockEvents(liveTeamIds);
-  // The workday the writer's running shift started in: their posts go there by
-  // default, even once a teammate has opened a later one.
-  const shiftWorkdayId = useMemo(() => {
-    const own = liveClockEvents.find((doc) => doc.userId === user?.id && doc.endTime == null);
-    return typeof own?.conversationId === 'string' ? own.conversationId : null;
-  }, [liveClockEvents, user?.id]);
 
   // Last REST snapshot for the team, replaced wholesale on every refetch (not
   // merged) so an edit or delete that happened while DDP was disconnected is
@@ -1330,7 +1324,6 @@ export default function Huddle() {
     activeConversation?.id,
     topics,
     chosenDestination?.id,
-    shiftWorkdayId,
   );
   const destinationTeamName =
     scope === 'me' ? 'Personal' : (teamOptions.find((t) => t.id === selectedTeamId)?.name ?? '');
@@ -1522,12 +1515,7 @@ export default function Huddle() {
       setInboxError(DESTINATION_TEXT.lockedPlaceholder);
       throw new Error(DESTINATION_TEXT.lockedPlaceholder);
     }
-    const destination = postDestination(
-      conversationId,
-      topics,
-      explicitDestination?.id,
-      shiftWorkdayId,
-    );
+    const destination = postDestination(conversationId, topics, explicitDestination?.id);
     // A scheduled post bound for the open workday names none: it joins whichever
     // is open when it is delivered.
     const postTopicId =
@@ -1549,11 +1537,7 @@ export default function Huddle() {
     });
     // The post won't show where the reader is: they are taken to it once sent.
     const confirmedElsewhere = reasons.length > 0;
-    // A post that follows the running shift to its workday is expected, so it
-    // isn't asked about either; the writer still lands where it went.
-    const followsShift =
-      !!destination && destination.id === shiftWorkdayId && destination.id !== openTopicId;
-    if (confirmedElsewhere && !explicitDestination && !followsShift) {
+    if (confirmedElsewhere && !explicitDestination) {
       await confirmSendElsewhere(
         reasons,
         destination ? topicTitle(destination) : DESTINATION_TEXT.newWorkday,

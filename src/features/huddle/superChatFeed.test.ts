@@ -143,17 +143,73 @@ describe('postsToConversations', () => {
       expect(conversation.thread.some((m) => m.id === 'evt-1:clock-out')).toBe(false);
     });
 
-    it("shows a shift's clock lines only in the workday it started in", () => {
-      const session = { startTime: SEP_29_0858, endTime: null, conversationId: 'day-1' };
-      const systemLines = (conversationId: string) =>
-        postsToConversations(
-          [makePost({ id: 'p', clockEventId: 'evt-1', conversationId, session })],
-          'person',
+    describe('in standups (#957)', () => {
+      const hex = (c: string) => c.repeat(24);
+      const iso = (ms: number) => new Date(ms).toISOString();
+      const SEP_29_0930 = localMs(2026, 9, 29, 9, 30);
+      const standup = (id: string, startedAt: string | null, closedAt: string | null) =>
+        ({
+          id,
+          teamId: 'team-1',
+          kind: 'workday',
+          displayLabel: null,
+          myLabel: null,
+          dateKey: '2026-09-29',
+          startedAt,
+          startedBy: startedAt ? 'user-priya' : null,
+          closedAt,
+        }) as HuddleConversation;
+      /** Clocked in at 8:58 with a plan, then a standup started at 9:30. */
+      const clockLines = (closedEarlier: HuddleConversation, endTime: number | null) => {
+        const topics = toConversationTopics([
+          closedEarlier,
+          standup(hex('b'), iso(SEP_29_0930), null),
+        ]);
+        const session = { startTime: SEP_29_0858, endTime };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+          makePost({
+            id: 'later',
+            clockEventId: 'evt-1',
+            conversationId: hex('b'),
+            session,
+            createdAt: iso(SEP_29_1032),
+          }),
+        ];
+        const threads = postsToConversations(
+          posts,
+          'conversation',
           VIEWER_MEMBER,
           NOW,
-        )[0].thread.filter((m) => m.type === 'system');
-      expect(systemLines('day-1')).toHaveLength(2);
-      expect(systemLines('day-2')).toHaveLength(0);
+          posts,
+          topics,
+        );
+        return (id: string) =>
+          threads
+            .find((c) => c.id === conversationThreadId(id))!
+            .thread.filter((m) => m.type === 'system' && /clocked/.test(m.text ?? ''))
+            .map((m) => m.text);
+      };
+
+      it('shows "clocked in" in the standup open then, "clocked out" in the one open later', () => {
+        const lines = clockLines(
+          standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)),
+          SEP_29_1032,
+        );
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
+        expect(lines(hex('b'))).toEqual(['You clocked out · 10:32 AM']);
+      });
+
+      it('shows "still clocked in" only in the open standup', () => {
+        const lines = clockLines(standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)), null);
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
+        expect(lines(hex('b'))).toEqual(['You are still clocked in · since 8:58 AM']);
+      });
+
+      it('shows every line in a day from before #866, which has no start time', () => {
+        const lines = clockLines(standup(hex('a'), null, iso(SEP_29_0930)), SEP_29_1032);
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM', 'You clocked out · 10:32 AM']);
+      });
     });
 
     it('says "is still clocked in" with the name for someone else', () => {
@@ -1263,18 +1319,13 @@ describe('where a post can go (the destination menu)', () => {
     168,
   );
 
-  it("follows the writer's running shift to its workday unless a thread of its own is open", () => {
-    // The shift's workday ended up closed (hex 2), the open one is hex 3. Reading
-    // the open workday still posts to the shift; a conversation or DM doesn't.
-    expect(postDestination('person:bob', topics, null, hex('2'))?.id).toBe(hex('2'));
-    expect(postDestination(conversationThreadId(hex('3')), topics, null, hex('2'))?.id).toBe(
-      hex('2'),
-    );
-    expect(postDestination(conversationThreadId(hex('5')), topics, null, hex('2'))?.id).toBe(
-      hex('5'),
-    );
-    expect(postDestination('person:bob', topics, hex('4'), hex('2'))?.id).toBe(hex('4'));
-    expect(postDestination('person:bob', topics, null, null)?.id).toBe(hex('3'));
+  it('posts to the open thread if it takes posts, else the open standup (#957)', () => {
+    // A closed standup inside the window (hex 2) still takes posts; one past it (hex 1) doesn't.
+    expect(postDestination(conversationThreadId(hex('2')), topics)?.id).toBe(hex('2'));
+    expect(postDestination(conversationThreadId(hex('1')), topics)?.id).toBe(hex('3'));
+    expect(postDestination(conversationThreadId(hex('5')), topics)?.id).toBe(hex('5'));
+    expect(postDestination('person:bob', topics)?.id).toBe(hex('3'));
+    expect(postDestination('person:bob', topics, hex('4'))?.id).toBe(hex('4'));
   });
 
   it('lists what takes posts: open workday, recent ones, then conversations and direct messages', () => {
