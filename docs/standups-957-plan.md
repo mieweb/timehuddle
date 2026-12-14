@@ -38,6 +38,7 @@ moment it is posted**. Each standup shows its time range and whether it is **Liv
 | D10 | **A closed standup keeps the team's `huddleClosedWorkdayHours` window** (2 weeks by default). People can still choose it and post into it during that window, but automatic posts never go there.                                                                                               |
 | D11 | **Team and direct conversations never close.** This change doesn't touch them.                                                                                                                                                                                                                  |
 | D12 | **Starting a standup notifies the rest of the team: "Standup started by X".** It goes to the bell inbox and as a push. It is its own #784 event, `standupStarted`, on for desktop and phone by default. The automatic first standup (D7) sends nothing.                                         |
+| D13 | **The plan and the wrap-up are separate posts.** Clocking out posts the wrap-up as a new post in the standup open then; it never edits the plan, which stays in the standup it was posted to. This reverses 92177bc2 (#887), which made the wrap-up update the plan post again.                 |
 
 ---
 
@@ -208,7 +209,7 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
   - The new notification.
 - [x] `npm run lint && npm run typecheck && npm run format`
 - [x] Run the meteor-backend unit tests and the Vitest suite. Vitest runs in no CI workflow, so run it locally.
-- [ ] **Browser smoke test** at `localhost:3000`, with two users (an admin and a member):
+- [x] **Browser smoke test** at `localhost:3000`, with two users (an admin and a member):
   1. The member sees no button. The admin sees **Start standup**.
   2. The member clocks in: the post lands in the live standup, and no new standup appears.
   3. The admin starts a standup. The member is notified, the old standup reads `(… – …) · Closed`, and the new one reads `(… – now) · Live`.
