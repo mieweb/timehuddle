@@ -199,10 +199,50 @@ export function toConversationTopics(
   };
 }
 
-/** The name a reader sees for a topic: theirs or its shared one, else a workday's date. */
+/** User-facing words for standups (#957). */
+export const STANDUP_TEXT = {
+  now: 'now',
+  live: 'Live',
+  closed: 'Closed',
+  start: 'Start standup',
+  startLabel: 'Start standup: closes the live standup and opens a new one for the team',
+  confirmTitle: 'Start another standup?',
+  confirmBody: (time: string) =>
+    `A standup started at ${time} today. Starting another closes it, and new posts and clock-ins go to the new one.`,
+  cancel: 'Cancel',
+  started: (title: string) => `Standup started: ${title}. The team was notified.`,
+} as const;
+
+/**
+ * When a standup ran: "9:30 AM – now" while open, "9:30 AM – 10:05 AM" once
+ * closed, naming the end's day when it closed on another date ("Mon 9:30 AM").
+ * Null for a team or direct conversation, or a day with no start time.
+ */
+export function standupRange(topic: HuddleConversation): string | null {
+  if (topic.kind !== 'workday' || !topic.startedAt) return null;
+  const from = Date.parse(topic.startedAt);
+  if (!topic.closedAt) return `${formatClockTime(from)} – ${STANDUP_TEXT.now}`;
+  const to = Date.parse(topic.closedAt);
+  const sameDay = localDateKey(to) === localDateKey(from);
+  const day = new Date(to).toLocaleDateString('en-US', { weekday: 'short' });
+  return `${formatClockTime(from)} – ${sameDay ? '' : `${day} `}${formatClockTime(to)}`;
+}
+
+/**
+ * The name a reader sees for a topic: theirs or its shared one, else a
+ * standup's date and time range ("Mon, Dec 14 (9:30 AM – now)", #957).
+ */
 export function topicTitle(topic: HuddleConversation): string {
   if (topic.displayLabel) return topic.displayLabel;
-  return topic.dateKey ? formatDayLabel(topic.dateKey) : THREAD_TEXT.conversation;
+  if (!topic.dateKey) return THREAD_TEXT.conversation;
+  const range = standupRange(topic);
+  return range ? `${formatDayLabel(topic.dateKey)} (${range})` : formatDayLabel(topic.dateKey);
+}
+
+/** A topic's title in the inbox: a standup's also says whether it is Live or Closed (#957). */
+export function inboxTitle(topic: HuddleConversation): string {
+  if (topic.kind !== 'workday') return topicTitle(topic);
+  return `${topicTitle(topic)} · ${topicIsOpen(topic) ? STANDUP_TEXT.live : STANDUP_TEXT.closed}`;
 }
 
 /** Whether new posts can go into `topic`. Only a workday ever closes. */
@@ -310,11 +350,11 @@ export const DESTINATION_TEXT = {
   to: (name: string) => `To: ${name}`,
   inTeam: (team: string, conversation: string) =>
     team ? `${team} › ${conversation}` : conversation,
-  newWorkday: 'a new workday',
+  newWorkday: 'a new standup',
   loading: 'Loading this conversation…',
   chooseWhere: 'Choose where to post',
   pickerLabel: (current: string) => `${current}. Choose where this post goes`,
-  groupWorkdays: 'Workdays',
+  groupWorkdays: 'Standups',
   groupConversations: 'Conversations',
   groupDirect: 'Direct messages',
   openWorkdayHint: 'Open',
@@ -322,7 +362,7 @@ export const DESTINATION_TEXT = {
   openIt: (name: string) => `Open ${name}`,
   closedBadge: 'Closed',
   closedBadgeLabel: (name: string) => `${name} is closed and no longer takes new posts.`,
-  lockedPlaceholder: 'This workday is closed. Choose where to post.',
+  lockedPlaceholder: 'This standup is closed. Choose where to post.',
   unresolved:
     "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
   closedWorkday: (open: string, dest: string) =>
@@ -438,7 +478,7 @@ const THREAD_TEXT = {
   allUpdates: 'All updates',
   conversation: 'Conversation',
   earlier: 'Earlier updates',
-  emptyWorkday: 'No updates yet in this workday. Share what you’re working on below.',
+  emptyWorkday: 'No updates yet in this standup. Share what you’re working on below.',
   emptyConversation: 'No posts yet. Say hello below.',
   scheduledHidden: '🔒 Only you can see this until it is sent',
 } as const;
@@ -457,7 +497,7 @@ function postAt(post: HuddlePost): string {
 const postTime = (post: HuddlePost) => new Date(postAt(post)).getTime();
 
 /** "YYYY-MM-DD" for the given epoch ms, based on the local calendar date. */
-function localDateKey(epochMs: number): string {
+export function localDateKey(epochMs: number): string {
   const d = new Date(epochMs);
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -478,7 +518,7 @@ function getPostDateKey(post: HuddlePost): string {
 }
 
 /** "8:58 AM" — local wall-clock time, matching the post timestamps in the feed. */
-function formatClockTime(epochMs: number): string {
+export function formatClockTime(epochMs: number): string {
   return formatTime(new Date(epochMs));
 }
 
@@ -755,7 +795,7 @@ function buildTitle(
       return THREAD_TEXT.allUpdates;
     case 'conversation': {
       const topic = topics?.byId.get(topicKeyFor(first, topics));
-      return topic ? topicTitle(topic) : THREAD_TEXT.earlier;
+      return topic ? inboxTitle(topic) : THREAD_TEXT.earlier;
     }
     case 'day':
       return formatDayLabel(getPostDateKey(first));
@@ -1073,7 +1113,7 @@ export function withTopicConversations(
     if (present.has(id) || !topicIsOpen(topic)) continue;
     const hint =
       topic.kind === 'workday' ? THREAD_TEXT.emptyWorkday : THREAD_TEXT.emptyConversation;
-    empty.push(emptyConversation(id, topicTitle(topic), viewer, hint, now));
+    empty.push(emptyConversation(id, inboxTitle(topic), viewer, hint, now));
   }
   return [...empty, ...conversations];
 }

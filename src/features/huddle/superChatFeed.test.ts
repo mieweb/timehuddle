@@ -16,6 +16,9 @@ import {
   toConversationTopics,
   topicIdOfThread,
   topicTitle,
+  inboxTitle,
+  standupRange,
+  formatClockTime,
   withTopicConversations,
   postDestination,
   reasonsPostWontShow,
@@ -1197,6 +1200,42 @@ describe('Conversation grouping (#866)', () => {
     expect(topicTitle(list[0])).toBe('Wed, Nov 11');
   });
 
+  describe('standup titles (#957)', () => {
+    const at = (h: number, m = 0, day = 14) => new Date(2026, 11, day, h, m).getTime();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const live = topic({
+      id: 'live',
+      dateKey: '2026-12-14',
+      startedAt: iso(at(9, 30)),
+      closedAt: null,
+    });
+    const closed = { ...live, closedAt: iso(at(10, 5)) };
+    const overnight = { ...live, closedAt: iso(at(1, 0, 15)) };
+
+    it('runs from the start to now while live, then to the close', () => {
+      expect(standupRange(live)).toBe(`${formatClockTime(at(9, 30))} – now`);
+      expect(standupRange(closed)).toBe(
+        `${formatClockTime(at(9, 30))} – ${formatClockTime(at(10, 5))}`,
+      );
+    });
+
+    it("names the end's day when it closed on another date", () => {
+      expect(standupRange(overnight)).toMatch(/^.+ – Tue .+$/);
+    });
+
+    it('has no range for a legacy workday or a team conversation', () => {
+      expect(standupRange(list[0])).toBeNull();
+      expect(standupRange(list[3])).toBeNull();
+    });
+
+    it('titles a standup with its day and range, and says Live or Closed in the inbox', () => {
+      expect(topicTitle(live)).toBe(`Mon, Dec 14 (${standupRange(live)})`);
+      expect(inboxTitle(live)).toBe(`${topicTitle(live)} · Live`);
+      expect(inboxTitle(closed)).toBe(`${topicTitle(closed)} · Closed`);
+      expect(inboxTitle(list[2])).toBe('Bob');
+    });
+  });
+
   it('round-trips a thread id and ignores other groupings', () => {
     expect(topicIdOfThread(conversationThreadId(DM))).toBe(DM);
     expect(topicIdOfThread('day:2026-11-11')).toBeNull();
@@ -1223,7 +1262,7 @@ describe('Conversation grouping (#866)', () => {
       topics,
     );
     const byId = new Map(convs.map((c) => [c.id, c]));
-    expect(byId.get(conversationThreadId(WED))?.title).toBe('Wed, Nov 11');
+    expect(byId.get(conversationThreadId(WED))?.title).toBe('Wed, Nov 11 · Closed');
     expect(byId.get(conversationThreadId(DM))?.title).toBe('Bob');
     expect(
       byId.get(conversationThreadId(WED))?.thread.filter((m) => m.type !== 'system'),

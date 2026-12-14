@@ -85,6 +85,7 @@ import {
 import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
 import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
+import { StartStandupButton } from '../features/huddle/StartStandupButton';
 import {
   isNoticeConversationId,
   NOTICE_TEXT,
@@ -201,7 +202,7 @@ const EDIT_MEDIA_LABELS = { removeAttachment: UPLOAD_TEXT.remove };
 
 const THREAD_BY_LABELS: Record<InboxGrouping, string> = {
   all: 'All',
-  conversation: 'Conversation',
+  conversation: 'Standup',
   session: 'Session',
   person: 'Author',
   ticket: 'Ticket',
@@ -789,6 +790,7 @@ export default function Huddle() {
     ready: topicsReady,
     failed: topicsFailed,
     refresh: refreshTopics,
+    canStartStandup,
   } = useConversationTopics(postingTeamId, activePosts, postWindowHours);
   // Pull-to-refresh reloads the conversations' names too: a rename by someone
   // else reaches no live feed.
@@ -1174,6 +1176,18 @@ export default function Huddle() {
         </div>
         {groupByDropdown}
       </ButtonGroup>
+      {scope === 'team' && postingTeamId && canStartStandup && (
+        <StartStandupButton
+          teamId={postingTeamId}
+          topics={topics}
+          onStarted={(standup) => void openTopic(standup.id)}
+          onError={(err) =>
+            setInboxError(
+              composerErrorMessage(err, 'Could not start the standup. Please try again.'),
+            )
+          }
+        />
+      )}
       {searchQuery.trim() && conversations.length === 0 && (
         <Text as="p" variant="muted" size="xs" role="status">
           No matching posts

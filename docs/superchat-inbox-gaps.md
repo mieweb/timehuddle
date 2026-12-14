@@ -98,6 +98,7 @@ Priority: **P1** blocks the Huddle rollout · **P2** needed for parity with the 
 | 1.17 | A slot after the last conversation, for a "load older" control or end-of-list marker                                                                     | ✅ **Built on the PR branch** (`listFooter`); Huddle loads the previous 30 days when it scrolls into view (#635)                                                             | P1       |
 | 1.18 | On a phone, open straight into a conversation rather than the list                                                                                       | ✅ **Built on the PR branch** (`defaultMobileView`); Huddle opens on Today, and the back arrow still reaches the list (#635)                                                 | P1       |
 | 1.19 | A marker on a row for a mention (an **@** beside the unread badge), set per conversation                                                                 | ❌ Rows take only a numeric `unread`, so the Huddle notification topics (#914) show the count without the **@**                                                              | P3       |
+| 1.20 | A Live / Closed state on a standup row and in its thread header (#957)                                                                                   | ❌ `SuperChatConversation` takes only a string `title`, so Huddle appends " · Live" or " · Closed" to the title text instead of a `Badge` (see 1.3)                          | P2       |
 
 ### 2. Thread Header
 

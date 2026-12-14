@@ -179,7 +179,7 @@ test.describe('Huddle conversation topics', () => {
     cleanup.posts.push(seeded.postId);
 
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     await page
       .getByRole('button', { name: /Mon, Jan 5/ })
       .first()
@@ -281,7 +281,7 @@ test.describe('Huddle conversation topics', () => {
     cleanup.posts.push(seeded.postId);
 
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     await page
       .getByRole('button', { name: /Tue, Jan 6/ })
       .first()
@@ -308,7 +308,7 @@ test.describe('Huddle conversation topics', () => {
     page,
   }) => {
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     // Conversation grouping opens the open workday.
     const draft = uniqueToken('mid-draft');
     await inboxComposer(page).fill(draft);
@@ -317,7 +317,7 @@ test.describe('Huddle conversation topics', () => {
     cleanup.conversations.push(await startNextHuddleElsewhere(teamId, 21 * 24));
     await sendFromInbox(page);
 
-    await expect(page.getByText(/That workday closed and no longer takes new posts/)).toBeVisible({
+    await expect(page.getByText(/That standup closed and no longer takes new posts/)).toBeVisible({
       timeout: 20000,
     });
     await expect(inboxComposer(page)).toHaveValue(draft);

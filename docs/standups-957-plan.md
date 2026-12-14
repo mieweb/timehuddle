@@ -173,31 +173,31 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
 
 ### M5 — Client: Standups Name, Time Range, Live/Closed, Start Button
 
-- [ ] **`superChatFeed.ts` copy** (D1):
+- [x] **`superChatFeed.ts` copy** (D1):
   - `groupWorkdays: 'Standups'`
-- [ ] **`Huddle.tsx` `THREAD_BY_LABELS`: `conversation: 'Standup'`** (D1). Only the label changes: the `conversation` key, the stored preference and `?` URL values stay. Its description already says "Stand-up to stand-up threads…"; keep it free of another option's label (e2e picks menu items by name), and update e2e tests that click "Conversation".
+- [x] **`Huddle.tsx` `THREAD_BY_LABELS`: `conversation: 'Standup'`** (D1). Only the label changes: the `conversation` key, the stored preference and `?` URL values stay. Its description already says "Stand-up to stand-up threads…"; keep it free of another option's label (e2e picks menu items by name), and update e2e tests that click "Conversation".
   - `newWorkday: 'a new standup'`
   - `lockedPlaceholder: 'This standup is closed. Choose where to post.'`
   - `emptyWorkday: 'No updates yet in this standup. …'`
   - Add `live: 'Live'`, `closed: 'Closed'`, `startStandup: 'Start standup'`, `startAnother: (time) => \`A standup started at ${time}. Start another?\``, and `standupStarted: 'Standup started'` for the live region.
-- [ ] **`settingsCopy.ts`: reword the three closed-window strings** from "workday" to "standup".
-- [ ] **`superChatFeed.ts` `topicTitle`** (D2):
+- [x] **`settingsCopy.ts`: reword the three closed-window strings** from "workday" to "standup".
+- [x] **`superChatFeed.ts` `topicTitle`** (D2):
   - A workday with `startedAt` reads `"{day} ({start} – {end or 'now'})"`.
   - Reuse `formatDayLabel` and `formatClockTime`, and add the end's day when its date differs.
   - Every place that names a standup (inbox, picker, composer, closed note) picks this up, and it tells apart two standups on the same day.
-- [ ] **The inbox row title appends `· Live` or `· Closed`** for workdays. This happens where `conversations` are built from topics, which is the only place that needs the state.
-- [ ] **`api.ts`:**
+- [x] **The inbox row title appends `· Live` or `· Closed`** for workdays. This happens where `conversations` are built from topics, which is the only place that needs the state.
+- [x] **`api.ts`:**
   - Add `startStandup(teamId)` → `wormholeCall('huddle.startWorkday', { teamId, dateKey: localDateKey(now) })`. The REST route is already exposed in `main.js`.
   - `listConversations` returns `canStartStandup`.
-- [ ] **`useConversationTopics.ts`: expose `canStartStandup`.**
-- [ ] **`Huddle.tsx`: add a `Start standup` button** from `@mieweb/ui` to `inboxControls`, which is already portaled into the inbox header.
+- [x] **`useConversationTopics.ts`: expose `canStartStandup`.**
+- [x] **`Huddle.tsx`: add a `Start standup` button** from `@mieweb/ui` to `inboxControls`, which is already portaled into the inbox header.
   - It shows only when `canStartStandup` is true.
   - It has an `aria-label`, and is disabled while the request runs.
   - If the open standup started today, it asks first. Reuse the existing confirm-prompt pattern (`elsewherePrompt` / `ScheduleDialog` style, an `@mieweb/ui` modal); don't add a new dialog component.
   - On success it opens the new standup's thread and announces "Standup started" in the page's existing `aria-live` region.
-- [ ] **Errors:** a `forbidden` error appears in `ComposerError`, using the server's message.
-- [ ] **Check** that this needs no change to `DestinationPicker.tsx`, which already groups by `kind`.
-- [ ] Commit: "Rename workdays to Standups and let admins start one from the inbox"
+- [x] **Errors:** a `forbidden` error appears in `ComposerError`, using the server's message.
+- [x] **Check** that this needs no change to `DestinationPicker.tsx`, which already groups by `kind`.
+- [x] Commit: "Rename workdays to Standups and let admins start one from the inbox"
 
 ### M6 — Release Note and Hand-off
 

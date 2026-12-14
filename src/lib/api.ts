@@ -1564,7 +1564,14 @@ export const huddleApi = {
 
   /** The conversations I can see on a team (#866), each with the name I see. */
   listConversations: (teamId: string) =>
-    wormholeCall<{ conversations: HuddleConversation[] }>('huddle.conversations.list', { teamId }),
+    wormholeCall<{ conversations: HuddleConversation[]; canStartStandup?: boolean }>(
+      'huddle.conversations.list',
+      { teamId },
+    ),
+
+  /** Start a new standup on a team (#957); team admins only. `dateKey` is today's local date. */
+  startStandup: (teamId: string, dateKey: string) =>
+    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
 
   /** Create a team conversation, or open (creating if needed) a direct one. */
   createConversation: (params: {

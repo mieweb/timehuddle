@@ -48,7 +48,7 @@ describe('DestinationPicker', () => {
   it('lists every conversation that takes posts, grouped, with when a closed workday stops', async () => {
     renderPicker();
     await userEvent.click(screen.getByRole('button', { name: /Choose where this post goes/ }));
-    expect(screen.getByText('Workdays')).toBeTruthy();
+    expect(screen.getByText('Standups')).toBeTruthy();
     expect(screen.getByText('Conversations')).toBeTruthy();
     expect(screen.getByText('Direct messages')).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /Release planning/ })).toBeTruthy();

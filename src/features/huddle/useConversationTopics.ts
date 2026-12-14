@@ -22,9 +22,12 @@ export function useConversationTopics(
   topics: ConversationTopics;
   ready: boolean;
   failed: boolean;
+  /** Whether I may start a standup on this team (#957). */
+  canStartStandup: boolean;
   refresh: () => Promise<void>;
 } {
   const [conversations, setConversations] = useState<HuddleConversation[]>([]);
+  const [canStartStandup, setCanStartStandup] = useState(false);
   // The team the list was last loaded for; until then a post can't be "unknown".
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   // Whether the last load failed: nothing can be called "unknown" then, and the list is asked for again.
@@ -38,12 +41,15 @@ export function useConversationTopics(
   const refresh = useCallback(async () => {
     if (!teamId) {
       setConversations([]);
+      setCanStartStandup(false);
       return;
     }
     try {
-      const { conversations: list } = await huddleApi.listConversations(teamId);
+      const { conversations: list, canStartStandup: canStart } =
+        await huddleApi.listConversations(teamId);
       if (teamRef.current !== teamId) return;
       setConversations(list);
+      setCanStartStandup(!!canStart);
       setLoadedFor(teamId);
       failedRef.current = null;
       setFailedFor(null);
@@ -59,6 +65,7 @@ export function useConversationTopics(
 
   useEffect(() => {
     setConversations([]);
+    setCanStartStandup(false);
     setLoadedFor(null);
     failedRef.current = null;
     setFailedFor(null);
@@ -104,6 +111,7 @@ export function useConversationTopics(
     topics,
     ready: !!teamId && loadedFor === teamId,
     failed: !!teamId && failedFor === teamId,
+    canStartStandup: !!teamId && loadedFor === teamId && canStartStandup,
     refresh,
   };
 }
