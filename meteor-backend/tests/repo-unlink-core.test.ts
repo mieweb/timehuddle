@@ -53,6 +53,14 @@ describe('a stored line of text', () => {
     ).toBe('Ada assigned you "#482" in #482');
   });
 
+  it('loses a whole title that holds the issue address, whatever the order given', () => {
+    const address = 'https://github.com/acme/payroll/issues/482';
+    const title = `Investigate ${address} for SecretClient`;
+    expect(textWithout(`Ada assigned you "${title}"`, [address, title], '#482')).toBe(
+      'Ada assigned you "#482"',
+    );
+  });
+
   it('treats a title as plain text, not a pattern', () => {
     expect(textWithout('Fix (a+b) — 2026-12-10', ['Fix (a+b)'], '#3')).toBe('#3 — 2026-12-10');
   });

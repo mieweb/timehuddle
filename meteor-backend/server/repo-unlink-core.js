@@ -42,11 +42,14 @@ export function labelWithout(label, name) {
   return at === -1 ? name : `${name}${text.slice(at)}`;
 }
 
-/** `text` with each of `secrets` (a title, a repository name) replaced by `name`. */
+/**
+ * `text` with each of `secrets` (a title, a repository name, an issue address)
+ * replaced by `name`, in one pass, longest first: a title that holds the issue
+ * address goes whole, instead of the address going first and leaving the
+ * rest of the title behind.
+ */
 export function textWithout(text, secrets, name) {
-  let result = String(text ?? '');
-  for (const secret of secrets) {
-    if (secret) result = result.replace(new RegExp(escapeRegExp(secret), 'g'), name);
-  }
-  return result;
+  const found = [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!found.length) return String(text ?? '');
+  return String(text ?? '').replace(new RegExp(found.map(escapeRegExp).join('|'), 'g'), name);
 }
