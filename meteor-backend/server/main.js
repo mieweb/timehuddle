@@ -1649,7 +1649,7 @@ Meteor.startup(async () => {
         teamId: { type: 'string' },
         planPostId: { type: 'string', description: 'Link this plan post to the new session' },
         at: { type: 'number', description: 'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old' },
-        dateKey: { type: 'string', description: 'Ignored since #957 (clocking in no longer starts a standup); still accepted from older apps' },
+        dateKey: { type: 'string', description: "The local date; dates the team's first standup when this is the team's first clock-in (#957). A later clock-in never opens or closes one" },
       },
       required: ['teamId'],
     },

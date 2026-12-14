@@ -56,6 +56,7 @@ import { endSnoozeUntilClockIn } from './notification-prefs';
 import { deleteNotifications } from './push';
 import { emitActivity, ActivityType } from './activity-core';
 import { huddleUrl } from './huddle-url-core';
+import { openFirstStandup } from './conversations';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
 import {
   scheduleClockJobs,
@@ -337,9 +338,9 @@ Meteor.methods({
    * A `dateKey` older apps still send is ignored: clocking in no longer
    * starts a standup (#957).
    */
-  async 'clock.start'({ teamId, planPostId, at } = {}) {
+  async 'clock.start'({ teamId, planPostId, at, dateKey } = {}) {
     const identity = await requireIdentity(this);
-    return clockStart(identity.userId, { teamId, planPostId, at });
+    return clockStart(identity.userId, { teamId, planPostId, at, dateKey });
   },
 
   /**
@@ -845,7 +846,7 @@ Meteor.publish('clock.liveForUser', async function (targetUserId) {
  */
 export async function clockStart(
   userId,
-  { teamId, planPostId, reuseOpen = false, at } = {}
+  { teamId, planPostId, reuseOpen = false, at, dateKey } = {}
 ) {
   const team = await findUserTeam(userId, teamId);
   if (!team) throw new Meteor.Error('forbidden', 'Not a member of this team');
@@ -933,6 +934,8 @@ export async function clockStart(
 
   // Clocking in never opens or closes a standup (#957): only a person starts
   // one. The plan, like every post, went to the standup open when it was posted.
+  // The one exception is a team's very first clock-in, which opens its first.
+  await openFirstStandup(teamId, { dateKey, at: new Date(now) });
   const pub = toPublicClockEvent(created, []);
 
   // Schedule 4h break reminder + 7h45m shift-end reminder.

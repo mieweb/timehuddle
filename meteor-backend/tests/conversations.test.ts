@@ -64,6 +64,21 @@ beforeAll(async () => {
   teamId = teamDoc._id.toHexString();
 });
 
+/** Yesterday's standup, started long enough ago that today's start isn't a double press. */
+async function startedYesterday() {
+  const started = await startWorkday(shiftDay(today(), -1));
+  if (started.ok) await ageStandup(started.result.id);
+  return started;
+}
+
+/** Moves a standup's start back two minutes, past the double-press guard. */
+async function ageStandup(id: string) {
+  const db = await getDb();
+  await db
+    .collection('huddleConversations')
+    .updateOne({ _id: new ObjectId(id) }, { $set: { startedAt: new Date(Date.now() - 120_000) } });
+}
+
 // Each test starts with no conversations and no posts in the team.
 beforeEach(async () => {
   const db = await getDb();
@@ -136,7 +151,7 @@ describe('workdays run from one huddle start to the next', () => {
   });
 
   it("starting the next huddle closes the previous workday and opens one for the starter's date", async () => {
-    const first = await startWorkday(shiftDay(today(), -1));
+    const first = await startedYesterday();
     const second = await startWorkday(today());
     expect(second.ok).toBe(true);
     expect(second.result.id).not.toBe(first.result.id);
@@ -154,6 +169,34 @@ describe('workdays run from one huddle start to the next', () => {
     const again = await startWorkday();
     expect(again.result.id).toBe(first.result.id);
     expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  it('a second start within a minute is guarded whatever date it carries (two time zones)', async () => {
+    const first = await startWorkday(today());
+    const again = await startWorkday(shiftDay(today(), 1));
+    expect(again.result.id).toBe(first.result.id);
+    expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  it('a later start the same day leaves an adopted legacy day closed, opening a new one', async () => {
+    const db = await getDb();
+    const legacyId = new ObjectId();
+    await db.collection('huddleConversations').insertOne({
+      _id: legacyId,
+      teamId,
+      kind: 'workday',
+      dateKey: today(),
+      legacy: true,
+      createdAt: new Date(),
+    });
+    const adopted = await startWorkday();
+    expect(adopted.result.id).toBe(legacyId.toHexString());
+    await ageStandup(adopted.result.id);
+    const next = await startWorkday();
+    expect(next.result.id).not.toBe(legacyId.toHexString());
+    const legacy = await db.collection('huddleConversations').findOne({ _id: legacyId });
+    expect(legacy!.closedAt).toBeTruthy();
+    expect(legacy!.open).toBeUndefined();
   });
 
   it('a later start the same day closes the standup and opens another (#957)', async () => {
@@ -188,7 +231,7 @@ describe('workdays run from one huddle start to the next', () => {
     });
 
     it("the first clock-in of a new date leaves yesterday's standup open, with the plan in it", async () => {
-      const previous = await startWorkday(shiftDay(today(), -1));
+      const previous = await startedYesterday();
       const plan = await createPost({ content: { text: 'Plan', mentions: [] } });
       expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
 
@@ -198,13 +241,29 @@ describe('workdays run from one huddle start to the next', () => {
       expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
     });
 
-    it('opens no standup when none is open', async () => {
+    it("a team's first clock-in opens its first standup, and tells nobody (D7)", async () => {
+      expect((await clockIn()).ok).toBe(true);
+      const open = await openWorkdays();
+      expect(open).toHaveLength(1);
+      expect(open[0]).toMatchObject({ dateKey: today(), startedBy: null });
+      const db = await getDb();
+      expect(
+        await db.collection('notifications').countDocuments({ 'data.type': 'standup-started', 'data.teamId': teamId }),
+      ).toBe(0);
+    });
+
+    it('a later clock-in with no standup open opens none: only the first ever does', async () => {
+      const first = await startWorkday();
+      const db = await getDb();
+      await db
+        .collection('huddleConversations')
+        .updateOne({ _id: new ObjectId(first.result.id) }, { $set: { closedAt: new Date() }, $unset: { open: '' } });
       expect((await clockIn()).ok).toBe(true);
       expect(await openWorkdays()).toHaveLength(0);
     });
 
     it('still clocks in, and starts nothing, with no date or any date', async () => {
-      const previous = await startWorkday(shiftDay(today(), -1));
+      const previous = await startedYesterday();
       expect((await clockIn({ dateKey: undefined })).ok).toBe(true);
       expect((await clockIn({ dateKey: '2099-01-01' })).ok).toBe(true);
       const open = await openWorkdays();
@@ -214,7 +273,7 @@ describe('workdays run from one huddle start to the next', () => {
   });
 
   it('two people starting at the same moment end with one open workday (R1)', async () => {
-    await startWorkday(shiftDay(today(), -1));
+    await startedYesterday();
     const results = await Promise.all([startWorkday(), startWorkday(), startWorkday()]);
     expect(results.every((r) => r.ok)).toBe(true);
     expect(new Set(results.map((r) => r.result.id)).size).toBe(1);
@@ -230,7 +289,7 @@ describe('workdays run from one huddle start to the next', () => {
   });
 
   it('posts racing a huddle start end in the old or the new workday, with one open (R2)', async () => {
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     // Posts sent from a device whose date is still yesterday, so one that lands
     // between the close and the open would open a workday dated yesterday.
     const [started, ...posts] = await Promise.all([
@@ -251,7 +310,7 @@ describe('workdays run from one huddle start to the next', () => {
   });
 
   it("refuses a dateKey that isn't a nearby real date, or is before the open workday (R9)", async () => {
-    await startWorkday(today());
+    await ageStandup((await startWorkday(today())).result.id);
     for (const dateKey of ['Nov 12', '2026-02-30', shiftDay(today(), -5), shiftDay(today(), -1)]) {
       const res = await startWorkday(dateKey);
       expect(res.ok).toBe(false);
@@ -320,8 +379,8 @@ describe('workdays run from one huddle start to the next', () => {
         db.collection('notifications').find({ userId, 'data.type': 'standup-started', 'data.teamId': teamId }).toArray();
       await db.collection('notifications').deleteMany({ 'data.type': 'standup-started', 'data.teamId': teamId });
 
-      const started = await startWorkday();
-      await startWorkday(); // a double press: the same standup
+      // A double press, both in flight at once: one standup, announced once.
+      const [started] = await Promise.all([startWorkday(), startWorkday()]);
       let received: Awaited<ReturnType<typeof notices>> = [];
       for (let i = 0; i < 20 && received.length === 0; i++) {
         await new Promise((r) => setTimeout(r, 100));
@@ -398,7 +457,7 @@ describe('which posts join the shift (#866)', () => {
   });
 
   it("a post into a closed standup doesn't: its clock lines would follow it into that thread", async () => {
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     await clockedInEvent();
     await startWorkday(today());
     const res = await createPost({ conversationId: old.result.id });
@@ -436,7 +495,7 @@ describe("a shift's posts go to the standup open when they are posted (#957)", (
 
   /** Clock in during one standup (with a plan), then let an admin start the next. */
   async function standupAfterClockIn() {
-    const before = await startWorkday(shiftDay(today(), -1));
+    const before = await startedYesterday();
     const plan = await createPost({ content: { text: 'Plan', mentions: [] } });
     const shift = await wormhole<{ id: string }>('clock.start', { teamId, planPostId: plan.result.id }, authorJwt);
     expect(shift.ok).toBe(true);
@@ -494,7 +553,7 @@ describe('posting to a closed workday (the team window)', () => {
   afterAll(() => setWindowHours(null));
 
   it('a workday that just closed still takes the composer\'s post, two weeks by default', async () => {
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     await startWorkday(today());
     const res = await createPost({ conversationId: old.result.id });
     expect(res.ok).toBe(true);
@@ -503,7 +562,7 @@ describe('posting to a closed workday (the team window)', () => {
 
   it('refuses a workday closed longer ago than the team allows', async () => {
     await setWindowHours(48);
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     await startWorkday(today());
     await closedHoursAgo(old.result.id, 72);
     const res = await createPost({ conversationId: old.result.id });
@@ -513,7 +572,7 @@ describe('posting to a closed workday (the team window)', () => {
 
   it('takes it again when the team allows a week', async () => {
     await setWindowHours(168);
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     await startWorkday(today());
     await closedHoursAgo(old.result.id, 72);
     const res = await createPost({ conversationId: old.result.id });
@@ -522,7 +581,7 @@ describe('posting to a closed workday (the team window)', () => {
   });
 
   it('sends a server-side post to the open workday, whatever the window', async () => {
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     const open = await startWorkday(today());
     const res = await createPost();
     expect((await storedPost(res.result.id)).conversationId).toBe(open.result.id);
@@ -532,7 +591,7 @@ describe('posting to a closed workday (the team window)', () => {
 
 describe('posting to a named conversation', () => {
   it('the composer is refused a workday closed past the window (R5)', async () => {
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     await startWorkday(today());
     await closedHoursAgo(old.result.id, 24 * 20);
     const res = await fetch(`${METEOR_URL}/api/huddle_createPost`, {
@@ -576,7 +635,7 @@ describe('posting to a named conversation', () => {
   });
 
   it('a wrap-up still lands on a plan in a closed workday (row 9)', async () => {
-    const old = await startWorkday(shiftDay(today(), -1));
+    const old = await startedYesterday();
     const plan = await createPost({ conversationId: old.result.id });
     await startWorkday(today());
     const res = await wormhole(
@@ -593,7 +652,7 @@ describe('posting to a named conversation', () => {
 
 describe('scheduled posts', () => {
   it('join the workday open at delivery, not the one open when scheduled (rows 13, 15; R11)', async () => {
-    await startWorkday(shiftDay(today(), -1));
+    await startedYesterday();
     const deliverAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const scheduled = await createPost({ deliverAt });
     expect(scheduled.ok).toBe(true);

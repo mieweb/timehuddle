@@ -122,16 +122,23 @@ export function findOpenWorkday(teamId) {
  * @param {string | null} startedBy  null when a post opened it
  */
 export async function openWorkday(teamId, dateKey, startedBy) {
+  return (await openWorkdayOwned(teamId, dateKey, startedBy)).workday;
+}
+
+/** openWorkday, also saying whether this call opened it (`opened`) or found another's. */
+async function openWorkdayOwned(teamId, dateKey, startedBy) {
   const conversations = conversationsCollection();
   const now = new Date();
   const opened = { open: true, closedAt: null, startedAt: now, startedBy };
   try {
+    // Only a legacy day never started: one a start already adopted and a later
+    // start closed (#957 allows several a day) stays closed as it was.
     const reopened = await conversations.findOneAndUpdate(
-      { teamId: String(teamId), kind: 'workday', legacy: true, dateKey, open: { $ne: true } },
+      { teamId: String(teamId), kind: 'workday', legacy: true, dateKey, open: { $ne: true }, startedAt: null },
       { $set: opened },
       { returnDocument: 'after' },
     );
-    if (reopened) return reopened;
+    if (reopened) return { workday: reopened, opened: true };
     const row = {
       _id: new ObjectId(),
       teamId: String(teamId),
@@ -142,11 +149,11 @@ export async function openWorkday(teamId, dateKey, startedBy) {
       createdAt: now,
     };
     await conversations.insertOne(row);
-    return row;
+    return { workday: row, opened: true };
   } catch (err) {
     if (!isDuplicateKey(err)) throw err;
     const winner = await findOpenWorkday(teamId);
-    if (winner) return winner;
+    if (winner) return { workday: winner, opened: false };
     throw err;
   }
 }
@@ -162,30 +169,49 @@ async function closeWorkday(workday, now = new Date()) {
 /**
  * Start the team's standup: close the open workday and open one for `dateKey`.
  * A team may start more than one a day (#957); a start within RESTART_GUARD_MS
- * of a person's start returns that standup, so a double press makes one.
+ * of a person's start returns that standup, whatever date it carries (two
+ * admins in different time zones), so a double press makes one.
  * Who may start one is the caller's to check (userRunsTeam).
+ *
+ * @returns {Promise<{ workday: object, started: boolean }>} `started` only for
+ *   the one request that opened it, so only that one announces it.
  */
 export async function startWorkday(userId, team, dateKey) {
   const teamId = String(team._id);
   const now = new Date();
   const current = await findOpenWorkday(teamId);
+  if (isFreshStart(current, now)) return { workday: current, started: false };
   const error = checkStartDateKey(dateKey, current?.dateKey ?? null, now);
   if (error) throw new Meteor.Error('bad-request', error);
-  // A double press sends the same date; a start for a later date is a new day.
-  if (current?.dateKey === dateKey && isFreshStart(current, now)) return current;
   if (current) await closeWorkday(current);
-  const workday = await openWorkday(teamId, dateKey, userId);
+  const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId);
   if (workday.startedBy === null) {
     // A post opened this one in the moment between our close and open (#866 R2):
-    // it is the new workday, so it takes the starter's date and name.
+    // it is the new workday, so the first start to claim it takes its date and name.
     const startedAt = new Date();
-    await conversationsCollection().updateOne(
+    const claimed = await conversationsCollection().updateOne(
       { _id: workday._id, startedBy: null },
       { $set: { startedBy: userId, startedAt, dateKey } },
     );
-    return { ...workday, startedBy: userId, startedAt, dateKey };
+    if (claimed.modifiedCount === 0) {
+      return { workday: (await findOpenWorkday(teamId)) ?? workday, started: false };
+    }
+    return { workday: { ...workday, startedBy: userId, startedAt, dateKey }, started: true };
   }
-  return workday;
+  return { workday, started: opened };
+}
+
+/**
+ * A team's first standup, opened by its first clock-in (#957 D7): only when the
+ * team has never had one, so a clock-in never opens or closes a later one. It
+ * is nobody's start, so nobody is told.
+ */
+export async function openFirstStandup(teamId, { dateKey, at = new Date() } = {}) {
+  const any = await conversationsCollection().findOne(
+    { teamId: String(teamId), kind: 'workday' },
+    { projection: { _id: 1 } },
+  );
+  if (!any) await currentWorkday(String(teamId), { postDate: dateKey, at });
 }
 
 /**
@@ -445,10 +471,10 @@ Meteor.methods({
     if (!(await userRunsTeam(team, identity.userId))) {
       throw new Meteor.Error('forbidden', 'Only team admins can start a standup');
     }
-    const workday = await startWorkday(identity.userId, team, dateKey);
-    // Only the start that opened it notifies: a double press returns the same
-    // standup, and each person hears about one standup once.
-    if (workday.startedBy === identity.userId) {
+    const { workday, started } = await startWorkday(identity.userId, team, dateKey);
+    // Only the request that opened it notifies: a double press or a retry
+    // returns the same standup, and each person hears about it once.
+    if (started) {
       notifyStandupStarted(team, identity.userId, workday).catch((err) =>
         console.error('[huddle] could not announce the standup:', err),
       );
