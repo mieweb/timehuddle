@@ -8,6 +8,11 @@ vi.mock('@lib/api', () => ({
   huddleApi: { listConversations: (id: string) => listConversations(id) },
 }));
 
+const inbox = vi.hoisted(() => ({ notifications: [] as unknown[] }));
+vi.mock('../notifications/NotificationInboxContext', () => ({
+  useNotificationInbox: () => inbox,
+}));
+
 import { useConversationTopics } from './useConversationTopics';
 
 const workday = {
@@ -45,6 +50,21 @@ describe('useConversationTopics', () => {
     await waitFor(() => expect(result.current.failed).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(listConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again when "Standup started" names a standup it does not have (#957)', async () => {
+    const started = { ...workday, id: 'b'.repeat(24) };
+    listConversations.mockResolvedValueOnce({ conversations: [workday] });
+    listConversations.mockResolvedValue({ conversations: [workday, started] });
+    const posts: HuddlePost[] = [];
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', posts));
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(1));
+    inbox.notifications = [
+      { id: 'n1', data: { type: 'standup-started', teamId: 't1', conversationId: started.id } },
+    ];
+    rerender();
+    await waitFor(() => expect(result.current.topics.byId.has(started.id)).toBe(true));
+    inbox.notifications = [];
   });
 
   it('reloads the list when the page is shown again, so a rename elsewhere arrives', async () => {

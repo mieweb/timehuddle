@@ -1519,23 +1519,25 @@ export default function Huddle() {
     // Stamped once: the post's Day thread, even if midnight passes while it sends.
     const postDate = toDateString(sendSchedule?.deliverAt ?? new Date());
     // Posting from a conversation thread posts into that conversation (#866).
-    // Where it goes is named explicitly, never left to the server, so a
-    // workday that closed while this was typed is refused and explained
-    // rather than the post moving silently (#866 R5). A scheduled post bound
-    // for a workday names none: its workday is the one open when it is
-    // delivered.
+    // Where it goes is named explicitly, so a standup that closed past the
+    // team's window while this was typed is refused and explained rather than
+    // the post moving silently (#866 R5). The open standup is the exception:
+    // a post bound for it names none, so the server puts it in whichever is
+    // open now (#957 D8) even if this list missed a newer start; the landing
+    // below then opens that one. A scheduled post names none for the same
+    // reason: its standup is the one open when it is delivered.
     // A workday that no longer takes posts has none to give until one is picked.
     if (!explicitDestination && isThreadLocked(conversationId, topics)) {
       setInboxError(DESTINATION_TEXT.lockedPlaceholder);
       throw new Error(DESTINATION_TEXT.lockedPlaceholder);
     }
     const destination = postDestination(conversationId, topics, explicitDestination?.id);
-    // A scheduled post bound for the open workday names none: it joins whichever
-    // is open when it is delivered.
-    const postTopicId =
-      destination && !(sendSchedule && destination.id === topics.openWorkdayId)
-        ? destination.id
-        : null;
+    // A post bound for the open standup names none unless the writer picked it:
+    // it joins whichever is open when it is posted, or for a scheduled one,
+    // delivered.
+    const toOpenStandup =
+      destination?.id === topics.openWorkdayId && (!!sendSchedule || !explicitDestination);
+    const postTopicId = destination && !toOpenStandup ? destination.id : null;
     // Warn before sending a post that won't show in the thread being read.
     // Cancelling rejects, so SuperChat puts the draft back. A destination the
     // writer picked is the decision, so it isn't asked about; but the post

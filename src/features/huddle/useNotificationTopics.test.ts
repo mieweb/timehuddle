@@ -122,6 +122,15 @@ describe('useNotificationTopics', () => {
     expect(result.current.conversations[0].unread).toBe(1);
   });
 
+  it('counts "Standup started" on its standup, though no post of it is loaded (#957)', () => {
+    const started = note({ type: 'standup-started', conversationId: 'abc' });
+    inbox.notifications = [started];
+    const { result } = render({ conversations: [workday('conversation:abc', [])] });
+    expect(result.current.conversations[0].unread).toBe(1);
+    result.current.markConversationRead('conversation:abc');
+    expect(inbox.markRead).toHaveBeenCalledWith([started.id]);
+  });
+
   it('marks a conversation’s unread notifications read in one call when it is opened', () => {
     const a = note({ type: 'huddle-post', postId: 'p1' });
     const b = note({ type: 'huddle-mention', postId: 'p1' });

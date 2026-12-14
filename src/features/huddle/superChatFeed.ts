@@ -634,13 +634,28 @@ interface StandupSpan {
  * one (#957). Null for a team or direct conversation, and for a day from before
  * #866 with no start time, whose clock lines all show as before.
  */
-export function standupSpan(topic: HuddleConversation | null | undefined): StandupSpan | null {
+export function standupSpan(
+  topic: HuddleConversation | null | undefined,
+  topics?: ConversationTopics,
+): StandupSpan | null {
   if (topic?.kind !== 'workday' || !topic.startedAt) return null;
+  const from = Date.parse(topic.startedAt);
+  // A team's first standup opens with its first post or clock-in, a moment
+  // after the clock-in was pressed: it holds everything before it too.
+  const first =
+    !topic.startedBy &&
+    ![...(topics?.byId.values() ?? [])].some(
+      (t) => t.kind === 'workday' && t.startedAt && Date.parse(t.startedAt) < from,
+    );
   return {
-    from: Date.parse(topic.startedAt),
+    from: first ? -Infinity : from,
     to: topic.closedAt ? Date.parse(topic.closedAt) : Infinity,
   };
 }
+
+/** Whether any of `session`'s clock lines falls in `span`. */
+const sessionInSpan = (session: SessionInfo, span: StandupSpan, now: number) =>
+  session.startTime < span.to && (session.endTime ?? now) >= span.from;
 
 const inSpan = (span: StandupSpan | null, at: number) => !span || (at >= span.from && at < span.to);
 
@@ -857,10 +872,29 @@ export function postsToConversations(
     if (bucket) bucket.push(post);
     else groups.set(key, [post]);
   }
+  // A standup shows every clock line in its span (#957 D9), whoever's posts
+  // the session's are in: someone clocked in before it started, who clocks
+  // out or is still in with nothing posted there, still shows there. So a
+  // standup with clock lines and no posts gets a thread too.
+  const spanOf = (key: string) =>
+    threadBy === 'conversation' ? standupSpan(topics?.byId.get(key), topics) : null;
+  const allSessions = threadBy === 'conversation' ? collectSessions(sessionContext) : [];
+  for (const topic of topics?.byId.values() ?? []) {
+    const span = threadBy === 'conversation' ? standupSpan(topic, topics) : null;
+    if (span && !groups.has(topic.id) && allSessions.some((s) => sessionInSpan(s, span, now))) {
+      groups.set(topic.id, []);
+    }
+  }
 
   const conversations: SuperChatConversation[] = [];
   for (const [key, groupPosts] of groups) {
-    const sessions = threadBy === 'ticket' ? [] : collectSessions(groupPosts);
+    const span = spanOf(key);
+    const sessions =
+      threadBy === 'ticket'
+        ? []
+        : span
+          ? allSessions.filter((s) => sessionInSpan(s, span, now))
+          : collectSessions(groupPosts);
 
     const participants = new Map<string, Participant>();
     for (const post of groupPosts) {
@@ -879,7 +913,7 @@ export function postsToConversations(
       includeDay: threadBy === 'person',
       liveAt: Math.max(now, ...groupPosts.map((p) => postTime(p) + 1)),
       // A Conversation thread's key is its topic's id.
-      span: threadBy === 'conversation' ? standupSpan(topics?.byId.get(key)) : null,
+      span,
     };
     const systemMessages = sessions.flatMap((s) => systemMessagesForSession(s, lineContext));
     const postMessages: SuperChatMessage[] = groupPosts.map((post) => ({
@@ -918,9 +952,13 @@ export function postsToConversations(
       ? new Date(now)
       : new Date(Math.max(...thread.map((m) => new Date(m.time).getTime())));
 
+    // A standup holding only clock lines has no post to read its topic from.
     conversations.push({
       id: `${threadBy}:${key}`,
-      title: buildTitle(threadBy, groupPosts, sessions, viewer, now, wrappedUpSessions, topics),
+      title:
+        groupPosts.length === 0 && topics?.byId.has(key)
+          ? inboxTitle(topics.byId.get(key)!)
+          : buildTitle(threadBy, groupPosts, sessions, viewer, now, wrappedUpSessions, topics),
       participants: [...participants.values()],
       thread,
       lastActivity,

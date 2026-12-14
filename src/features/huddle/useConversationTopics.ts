@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { huddleApi, type HuddleConversation, type HuddlePost } from '@lib/api';
 
+import { useNotificationInbox } from '../notifications/NotificationInboxContext';
+
 import { toConversationTopics, type ConversationTopics } from './superChatFeed';
 
 /**
@@ -9,7 +11,9 @@ import { toConversationTopics, type ConversationTopics } from './superChatFeed';
  * per team. Posts stream in live but the list doesn't, so when a post names a
  * conversation the list doesn't have yet (a direct conversation someone just
  * opened with you, a workday a teammate just started), the list is fetched
- * again — once per unknown id (#866 R22). A list that failed to load is
+ * again — once per unknown id (#866 R22). So it is when a "Standup started"
+ * notice names a standup the list doesn't have (#957), so a new one shows,
+ * and the old one reads Closed, without waiting for someone to post in it. A list that failed to load is
  * tried again whenever the posts change, and when the page is shown again, so
  * names also catch up with a rename made elsewhere.
  */
@@ -81,6 +85,7 @@ export function useConversationTopics(
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refresh]);
 
+  const { notifications } = useNotificationInbox();
   const asked = useRef(new Set<string>());
   useEffect(() => {
     asked.current = new Set();
@@ -93,14 +98,20 @@ export function useConversationTopics(
     }
     if (loadedFor !== teamId) return;
     const known = new Set(conversations.map((c) => c.id));
-    const unknown = posts.find(
-      (p) =>
-        p.conversationId && !known.has(p.conversationId) && !asked.current.has(p.conversationId),
-    );
-    if (!unknown?.conversationId) return;
-    asked.current.add(unknown.conversationId);
+    const isUnknown = (id: unknown): id is string =>
+      typeof id === 'string' && !!id && !known.has(id) && !asked.current.has(id);
+    const unknown =
+      posts.find((p) => isUnknown(p.conversationId))?.conversationId ??
+      notifications
+        .map((n) => n.data)
+        .find(
+          (d) =>
+            d?.type === 'standup-started' && d.teamId === teamId && isUnknown(d.conversationId),
+        )?.conversationId;
+    if (!isUnknown(unknown)) return;
+    asked.current.add(unknown);
     void refresh();
-  }, [teamId, loadedFor, posts, conversations, refresh]);
+  }, [teamId, loadedFor, posts, notifications, conversations, refresh]);
 
   const topics = useMemo(
     () => toConversationTopics(conversations, postWindowHours),

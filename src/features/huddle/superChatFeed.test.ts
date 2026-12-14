@@ -209,6 +209,46 @@ describe('postsToConversations', () => {
         expect(lines(hex('b'))).toEqual(['You are still clocked in · since 8:58 AM']);
       });
 
+      it('shows a line in a later standup with no post of that session in it', () => {
+        const session = { startTime: SEP_29_0858, endTime: SEP_29_1032 };
+        const topics = toConversationTopics([
+          standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)),
+          standup(hex('b'), iso(SEP_29_0930), null),
+        ]);
+        // Only the plan was posted, before the 9:30 standup started.
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const threads = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        );
+        const later = threads.find((c) => c.id === conversationThreadId(hex('b')));
+        expect(later?.thread.map((m) => m.text)).toContain('You clocked out · 10:32 AM');
+      });
+
+      it("shows the clock-in that opened a team's first standup, a moment before it", () => {
+        const first = { ...standup(hex('a'), iso(SEP_29_0858 + 1_000), null), startedBy: null };
+        const topics = toConversationTopics([first]);
+        const session = { startTime: SEP_29_0858, endTime: null };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const [thread] = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        );
+        expect(thread.thread.map((m) => m.text)).toContain('You clocked in · 8:58 AM');
+      });
+
       it('shows every line in a day from before #866, which has no start time', () => {
         const lines = clockLines(standup(hex('a'), null, iso(SEP_29_0930)), SEP_29_1032);
         expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM', 'You clocked out · 10:32 AM']);
