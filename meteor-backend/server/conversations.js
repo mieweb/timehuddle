@@ -157,12 +157,22 @@ async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
   }
 }
 
-/** Close `workday` if it is still open. Does nothing if someone else already did (#866 R1). */
+/**
+ * Close `workday` if it is still open. Does nothing if someone else already did
+ * (#866 R1).
+ *
+ * @returns {Promise<Date>} when it closed: `now`, or the time a concurrent
+ *   close stored, so whoever opens the next one starts it at that instant.
+ */
 async function closeWorkday(workday, now = new Date()) {
-  await conversationsCollection().updateOne(
+  const conversations = conversationsCollection();
+  const { modifiedCount } = await conversations.updateOne(
     { _id: workday._id, open: true },
     { $set: { closedAt: now }, $unset: { open: '' } },
   );
+  if (modifiedCount === 1) return now;
+  const closed = await conversations.findOne({ _id: workday._id }, { projection: { closedAt: 1 } });
+  return closed?.closedAt instanceof Date ? closed.closedAt : now;
 }
 
 /**
@@ -183,13 +193,14 @@ export async function startWorkday(userId, team, dateKey) {
   const error = checkStartDateKey(dateKey, current?.dateKey ?? null, now);
   if (error) throw new Meteor.Error('bad-request', error);
   // One instant ends the old standup and starts the new one, so a clock line
-  // in between falls in one of them, not neither (#957 D9).
-  if (current) await closeWorkday(current, now);
-  const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, now);
+  // in between falls in one of them, not neither nor both (#957 D9). Two starts
+  // at once both start the new one when the close that took effect ended the old.
+  const boundary = current ? await closeWorkday(current, now) : now;
+  const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, boundary);
   if (workday.startedBy === null) {
     // A post opened this one in the moment between our close and open (#866 R2):
     // it is the new workday, so the first start to claim it takes its date and name.
-    const startedAt = now;
+    const startedAt = boundary;
     const claimed = await conversationsCollection().updateOne(
       { _id: workday._id, startedBy: null },
       { $set: { startedBy: userId, startedAt, dateKey } },

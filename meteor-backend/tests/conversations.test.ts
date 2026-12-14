@@ -273,11 +273,16 @@ describe('workdays run from one huddle start to the next', () => {
   });
 
   it('two people starting at the same moment end with one open workday (R1)', async () => {
-    await startedYesterday();
+    const old = await startedYesterday();
     const results = await Promise.all([startWorkday(), startWorkday(), startWorkday()]);
     expect(results.every((r) => r.ok)).toBe(true);
     expect(new Set(results.map((r) => r.result.id)).size).toBe(1);
-    expect(await openWorkdays()).toHaveLength(1);
+    const open = await openWorkdays();
+    expect(open).toHaveLength(1);
+    // The new one starts the instant the old one closed, whichever start won each step (#957 D9).
+    const db = await getDb();
+    const closed = await db.collection('huddleConversations').findOne({ _id: new ObjectId(old.result.id) });
+    expect(open[0].startedAt.getTime()).toBe(closed!.closedAt.getTime());
   });
 
   it('posts racing with no workday open end with one workday (R3)', async () => {
