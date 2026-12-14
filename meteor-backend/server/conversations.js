@@ -13,6 +13,7 @@ import { ObjectId } from 'mongodb';
 
 import { requireIdentity } from './auth-bridge';
 import { rawDb } from './collections';
+import { notifyStandupStarted } from './notify-core';
 import { resolveOrgRoleForTeam } from './permissions';
 import { resolveSettings } from './settings';
 import {
@@ -444,7 +445,15 @@ Meteor.methods({
     if (!(await userRunsTeam(team, identity.userId))) {
       throw new Meteor.Error('forbidden', 'Only team admins can start a standup');
     }
-    const [shaped] = await shapeFor(identity.userId, [await startWorkday(identity.userId, team, dateKey)]);
+    const workday = await startWorkday(identity.userId, team, dateKey);
+    // Only the start that opened it notifies: a double press returns the same
+    // standup, and each person hears about one standup once.
+    if (workday.startedBy === identity.userId) {
+      notifyStandupStarted(team, identity.userId, workday).catch((err) =>
+        console.error('[huddle] could not announce the standup:', err),
+      );
+    }
+    const [shaped] = await shapeFor(identity.userId, [workday]);
     return shaped;
   },
 

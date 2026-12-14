@@ -15,4 +15,10 @@ describe('huddleUrl', () => {
   it("opens the team's Huddle, never the profile Work tab, without a post", () => {
     expect(huddleUrl({ teamId: 't1' })).toBe('/app/huddle?team=t1');
   });
+
+  it('opens a conversation when there is no post (#957)', () => {
+    expect(huddleUrl({ teamId: 't1', conversationId: 'c1' })).toBe(
+      '/app/huddle?team=t1&conversation=conversation:c1',
+    );
+  });
 });

@@ -146,16 +146,16 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
 
 ### M3 — Server: Notify the Team When a Standup Starts
 
-- [ ] **`notification-prefs-core.js`: add `standupStarted: { types: ['standup-started'], desktop: true, phone: true }`** to `EVENTS`, after `huddleGroupMention`.
+- [x] **`notification-prefs-core.js`: add `standupStarted: { types: ['standup-started'], desktop: true, phone: true }`** to `EVENTS`, after `huddleGroupMention`.
   - The team's Huddle level applies as it does for other Huddle events: `mute` drops it, and `mentions` keeps it, because a standup start is not a new-post alert.
-- [ ] **`huddle-url-core.js`: give `huddleUrl` an optional `conversationId`** that links to `/app/huddle?team=…&conversation=…`. This extends the one helper rather than adding a second.
-- [ ] **`notify-core.js`: add `notifyStandupStarted(team, starterId, workday)`.**
+- [x] **`huddle-url-core.js`: give `huddleUrl` an optional `conversationId`** that links to `/app/huddle?team=…&conversation=…`. This extends the one helper rather than adding a second.
+- [x] **`notify-core.js`: add `notifyStandupStarted(team, starterId, workday)`.**
   - It sends "Standup started by {name}" to every member and admin except the starter, de-duplicated, through `createNotification`.
   - It is called fire-and-forget from `huddle.startWorkday`, and only when `started` is true.
-- [ ] **Tests:**
+- [x] **Tests:**
   - In `notification-prefs-core.test.ts`: the default delivery, and that `mute` drops it.
   - In `huddle-url-core.test.ts`: the conversation link.
-- [ ] Commit: "Tell the team when a standup starts"
+- [x] Commit: "Tell the team when a standup starts"
 
 ### M4 — Client: One Routing Rule, and Clock Lines by Time
 
@@ -164,7 +164,7 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
 - [ ] **`superChatFeed.ts`: add `inStandupSpan(topic, epochMs)`** (D9).
   - It returns true when the topic isn't a workday, or has no `startedAt` (legacy rows behave as today), or `startedAt ≤ epochMs < (closedAt ?? ∞)`.
   - `systemMessagesForSession` takes the thread's topic and drops any clock line whose time is outside its span. One helper covers the clock-in, still-in and clock-out lines.
-- [ ] **`notificationTopics.ts`: add `'standup-started'` to `WORKDAY_TYPES`**, so the bell opens the standup.
+- [x] **`notificationTopics.ts`: add `'standup-started'` to `WORKDAY_TYPES`**, so the bell opens the standup.
 - [ ] **Tests** in `superChatFeed.test.ts`:
   - `postDestination` without a shift.
   - A session that straddles a standup start shows "clocked in" only in the old standup and "clocked out" only in the new one.

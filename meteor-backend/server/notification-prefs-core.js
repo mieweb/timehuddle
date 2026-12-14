@@ -46,6 +46,8 @@ export const EVENTS = Object.freeze({
   huddleReply: { types: ['huddle-comment'], desktop: true, phone: true },
   huddlePost: { types: ['huddle-post'], desktop: true, phone: false },
   huddleGroupMention: { types: ['huddle-group-mention'], desktop: true, phone: false },
+  // Someone who runs the team started its standup (#957).
+  standupStarted: { types: ['standup-started'], desktop: true, phone: true },
   ticketAssigned: { types: ['ticket-assigned'], desktop: true, phone: true },
   ticketLink: { types: ['ticket-link-changed'], desktop: true, phone: true },
   shiftEnd: { types: ['shift-end-reminder', 'auto-clock-out'], desktop: true, phone: true },
@@ -69,7 +71,7 @@ export const DEFAULT_TEAM_LEVEL = 'mentions';
 const DROPPED_BY_LEVEL = {
   all: new Set(),
   mentions: new Set(['huddlePost']),
-  mute: new Set(['huddleMention', 'huddleReply', 'huddlePost', 'huddleGroupMention']),
+  mute: new Set(['huddleMention', 'huddleReply', 'huddlePost', 'huddleGroupMention', 'standupStarted']),
 };
 
 /**

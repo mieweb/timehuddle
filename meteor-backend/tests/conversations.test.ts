@@ -314,6 +314,29 @@ describe('workdays run from one huddle start to the next', () => {
       expect(await memberCanStart()).toBe(true);
     });
 
+    it('tells the rest of the team once, never the starter, with a link to the standup', async () => {
+      const db = await getDb();
+      const notices = (userId: string) =>
+        db.collection('notifications').find({ userId, 'data.type': 'standup-started', 'data.teamId': teamId }).toArray();
+      await db.collection('notifications').deleteMany({ 'data.type': 'standup-started', 'data.teamId': teamId });
+
+      const started = await startWorkday();
+      await startWorkday(); // a double press: the same standup
+      let received: Awaited<ReturnType<typeof notices>> = [];
+      for (let i = 0; i < 20 && received.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        received = await notices(memberId);
+      }
+      expect(received).toHaveLength(1);
+      expect(received[0].title).toBe('Standup started by Topic Author');
+      expect(received[0].data).toMatchObject({
+        conversationId: started.result.id,
+        url: `/app/huddle?team=${teamId}&conversation=conversation:${started.result.id}`,
+      });
+      expect(await notices(authorUserId)).toHaveLength(0);
+      await db.collection('notifications').deleteMany({ 'data.type': 'standup-started', 'data.teamId': teamId });
+    });
+
     it('tells a team admin they can start one', async () => {
       const res = await wormhole<{ canStartStandup: boolean }>('huddle.conversations.list', { teamId }, authorJwt);
       expect(res.result.canStartStandup).toBe(true);

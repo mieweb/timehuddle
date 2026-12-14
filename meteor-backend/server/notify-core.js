@@ -147,16 +147,48 @@ export async function notifyClockAdmins(actorUserId, teamId, startTime, action) 
 }
 
 /**
- * Send a clock-out notice at most once per recipient and session, so finishing
- * a clock-out that was interrupted (and so runs again) never repeats one.
+ * Send `notice` at most once per recipient, type and `data[onceBy]`: finishing
+ * a clock-out that was interrupted (and so runs again) never repeats a notice,
+ * nor do two racing starts of the same standup.
  */
-async function createClockOutNoticeOnce(notice) {
+async function createNotificationOnce(notice, onceBy) {
   const sent = await notifications().findOne({
     userId: notice.userId,
     'data.type': notice.data.type,
-    'data.clockEventId': notice.data.clockEventId,
+    [`data.${onceBy}`]: notice.data[onceBy],
   });
   if (!sent) await createNotification(notice);
+}
+
+/**
+ * Tell the team, all but its starter, that `starterId` started a standup
+ * (#957). Each person gets it once for that standup.
+ */
+export async function notifyStandupStarted(team, starterId, workday) {
+  const teamId = String(team._id);
+  const conversationId = workday._id.toHexString();
+  const name = await userDisplayName(starterId);
+  const recipients = new Set([...(team.members ?? []), ...(team.admins ?? [])]);
+  recipients.delete(starterId);
+  await Promise.all(
+    [...recipients].map((userId) =>
+      createNotificationOnce(
+        {
+          userId,
+          title: `Standup started by ${name}`,
+          body: `New updates in ${team.name} now go to this standup.`,
+          data: {
+            type: 'standup-started',
+            teamId,
+            conversationId,
+            userId: starterId,
+            url: huddleUrl({ teamId, conversationId }),
+          },
+        },
+        'conversationId',
+      ).catch((err) => console.error('[notify] standup-started failed:', err)),
+    ),
+  );
 }
 
 /**
@@ -190,7 +222,7 @@ export async function notifyClockOut({
     (team.admins ?? [])
       .filter((id) => id !== userId)
       .map((adminId) =>
-        createClockOutNoticeOnce({
+        createNotificationOnce({
           userId: adminId,
           title: 'Huddle',
           body: adminBody,
@@ -204,12 +236,12 @@ export async function notifyClockOut({
             duration: durationText,
             url,
           },
-        }).catch(() => {})
+        }, 'clockEventId').catch(() => {})
       )
   );
 
   if (!auto) {
-    createClockOutNoticeOnce({
+    createNotificationOnce({
       userId,
       title: 'Huddle',
       body: `You clocked out of ${team.name} (${durationText})`,
@@ -221,7 +253,7 @@ export async function notifyClockOut({
         duration: durationText,
         url,
       },
-    }).catch(() => {});
+    }, 'clockEventId').catch(() => {});
   }
 
   await emitClockOutActivity({
