@@ -312,6 +312,10 @@ test.describe('Huddle conversation topics', () => {
     // Conversation grouping opens the open workday.
     const draft = uniqueToken('mid-draft');
     await inboxComposer(page).fill(draft);
+    // Picked by hand, so the post names it: left implicit, the server would
+    // send it to whichever standup is open then (#957).
+    await page.getByRole('button', { name: /Choose where this post goes/ }).click();
+    await page.getByRole('menuitem', { name: /Open$/ }).first().click();
 
     // Closed three weeks ago, as far as the server is concerned.
     cleanup.conversations.push(await startNextHuddleElsewhere(teamId, 21 * 24));

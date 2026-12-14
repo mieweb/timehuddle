@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { huddleApi, type HuddleConversation, type HuddlePost } from '@lib/api';
+import { useLiveOpenStandupId } from '@lib/ddp';
 
 import { useNotificationInbox } from '../notifications/NotificationInboxContext';
 
@@ -11,9 +12,10 @@ import { toConversationTopics, type ConversationTopics } from './superChatFeed';
  * per team. Posts stream in live but the list doesn't, so when a post names a
  * conversation the list doesn't have yet (a direct conversation someone just
  * opened with you, a workday a teammate just started), the list is fetched
- * again — once per unknown id (#866 R22). So it is when a "Standup started"
- * notice names a standup the list doesn't have (#957), so a new one shows,
- * and the old one reads Closed, without waiting for someone to post in it. A list that failed to load is
+ * again — once per unknown id (#866 R22). So it is when the team's open
+ * standup, watched live, or a "Standup started" notice names one the list
+ * doesn't have (#957): a new one shows, and the old one reads Closed, for
+ * everyone on Huddle, without waiting for a post in it. A list that failed to load is
  * tried again whenever the posts change, and when the page is shown again, so
  * names also catch up with a rename made elsewhere.
  */
@@ -86,6 +88,7 @@ export function useConversationTopics(
   }, [refresh]);
 
   const { notifications } = useNotificationInbox();
+  const liveOpenId = useLiveOpenStandupId(teamId);
   const asked = useRef(new Set<string>());
   useEffect(() => {
     asked.current = new Set();
@@ -101,6 +104,7 @@ export function useConversationTopics(
     const isUnknown = (id: unknown): id is string =>
       typeof id === 'string' && !!id && !known.has(id) && !asked.current.has(id);
     const unknown =
+      (isUnknown(liveOpenId) ? liveOpenId : undefined) ??
       posts.find((p) => isUnknown(p.conversationId))?.conversationId ??
       notifications
         .map((n) => n.data)
@@ -111,7 +115,7 @@ export function useConversationTopics(
     if (!isUnknown(unknown)) return;
     asked.current.add(unknown);
     void refresh();
-  }, [teamId, loadedFor, posts, notifications, conversations, refresh]);
+  }, [teamId, loadedFor, liveOpenId, posts, notifications, conversations, refresh]);
 
   const topics = useMemo(
     () => toConversationTopics(conversations, postWindowHours),

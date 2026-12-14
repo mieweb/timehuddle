@@ -20,6 +20,7 @@ export const TeamJoinRequests = new Mongo.Collection('teamjoinrequests', { idGen
 export const WorkItems = new Mongo.Collection('workitems', { idGeneration: 'MONGO' });
 export const OrgMembers = new Mongo.Collection('org_members', { idGeneration: 'MONGO' });
 export const HuddlePosts = new Mongo.Collection('huddlePosts', { idGeneration: 'MONGO' });
+export const HuddleConversations = new Mongo.Collection('huddleConversations', { idGeneration: 'MONGO' });
 export const TimesheetChangeRequests = new Mongo.Collection('timesheetchangerequests', {
   idGeneration: 'MONGO',
 });

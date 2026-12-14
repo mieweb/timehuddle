@@ -12,9 +12,9 @@ import { Meteor } from 'meteor/meteor';
 import { ObjectId } from 'mongodb';
 
 import { requireIdentity } from './auth-bridge';
-import { rawDb } from './collections';
+import { HuddleConversations, rawDb } from './collections';
 import { notifyStandupStarted } from './notify-core';
-import { resolveOrgRoleForTeam } from './permissions';
+import { requireTeamMembership, resolveOrgRoleForTeam } from './permissions';
 import { resolveSettings } from './settings';
 import {
   canSee,
@@ -126,9 +126,8 @@ export async function openWorkday(teamId, dateKey, startedBy) {
 }
 
 /** openWorkday, also saying whether this call opened it (`opened`) or found another's. */
-async function openWorkdayOwned(teamId, dateKey, startedBy) {
+async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
   const conversations = conversationsCollection();
-  const now = new Date();
   const opened = { open: true, closedAt: null, startedAt: now, startedBy };
   try {
     // Only a legacy day never started: one a start already adopted and a later
@@ -183,12 +182,14 @@ export async function startWorkday(userId, team, dateKey) {
   if (isFreshStart(current, now)) return { workday: current, started: false };
   const error = checkStartDateKey(dateKey, current?.dateKey ?? null, now);
   if (error) throw new Meteor.Error('bad-request', error);
-  if (current) await closeWorkday(current);
-  const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId);
+  // One instant ends the old standup and starts the new one, so a clock line
+  // in between falls in one of them, not neither (#957 D9).
+  if (current) await closeWorkday(current, now);
+  const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, now);
   if (workday.startedBy === null) {
     // A post opened this one in the moment between our close and open (#866 R2):
     // it is the new workday, so the first start to claim it takes its date and name.
-    const startedAt = new Date();
+    const startedAt = now;
     const claimed = await conversationsCollection().updateOne(
       { _id: workday._id, startedBy: null },
       { $set: { startedBy: userId, startedAt, dateKey } },
@@ -559,6 +560,21 @@ export async function backfillPostConversations() {
   }
   return { updated, workdays: groups.size };
 }
+
+/**
+ * A team's open standup, live (#957): its id alone, so everyone on Huddle
+ * sees a new one start, and the old one close, as it happens, whatever their
+ * notification settings. The client reloads its list when the id changes.
+ */
+Meteor.publish('huddle.openStandup', async function (teamId) {
+  if (!this.userId || typeof teamId !== 'string') return this.ready();
+  try {
+    await requireTeamMembership(this.userId, teamId);
+  } catch {
+    return this.ready();
+  }
+  return HuddleConversations.find({ teamId, kind: 'workday', open: true }, { fields: { _id: 1 } });
+});
 
 Meteor.startup(async () => {
   try {

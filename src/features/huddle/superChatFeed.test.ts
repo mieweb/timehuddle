@@ -249,6 +249,49 @@ describe('postsToConversations', () => {
         expect(thread.thread.map((m) => m.text)).toContain('You clocked in · 8:58 AM');
       });
 
+      it("keeps an older day's lines out of a standup nobody started", () => {
+        const legacy = standup(hex('a'), null, iso(SEP_29_0930));
+        const auto = { ...standup(hex('b'), iso(SEP_29_1032 + 5 * 60_000), null), startedBy: null };
+        const topics = toConversationTopics([legacy, auto]);
+        const session = { startTime: SEP_28_0900, endTime: SEP_28_0900 + 3_600_000 };
+        const posts = [
+          makePost({ id: 'old', clockEventId: 'evt-old', conversationId: hex('a'), session }),
+          makePost({ id: 'new', conversationId: hex('b'), createdAt: iso(SEP_29_1032 + 6e5) }),
+        ];
+        const threads = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        );
+        const thread = threads.find((c) => c.id === conversationThreadId(hex('b')))!;
+        expect(thread.thread.some((m) => /clocked/.test(m.text ?? ''))).toBe(false);
+      });
+
+      it('gives a standup a shift only passed through no thread of its own', () => {
+        const topics = toConversationTopics([
+          standup(hex('a'), iso(SEP_29_0858 - 60_000), iso(SEP_29_0930)),
+          standup(hex('b'), iso(SEP_29_0930), iso(SEP_29_0930 + 60_000)),
+          standup(hex('c'), iso(SEP_29_0930 + 60_000), null),
+        ]);
+        const session = { startTime: SEP_29_0858, endTime: SEP_29_1032 };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const ids = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        ).map((c) => c.id);
+        expect(ids).toContain(conversationThreadId(hex('c')));
+        expect(ids).not.toContain(conversationThreadId(hex('b')));
+      });
+
       it('shows every line in a day from before #866, which has no start time', () => {
         const lines = clockLines(standup(hex('a'), null, iso(SEP_29_0930)), SEP_29_1032);
         expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM', 'You clocked out · 10:32 AM']);

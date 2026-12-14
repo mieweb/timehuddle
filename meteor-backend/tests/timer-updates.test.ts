@@ -116,14 +116,18 @@ describe('timer updates in Huddle', () => {
   });
 
   it('posts into the standup open now, not the one the shift began in (#957)', async () => {
-    const tomorrow = new Date(Date.now() + 864e5).toISOString().split('T')[0];
+    const db = await getDb();
     const first = await wormhole<{ id: string }>('huddle.startWorkday', { teamId, dateKey: today }, jwt);
     expect(first.ok).toBe(true);
-    const next = await wormhole<{ id: string }>('huddle.startWorkday', { teamId, dateKey: tomorrow }, jwt);
+    // Past the restart guard, so the second start opens a new standup.
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: new ObjectId(first.result.id) }, { $set: { startedAt: new Date(Date.now() - 120_000) } });
+    const next = await wormhole<{ id: string }>('huddle.startWorkday', { teamId, dateKey: today }, jwt);
     expect(next.ok).toBe(true);
+    expect(next.result.id).not.toBe(first.result.id);
 
     const res = await start(ticketA);
-    const db = await getDb();
     const post = await db
       .collection('huddlePosts')
       .findOne({ _id: new ObjectId(res.result.update!.postId) });

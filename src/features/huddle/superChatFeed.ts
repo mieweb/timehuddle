@@ -639,25 +639,27 @@ export function standupSpan(
   topics?: ConversationTopics,
 ): StandupSpan | null {
   if (topic?.kind !== 'workday' || !topic.startedAt) return null;
-  const from = Date.parse(topic.startedAt);
-  // A team's first standup opens with its first post or clock-in, a moment
-  // after the clock-in was pressed: it holds everything before it too.
-  const first =
-    !topic.startedBy &&
-    ![...(topics?.byId.values() ?? [])].some(
-      (t) => t.kind === 'workday' && t.startedAt && Date.parse(t.startedAt) < from,
-    );
-  return {
-    from: first ? -Infinity : from,
-    to: topic.closedAt ? Date.parse(topic.closedAt) : Infinity,
-  };
+  let from = Date.parse(topic.startedAt);
+  // One nobody started opened with a post or clock-in (#957 D7), a moment after
+  // that clock-in was pressed: reach back just far enough to hold it, but not
+  // past the standup before it.
+  if (!topic.startedBy) {
+    const before = [...(topics?.byId.values() ?? [])]
+      .map((t) => (t.kind === 'workday' && t.closedAt ? Date.parse(t.closedAt) : -Infinity))
+      .filter((closedAt) => closedAt <= from);
+    from = Math.max(from - OPENING_GRACE_MS, ...before);
+  }
+  return { from, to: topic.closedAt ? Date.parse(topic.closedAt) : Infinity };
 }
 
-/** Whether any of `session`'s clock lines falls in `span`. */
-const sessionInSpan = (session: SessionInfo, span: StandupSpan, now: number) =>
-  session.startTime < span.to && (session.endTime ?? now) >= span.from;
+/** How long before an unstarted standup opened its opening clock-in may be. */
+const OPENING_GRACE_MS = 60_000;
 
 const inSpan = (span: StandupSpan | null, at: number) => !span || (at >= span.from && at < span.to);
+
+/** Whether any of `session`'s clock lines falls in `span`: what systemMessagesForSession shows. */
+const sessionInSpan = (session: SessionInfo, span: StandupSpan, now: number) =>
+  inSpan(span, session.startTime) || inSpan(span, session.endTime ?? now);
 
 function clockLineWhen(epochMs: number, includeDay: boolean): string {
   const time = formatClockTime(epochMs);
@@ -947,7 +949,11 @@ export function postsToConversations(
       });
     }
 
-    const isLive = sessions.some((s) => s.endTime == null);
+    // Live where someone is still clocked in: in a standup, only the one whose
+    // span holds the "still clocked in" line, not every one that shift crossed.
+    const isLive = span
+      ? thread.some((m) => m.id.endsWith(':still-in'))
+      : sessions.some((s) => s.endTime == null);
     const lastActivity = isLive
       ? new Date(now)
       : new Date(Math.max(...thread.map((m) => new Date(m.time).getTime())));
@@ -965,7 +971,11 @@ export function postsToConversations(
     });
   }
 
-  return conversations;
+  // Newest first, as the posts came; a standup holding only clock lines was
+  // added after them, so Standup grouping sorts by its latest line (#957).
+  return threadBy === 'conversation'
+    ? conversations.sort((a, b) => +b.lastActivity! - +a.lastActivity!)
+    : conversations;
 }
 
 /** Lower-cased, accent-free form used on both sides of a search match. */
