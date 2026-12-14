@@ -136,13 +136,13 @@ Pure rules go in `conversations-core.js` so they can be unit-tested. The Mongo w
 
 ### M2 — Server: Clock-ins Stop Opening Standups, and Posts Go to the Open One
 
-- [ ] **Delete the server rows of "What Gets Deleted"**: conversations.js, clock.js, clock-core.js, huddle.js and timer-updates.js.
-- [ ] **Do not change `currentWorkday`.** It already opens a standup only when none is open, which is now only the brand-new-team case (D7).
-- [ ] **Update the tests:**
+- [x] **Delete the server rows of "What Gets Deleted"**: conversations.js, clock.js, clock-core.js, huddle.js and timer-updates.js.
+- [x] **Do not change `currentWorkday`.** It already opens a standup only when none is open, which is now only the brand-new-team case (D7).
+- [x] **Update the tests:**
   - In `conversations.test.ts`, drop the `startWorkdayOnClockIn` and plan-move cases.
   - In `timer-updates.test.ts` and `conversations-access.test.ts`, replace the shift-workday cases with: "a clock-in before a new standup stays in the old one; a later update and the wrap go to the new one".
-- [ ] **Add one test** that clocking in on a new date leaves the open standup open.
-- [ ] Commit: "Send every post to the open standup and stop clock-ins opening one"
+- [x] **Add one test** that clocking in on a new date leaves the open standup open.
+- [x] Commit: "Send every post to the open standup and stop clock-ins opening one"
 
 ### M3 — Server: Notify the Team When a Standup Starts
 

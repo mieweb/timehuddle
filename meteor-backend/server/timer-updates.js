@@ -17,7 +17,7 @@ import { hostOf, ticketIdsForTeams } from './ticket-ids';
 import { huddleTicketLabel, redmineIssueLabel } from './ticket-label';
 import { normalizeSource } from './ticket-refs';
 import { PlanUpdate, planUpdateText, timerUpdateText } from './timer-updates-core';
-import { currentWorkday, shiftWorkdayId } from './conversations';
+import { currentWorkday } from './conversations';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -76,17 +76,15 @@ async function audienceFor(session, workItem) {
  * the feed's publication carries live like any other.
  * @returns {Promise<string>} the post's id
  */
-export async function insertUpdatePost({ teamId, userId, text, at, clockEventId = null }) {
+export async function insertUpdatePost({ teamId, userId, text, at }) {
   const now = at === undefined ? new Date() : new Date(at);
   const post = {
     _id: new ObjectId(),
     teamId,
     userId,
-    // #866: written straight to huddlePosts, so it picks its workday here: the
-    // one the author's running shift started in, else the open one.
-    conversationId:
-      (await shiftWorkdayId({ userId, teamId, clockEventId })) ??
-      (await currentWorkday(teamId, { at: now }))._id.toHexString(),
+    // #866: written straight to huddlePosts, so it picks its standup here: the
+    // one open now (#957).
+    conversationId: (await currentWorkday(teamId, { at: now }))._id.toHexString(),
     content: { text, mentions: [] },
     attachments: [],
     likes: [],

@@ -264,15 +264,14 @@ async function withFollowUp(note, failure, instead, step) {
  * out of this team by hand since the link was made: that shift is over, so it
  * isn't restarted.
  */
-async function clockInWithPlan(userId, teamId, planPostId, reservedAt, dateKey) {
+async function clockInWithPlan(userId, teamId, planPostId, reservedAt) {
   const sessions = rawDb().collection('clockevents');
   const open = await sessions.findOne({ userId, teamId, endTime: null }, { projection: { _id: 1 } });
   if (!open && reservedAt && (await sessions.findOne({ userId, teamId, startTime: { $gte: reservedAt } }))) {
     throw new Meteor.Error('already-clocked-out', 'You clocked in and out while it uploaded');
   }
   const { clockStart } = await clockModule();
-  // `dateKey`: the plan's local date, so the first clock-in of a day starts the Huddle workday (#866).
-  await clockStart(userId, { teamId, planPostId, reuseOpen: true, dateKey });
+  await clockStart(userId, { teamId, planPostId, reuseOpen: true });
 }
 
 /**
@@ -369,7 +368,7 @@ const DESTINATIONS = {
         ? existing._id.toHexString()
         : (await postVideo(userId, video, { teamId, postDate })).id;
       return withFollowUp(PLAN_NOTE, "you weren't clocked in", 'Clock in from the Clock page.', () =>
-        clockInWithPlan(userId, teamId, planPostId, reservedAt, postDate),
+        clockInWithPlan(userId, teamId, planPostId, reservedAt),
       );
     },
   },

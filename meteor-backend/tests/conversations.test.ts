@@ -175,7 +175,7 @@ describe('workdays run from one huddle start to the next', () => {
     expect(started.result.id).not.toBe((await storedPost(opened.result.id)).conversationId);
   });
 
-  describe('clocking in starts the huddle', () => {
+  describe("clocking in doesn't start a standup (#957)", () => {
     const clockIn = (params: Record<string, unknown> = {}) =>
       wormhole<{ id: string }>('clock.start', { teamId, dateKey: today(), ...params }, authorJwt);
     beforeEach(async () => {
@@ -187,64 +187,23 @@ describe('workdays run from one huddle start to the next', () => {
       await db.collection('clockevents').deleteMany({ teamId });
     });
 
-    it("the first clock-in of a new date closes the old workday, opens today's, and takes the plan with it", async () => {
+    it("the first clock-in of a new date leaves yesterday's standup open, with the plan in it", async () => {
       const previous = await startWorkday(shiftDay(today(), -1));
-      // The plan is posted before the clock-in, into the workday open then.
       const plan = await createPost({ content: { text: 'Plan', mentions: [] } });
-      expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
-
       expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
 
       const open = await openWorkdays();
       expect(open).toHaveLength(1);
-      expect(open[0]).toMatchObject({ dateKey: today(), startedBy: authorUserId });
-      expect(open[0]._id.toHexString()).not.toBe(previous.result.id);
-      expect((await storedPost(plan.result.id)).conversationId).toBe(open[0]._id.toHexString());
-    });
-
-    it("a plan posted before a teammate's clock-in rolled the day over still moves into today's workday", async () => {
-      const previous = await startWorkday(shiftDay(today(), -1));
-      const plan = await createPost({ content: { text: 'Late plan', mentions: [] } });
-      expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
-      // A teammate's clock-in starts today's workday first.
-      const todays = await startWorkday(today());
-      expect(todays.result.id).not.toBe(previous.result.id);
-
-      expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
-      expect((await storedPost(plan.result.id)).conversationId).toBe(todays.result.id);
-      expect(await openWorkdays()).toHaveLength(1);
-    });
-
-    it('leaves a plan more than a day old in the workday it was posted in', async () => {
-      const previous = await startWorkday(shiftDay(today(), -1));
-      const plan = await createPost();
-      const db = await getDb();
-      await db
-        .collection('huddlePosts')
-        .updateOne({ _id: new ObjectId(plan.result.id) }, { $set: { createdAt: new Date(Date.now() - 3 * 864e5) } });
-      await startWorkday(today());
-      expect((await clockIn({ planPostId: plan.result.id })).ok).toBe(true);
+      expect(open[0]._id.toHexString()).toBe(previous.result.id);
       expect((await storedPost(plan.result.id)).conversationId).toBe(previous.result.id);
     });
 
-    it('opens the first workday when none is open', async () => {
+    it('opens no standup when none is open', async () => {
       expect((await clockIn()).ok).toBe(true);
-      const open = await openWorkdays();
-      expect(open).toHaveLength(1);
-      expect(open[0].dateKey).toBe(today());
+      expect(await openWorkdays()).toHaveLength(0);
     });
 
-    it('later clock-ins the same day change nothing', async () => {
-      await startWorkday(shiftDay(today(), -1));
-      expect((await clockIn()).ok).toBe(true);
-      const [first] = await openWorkdays();
-      expect((await clockIn()).ok).toBe(true);
-      const open = await openWorkdays();
-      expect(open).toHaveLength(1);
-      expect(open[0]._id.toHexString()).toBe(first._id.toHexString());
-    });
-
-    it('still clocks in, and starts nothing, with no date or a date it refuses', async () => {
+    it('still clocks in, and starts nothing, with no date or any date', async () => {
       const previous = await startWorkday(shiftDay(today(), -1));
       expect((await clockIn({ dateKey: undefined })).ok).toBe(true);
       expect((await clockIn({ dateKey: '2099-01-01' })).ok).toBe(true);
@@ -404,8 +363,7 @@ describe('which posts join the shift (#866)', () => {
   });
 
   const clockedInEvent = async () => {
-    // Today's workday opens with the clock-in, so the older one below is closed.
-    const clock = await wormhole<{ id: string }>('clock.start', { teamId, dateKey: today() }, authorJwt);
+    const clock = await wormhole<{ id: string }>('clock.start', { teamId }, authorJwt);
     expect(clock.ok).toBe(true);
     return clock.result.id;
   };
@@ -416,9 +374,10 @@ describe('which posts join the shift (#866)', () => {
     expect((await storedPost(res.result.id)).clockEventId).toBe(eventId);
   });
 
-  it("a post into an older workday doesn't: its clock lines would follow it into that thread", async () => {
+  it("a post into a closed standup doesn't: its clock lines would follow it into that thread", async () => {
     const old = await startWorkday(shiftDay(today(), -1));
     await clockedInEvent();
+    await startWorkday(today());
     const res = await createPost({ conversationId: old.result.id });
     expect(res.ok).toBe(true);
     expect((await storedPost(res.result.id)).conversationId).toBe(old.result.id);
@@ -426,9 +385,8 @@ describe('which posts join the shift (#866)', () => {
   });
 });
 
-describe('a shift stays in the workday it started in (#866)', () => {
-  const clockIn = () =>
-    wormhole<{ id: string }>('clock.start', { teamId, dateKey: today() }, authorJwt);
+describe("a shift's posts go to the standup open when they are posted (#957)", () => {
+  const clockIn = () => wormhole<{ id: string }>('clock.start', { teamId }, authorJwt);
   const clockOut = () => wormhole('clock.stop', { teamId }, authorJwt);
   const setPlanRequired = async (value: boolean | null) => {
     const db = await getDb();
@@ -453,72 +411,56 @@ describe('a shift stays in the workday it started in (#866)', () => {
     await setPlanRequired(null);
   });
 
-  /** Clock in, then let a teammate's clock-in open the next day's workday. */
-  async function overnight() {
-    const shift = await clockIn();
+  /** Clock in during one standup (with a plan), then let an admin start the next. */
+  async function standupAfterClockIn() {
+    const before = await startWorkday(shiftDay(today(), -1));
+    const plan = await createPost({ content: { text: 'Plan', mentions: [] } });
+    const shift = await wormhole<{ id: string }>('clock.start', { teamId, planPostId: plan.result.id }, authorJwt);
     expect(shift.ok).toBe(true);
-    const [day] = await openWorkdays();
-    const next = await startWorkday(shiftDay(today(), 1));
+    const next = await startWorkday(today());
     expect(next.ok).toBe(true);
-    return { eventId: shift.result.id, dayId: day._id.toHexString(), nextId: next.result.id };
+    return { eventId: shift.result.id, planId: plan.result.id, beforeId: before.result.id, nextId: next.result.id };
   }
 
-  it("returns the shift's workday from clock.start", async () => {
-    const shift = await wormhole<{ id: string; conversationId?: string }>(
-      'clock.start',
-      { teamId, dateKey: today() },
-      authorJwt,
-    );
-    const [day] = await openWorkdays();
-    expect(shift.result.conversationId).toBe(day._id.toHexString());
-  });
-
-  it('records the workday on the clock event', async () => {
-    const { eventId, dayId } = await overnight();
+  it('records no standup on the clock event, nor returns one from clock.start', async () => {
+    await startWorkday();
+    const shift = await wormhole<{ id: string; conversationId?: string }>('clock.start', { teamId }, authorJwt);
+    expect(shift.result.conversationId).toBeUndefined();
     const db = await getDb();
-    const event = await db.collection('clockevents').findOne({ _id: new ObjectId(eventId) });
-    expect(event?.conversationId).toBe(dayId);
+    const event = await db.collection('clockevents').findOne({ _id: new ObjectId(shift.result.id) });
+    expect(event?.conversationId).toBeUndefined();
   });
 
-  it("a post typed while clocked in goes to the shift's workday, closed or not, and joins the shift", async () => {
-    const { eventId, dayId } = await overnight();
+  it('the plan stays in the standup it was posted to; a later post goes to the new one and joins the shift', async () => {
+    const { eventId, planId, beforeId, nextId } = await standupAfterClockIn();
+    expect((await storedPost(planId)).conversationId).toBe(beforeId);
     const post = await storedPost((await createPost()).result.id);
-    expect(post.conversationId).toBe(dayId);
+    expect(post.conversationId).toBe(nextId);
     expect(post.clockEventId).toBe(eventId);
     expect(post.sessionUpdate).toBe(true);
   });
 
-  it('naming the new workday posts there, outside the shift', async () => {
-    const { nextId } = await overnight();
-    const post = await storedPost((await createPost({ conversationId: nextId })).result.id);
-    expect(post.conversationId).toBe(nextId);
+  it('naming the closed standup posts there, outside the shift', async () => {
+    const { beforeId } = await standupAfterClockIn();
+    const post = await storedPost((await createPost({ conversationId: beforeId })).result.id);
+    expect(post.conversationId).toBe(beforeId);
     expect(post.clockEventId).toBeUndefined();
   });
 
-  it("the shift's wrap-up still lands in its workday after clock-out", async () => {
-    const { eventId, dayId } = await overnight();
+  it('the wrap-up after clock-out lands in the standup open then', async () => {
+    const { eventId, nextId } = await standupAfterClockIn();
     expect((await clockOut()).ok).toBe(true);
     const wrapUp = await storedPost((await createPost({ clockEventId: eventId })).result.id);
-    expect(wrapUp.conversationId).toBe(dayId);
+    expect(wrapUp.conversationId).toBe(nextId);
   });
 
-  it("clocking out and back in makes a new shift in the open workday", async () => {
-    const { eventId, dayId, nextId } = await overnight();
+  it('clocking out and back in makes a new shift, still in the open standup', async () => {
+    const { eventId, nextId } = await standupAfterClockIn();
     expect((await clockOut()).ok).toBe(true);
-    // No shift is running: a typed post follows the open workday.
-    expect((await storedPost((await createPost()).result.id)).conversationId).toBe(nextId);
-
-    const again = await wormhole<{ id: string }>(
-      'clock.start',
-      { teamId, dateKey: shiftDay(today(), 1) },
-      authorJwt,
-    );
+    const again = await clockIn();
     expect(again.ok).toBe(true);
     expect(again.result.id).not.toBe(eventId);
-    const db = await getDb();
-    const event = await db.collection('clockevents').findOne({ _id: new ObjectId(again.result.id) });
-    expect(event?.conversationId).toBe(nextId);
-    expect(event?.conversationId).not.toBe(dayId);
+    expect(await openWorkdays()).toHaveLength(1);
     const post = await storedPost((await createPost()).result.id);
     expect(post.conversationId).toBe(nextId);
     expect(post.clockEventId).toBe(again.result.id);
