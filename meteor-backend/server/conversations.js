@@ -13,6 +13,7 @@ import { ObjectId } from 'mongodb';
 
 import { requireIdentity } from './auth-bridge';
 import { rawDb } from './collections';
+import { resolveOrgRoleForTeam } from './permissions';
 import { resolveSettings } from './settings';
 import {
   canSee,
@@ -21,9 +22,11 @@ import {
   directKey,
   displayLabel,
   acceptsPosts,
+  isFreshStart,
   isOpen,
   isTeamMember,
   legacyDateKeyFor,
+  runsTeam,
   utcDateKey,
   visibleAtOf,
 } from './conversations-core';
@@ -156,15 +159,19 @@ async function closeWorkday(workday, now = new Date()) {
 }
 
 /**
- * Start the team's huddle: close the open workday and open one for `dateKey`.
- * Starting again on the same day returns the open workday unchanged.
+ * Start the team's standup: close the open workday and open one for `dateKey`.
+ * A team may start more than one a day (#957); a start within RESTART_GUARD_MS
+ * of a person's start returns that standup, so a double press makes one.
+ * Who may start one is the caller's to check (userRunsTeam).
  */
 export async function startWorkday(userId, team, dateKey) {
   const teamId = String(team._id);
+  const now = new Date();
   const current = await findOpenWorkday(teamId);
-  const error = checkStartDateKey(dateKey, current?.dateKey ?? null, new Date());
+  const error = checkStartDateKey(dateKey, current?.dateKey ?? null, now);
   if (error) throw new Meteor.Error('bad-request', error);
-  if (current?.dateKey === dateKey) return current;
+  // A double press sends the same date; a start for a later date is a new day.
+  if (current?.dateKey === dateKey && isFreshStart(current, now)) return current;
   if (current) await closeWorkday(current);
   const workday = await openWorkday(teamId, dateKey, userId);
   if (workday.startedBy === null) {
@@ -471,12 +478,10 @@ export async function createConversation(userId, team, { kind, label, memberIds 
   return row;
 }
 
-/** Whether `userId` administers `team`: a team admin, or an owner of its organization. */
-async function isTeamAdminOrOrgOwner(team, userId) {
-  if ((team.admins ?? []).includes(userId)) return true;
-  if (!team.orgId) return false;
-  const membership = await rawDb().collection('orgMembers').findOne({ orgId: team.orgId, userId });
-  return membership?.role === 'owner';
+/** Whether `userId` runs `team` (#957): see runsTeam in conversations-core. */
+async function userRunsTeam(team, userId) {
+  if ((team.admins ?? []).includes(userId)) return isTeamMember(team, userId);
+  return runsTeam(team, userId, await resolveOrgRoleForTeam(userId, team));
 }
 
 /** Change a team conversation's shared name, once. Its creator and team admins only; the last rename wins (#866 R20). */
@@ -485,7 +490,7 @@ export async function renameConversation(userId, conversationId, label) {
   if (row.kind !== 'group') {
     throw new Meteor.Error('bad-request', 'Only a team conversation has a shared name; set your own name instead');
   }
-  if (row.createdBy !== userId && !(await isTeamAdminOrOrgOwner(team, userId))) {
+  if (row.createdBy !== userId && !(await userRunsTeam(team, userId))) {
     throw new Meteor.Error('forbidden', 'Only its creator or a team admin can rename it for everyone');
   }
   const { label: name, error } = cleanLabel(label);
@@ -536,10 +541,13 @@ function findTeam(teamId) {
 }
 
 Meteor.methods({
-  /** Start the team's huddle (#866): close the open workday and open today's. */
+  /** Start the team's standup (#866, #957): close the open one and open a new one. Team admins only. */
   async 'huddle.startWorkday'({ teamId, dateKey } = {}) {
     const identity = await requireIdentity(this);
     const team = await requireTeam(identity.userId, teamId);
+    if (!(await userRunsTeam(team, identity.userId))) {
+      throw new Meteor.Error('forbidden', 'Only team admins can start a standup');
+    }
     const [shaped] = await shapeFor(identity.userId, [await startWorkday(identity.userId, team, dateKey)]);
     return shaped;
   },
@@ -548,7 +556,10 @@ Meteor.methods({
   async 'huddle.conversations.list'({ teamId } = {}) {
     const identity = await requireIdentity(this);
     const team = await requireTeam(identity.userId, teamId);
-    return { conversations: await listConversations(identity.userId, team) };
+    return {
+      conversations: await listConversations(identity.userId, team),
+      canStartStandup: await userRunsTeam(team, identity.userId),
+    };
   },
 
   /** Create a team (`group`) or direct conversation. */

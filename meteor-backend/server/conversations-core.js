@@ -21,6 +21,36 @@ export function isTeamMember(team, userId) {
   return (team.members ?? []).includes(userId) || (team.admins ?? []).includes(userId);
 }
 
+/** Organization roles that run every team they are on (#957). */
+const TEAM_RUNNING_ORG_ROLES = new Set(['owner', 'admin']);
+
+/**
+ * Whether `userId` runs `team` (#957): may start its standup and rename its
+ * conversations. A team admin, an owner or admin of its organization who is
+ * on the team, or any member of a team that has no admins.
+ *
+ * @param {object} team
+ * @param {string} userId
+ * @param {string} orgRole  the caller's role in the team's organization
+ */
+export function runsTeam(team, userId, orgRole) {
+  if (!isTeamMember(team, userId)) return false;
+  const admins = team.admins ?? [];
+  return admins.includes(userId) || TEAM_RUNNING_ORG_ROLES.has(orgRole) || admins.length === 0;
+}
+
+/**
+ * How long a just-started standup absorbs another start (#957): two admins
+ * pressing Start together get one standup, not two empty ones.
+ */
+export const RESTART_GUARD_MS = 60_000;
+
+/** Whether `workday` was started by a person less than RESTART_GUARD_MS before `now`. */
+export function isFreshStart(workday, now) {
+  if (!workday?.startedBy || !workday.startedAt) return false;
+  return now.getTime() - new Date(workday.startedAt).getTime() < RESTART_GUARD_MS;
+}
+
 /**
  * The key that makes a pair's direct conversation unique within a team: the
  * team id and both user ids, sorted, so Cindy→Bob and Bob→Cindy land on the

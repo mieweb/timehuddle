@@ -63,7 +63,7 @@ export function buildAbilityFor(context) {
 }
 
 /** Resolve the caller's org role for a team's parent org. */
-async function resolveOrgRoleForTeam(userId, team) {
+export async function resolveOrgRoleForTeam(userId, team) {
   if (!team.orgId || !isValidId(team.orgId)) return 'member';
   const membership = await rawDb().collection('org_members').findOne({ orgId: team.orgId, userId });
   if (membership?.role === 'owner') return 'owner';

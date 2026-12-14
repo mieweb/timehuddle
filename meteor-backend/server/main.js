@@ -2104,7 +2104,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('huddle.startWorkday', {
     description:
-      "Start the team's huddle (#866): close the open workday and open one for dateKey. Starting again on the same day returns the open workday",
+      "Start the team's standup (#866, #957): close the open one and open one for dateKey. Team admins only (any member when the team has no admins). A second start within a minute returns the standup just started",
     inputSchema: {
       type: 'object',
       properties: {
@@ -2126,7 +2126,10 @@ Meteor.startup(async () => {
     },
     outputSchema: {
       type: 'object',
-      properties: { conversations: { type: 'array', items: huddleConversationSchema } },
+      properties: {
+        conversations: { type: 'array', items: huddleConversationSchema },
+        canStartStandup: { type: 'boolean', description: 'Whether the caller may start a standup (#957)' },
+      },
     },
   });
 

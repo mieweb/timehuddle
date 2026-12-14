@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 
 import {
   LABEL_MAX,
+  RESTART_GUARD_MS,
   acceptsPosts,
   audienceFilter,
   audienceOf,
@@ -13,10 +14,12 @@ import {
   cleanLabel,
   directKey,
   displayLabel,
+  isFreshStart,
   isOpen,
   isOutsideAudience,
   isTeamMember,
   legacyDateKeyFor,
+  runsTeam,
   teamForAudience,
   utcDateKey,
   visibleAtOf,
@@ -247,5 +250,54 @@ describe('visibleAtOf', () => {
     expect(visibleAtOf({ createdAt: wrote, deliveredAt: delivered })).toBe(delivered);
     expect(visibleAtOf({ createdAt: wrote, deliveredAt: null })).toBe(wrote);
     expect(visibleAtOf({ createdAt: wrote })).toBe(wrote);
+  });
+});
+
+describe('runsTeam (#957)', () => {
+  it('lets a team admin run the team', () => {
+    expect(runsTeam(team, 'admin', 'member')).toBe(true);
+  });
+
+  it('lets an org owner or admin run a team they are on', () => {
+    expect(runsTeam(team, 'cindy', 'owner')).toBe(true);
+    expect(runsTeam(team, 'cindy', 'admin')).toBe(true);
+  });
+
+  it("doesn't let an org owner or admin run a team they aren't on", () => {
+    expect(runsTeam(team, 'outsider', 'owner')).toBe(false);
+    expect(runsTeam(team, 'outsider', 'admin')).toBe(false);
+  });
+
+  it("doesn't let a plain member run a team that has admins", () => {
+    expect(runsTeam(team, 'cindy', 'member')).toBe(false);
+  });
+
+  it('lets every member run a team with no admins, but not an outsider', () => {
+    const noAdmins = { _id: 'team2', members: ['cindy', 'bob'], admins: [] };
+    expect(runsTeam(noAdmins, 'cindy', 'member')).toBe(true);
+    expect(runsTeam({ _id: 'team3', members: ['cindy'] }, 'cindy', 'member')).toBe(true);
+    expect(runsTeam(noAdmins, 'outsider', 'member')).toBe(false);
+  });
+});
+
+describe('isFreshStart (#957)', () => {
+  const now = new Date('2026-12-14T09:30:30Z');
+  const startedAgo = (ms: number, startedBy: string | null = 'admin') => ({
+    startedBy,
+    startedAt: new Date(now.getTime() - ms),
+  });
+
+  it('is fresh for a person\'s start less than a minute ago', () => {
+    expect(isFreshStart(startedAgo(30_000), now)).toBe(true);
+  });
+
+  it('is not fresh once the guard has passed', () => {
+    expect(isFreshStart(startedAgo(RESTART_GUARD_MS), now)).toBe(false);
+  });
+
+  it('is never fresh for a workday a post opened, or none', () => {
+    expect(isFreshStart(startedAgo(1_000, null), now)).toBe(false);
+    expect(isFreshStart({ startedBy: 'admin' }, now)).toBe(false);
+    expect(isFreshStart(null, now)).toBe(false);
   });
 });

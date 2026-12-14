@@ -4,7 +4,7 @@
  *
  * Covers plan milestones M1–M2 and races R1, R2, R3, R5, R7, R9, R11.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { createUserAndGetJwt, wormhole, getDb, closeDb, purgeUser, ObjectId } from './helpers';
 import { METEOR_URL } from './setup';
 
@@ -149,11 +149,30 @@ describe('workdays run from one huddle start to the next', () => {
     expect(await openWorkdays()).toHaveLength(1);
   });
 
-  it('starting twice on the same day changes nothing (row 2)', async () => {
+  it('a second start within a minute returns the standup just started (#957)', async () => {
     const first = await startWorkday();
     const again = await startWorkday();
     expect(again.result.id).toBe(first.result.id);
     expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  it('a later start the same day closes the standup and opens another (#957)', async () => {
+    const first = await startWorkday();
+    const db = await getDb();
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: new ObjectId(first.result.id) }, { $set: { startedAt: new Date(Date.now() - 120_000) } });
+    const second = await startWorkday();
+    expect(second.ok).toBe(true);
+    expect(second.result.id).not.toBe(first.result.id);
+    expect(second.result).toMatchObject({ dateKey: today(), startedBy: authorUserId, closedAt: null });
+    expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  it('a start after a post opened the workday closes it at once: only a person\'s start is guarded (#957)', async () => {
+    const opened = await createPost();
+    const started = await startWorkday();
+    expect(started.result.id).not.toBe((await storedPost(opened.result.id)).conversationId);
   });
 
   describe('clocking in starts the huddle', () => {
@@ -279,6 +298,67 @@ describe('workdays run from one huddle start to the next', () => {
       expect(res.ok).toBe(false);
     }
     expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  describe('who may start a standup (#957)', () => {
+    const MEMBER = { name: 'Topic Member', email: 'conv-member@test.dev', password: 'Password1!' };
+    let memberJwt: string;
+    let memberId: string;
+    let orgId: ObjectId;
+
+    beforeAll(async () => {
+      await purgeUser(MEMBER.email);
+      memberJwt = (await createUserAndGetJwt(MEMBER)).jwt;
+      const db = await getDb();
+      memberId = String((await db.collection('users').findOne({ 'emails.address': MEMBER.email }))!._id);
+      orgId = new ObjectId();
+      await db
+        .collection('teams')
+        .updateOne({ _id: new ObjectId(teamId) }, { $addToSet: { members: memberId }, $set: { orgId: orgId.toHexString() } });
+    });
+    afterEach(async () => {
+      const db = await getDb();
+      await db.collection('teams').updateOne({ _id: new ObjectId(teamId) }, { $set: { admins: [authorUserId] } });
+      await db.collection('org_members').deleteMany({ orgId: orgId.toHexString() });
+    });
+    afterAll(async () => {
+      const db = await getDb();
+      await db
+        .collection('teams')
+        .updateOne({ _id: new ObjectId(teamId) }, { $pull: { members: memberId }, $unset: { orgId: '' } } as never);
+      await purgeUser(MEMBER.email);
+    });
+
+    const memberStarts = () => wormhole<{ id: string }>('huddle.startWorkday', { teamId, dateKey: today() }, memberJwt);
+    const memberCanStart = async () =>
+      (await wormhole<{ canStartStandup: boolean }>('huddle.conversations.list', { teamId }, memberJwt)).result
+        .canStartStandup;
+
+    it('refuses a member who is not an admin, and tells the client', async () => {
+      const res = await memberStarts();
+      expect(res.ok).toBe(false);
+      expect(await openWorkdays()).toHaveLength(0);
+      expect(await memberCanStart()).toBe(false);
+    });
+
+    it('lets an org admin on the team start one', async () => {
+      const db = await getDb();
+      await db.collection('org_members').insertOne({ orgId: orgId.toHexString(), userId: memberId, role: 'admin' });
+      expect((await memberStarts()).ok).toBe(true);
+      expect(await memberCanStart()).toBe(true);
+    });
+
+    it('lets any member start one when the team has no admins', async () => {
+      const db = await getDb();
+      await db.collection('teams').updateOne({ _id: new ObjectId(teamId) }, { $set: { admins: [] } });
+      expect((await memberStarts()).ok).toBe(true);
+      expect(await memberCanStart()).toBe(true);
+    });
+
+    it('tells a team admin they can start one', async () => {
+      const res = await wormhole<{ canStartStandup: boolean }>('huddle.conversations.list', { teamId }, authorJwt);
+      expect(res.result.canStartStandup).toBe(true);
+    });
   });
 
   it('only team members can start the huddle', async () => {
