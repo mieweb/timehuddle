@@ -79,7 +79,7 @@ async function holdLink(link, field, body) {
         orgId: link.orgId,
         teamId: link.teamId,
         linkId: link._id.toHexString(),
-        url: SETTINGS_URL,
+        url: `${SETTINGS_URL}&org=${encodeURIComponent(link.orgId)}`,
       },
     }).catch((err) => console.error('[repo-sync] notice failed:', err));
   }

@@ -10,6 +10,7 @@ import {
   Select,
   Text,
 } from '@mieweb/ui';
+import { CircleHelp } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import {
@@ -20,13 +21,18 @@ import {
   type RepoLinksAnswer,
   type RepoSyncResult,
 } from '../../lib/api';
+import { DOCS_SITE_URL, LEGAL_TEXT } from '../../ui/legal';
 
 import { LinkConfirmDialog, UnlinkDialog, shareWarning } from './RepoLinkDialogs';
+
+/** The setup and linking guide (docs/github-connect.md), published from main by GitHub Pages. */
+const REPO_LINKS_GUIDE_URL = `${DOCS_SITE_URL}/github-connect.html#linking-repositories-to-teams`;
 
 export const REPO_LINKS_STRINGS = {
   title: 'GitHub repositories',
   description:
     "Link a repository to a team, and its open issues become that team's tickets. Everyone on the team sees them, with or without GitHub of their own.",
+  guide: 'How linking works',
   notSetUp:
     "GitHub repositories aren't set up on this TimeHuddle yet. Whoever runs it adds a GitHub App.",
   installHelp:
@@ -274,7 +280,17 @@ export function RepoLinksCard({ orgId }: { orgId: string }) {
       <CardHeader>
         <CardTitle>{REPO_LINKS_STRINGS.title}</CardTitle>
         <Text variant="muted" size="sm">
-          {REPO_LINKS_STRINGS.description}
+          {REPO_LINKS_STRINGS.description}{' '}
+          <a
+            className="org-repo-links-guide inline-flex items-center gap-1 underline"
+            href={REPO_LINKS_GUIDE_URL}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {REPO_LINKS_STRINGS.guide}
+            <CircleHelp className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="sr-only"> {LEGAL_TEXT.opensInNewTab}</span>
+          </a>
         </Text>
       </CardHeader>
       <CardContent className="space-y-4">

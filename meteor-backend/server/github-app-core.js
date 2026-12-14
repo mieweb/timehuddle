@@ -47,3 +47,13 @@ export function installUrlFor(slug) {
     ? `https://github.com/apps/${slug}/installations/new`
     : null;
 }
+
+/**
+ * Whether listing an installation's repositories failed only because GitHub
+ * no longer lets the app in: suspended, or removed while being listed. That
+ * installation has nothing to offer; a rate limit or anything else is a real
+ * failure.
+ */
+export function installationShutOut(err) {
+  return !err?.rateLimited && [401, 403, 404].includes(err?.status);
+}

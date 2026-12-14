@@ -7,7 +7,7 @@
  * (see docs/github-connect.md). Installation tokens last an hour; each is kept
  * in memory, narrowed to one repository, until shortly before it runs out.
  */
-import { appJwt, installUrlFor, privateKeyFrom } from './github-app-core';
+import { appJwt, installUrlFor, installationShutOut, privateKeyFrom } from './github-app-core';
 import { readGithubAnswer, sendToGithub } from './github-client';
 
 const TOKEN_EARLY_MS = 5 * 60 * 1000;
@@ -74,30 +74,44 @@ export async function repoRequest({ installationId, repoId }, path) {
   return readGithubAnswer(res);
 }
 
-/** Every repository installed with the app: `{ id, fullName, private }`, across installations. */
+/** The repositories one installation was given: `{ id, fullName, private }`. */
+async function reposOf(installationId) {
+  const repos = [];
+  for (let page = 1; page <= 10; page += 1) {
+    const token = await installationToken(installationId);
+    const answer = await sendToGithub(
+      `/installation/repositories?per_page=100&page=${page}`,
+      token,
+    ).then(readGithubAnswer);
+    const batch = answer?.repositories ?? [];
+    repos.push(
+      ...batch.map((repo) => ({
+        id: repo.id,
+        fullName: repo.full_name,
+        private: Boolean(repo.private),
+      })),
+    );
+    if (batch.length < 100) break;
+  }
+  return repos;
+}
+
+/**
+ * Every repository installed with the app: `{ id, fullName, private }`, across
+ * installations. A suspended installation, or one GitHub shuts the app out of
+ * while listing, offers nothing; it doesn't hide the others.
+ */
 export async function installedRepos({ maxInstallations = 100 } = {}) {
   const installations = (await asApp(`/app/installations?per_page=${maxInstallations}`)) ?? [];
   const lists = await Promise.all(
-    installations.map(async (installation) => {
-      const repos = [];
-      for (let page = 1; page <= 10; page += 1) {
-        const token = await installationToken(installation.id);
-        const answer = await sendToGithub(
-          `/installation/repositories?per_page=100&page=${page}`,
-          token,
-        ).then(readGithubAnswer);
-        const batch = answer?.repositories ?? [];
-        repos.push(
-          ...batch.map((repo) => ({
-            id: repo.id,
-            fullName: repo.full_name,
-            private: Boolean(repo.private),
-          })),
-        );
-        if (batch.length < 100) break;
-      }
-      return repos;
-    }),
+    installations
+      .filter((installation) => !installation.suspended_at)
+      .map((installation) =>
+        reposOf(installation.id).catch((err) => {
+          if (installationShutOut(err)) return [];
+          throw err;
+        }),
+      ),
   );
   return lists.flat();
 }

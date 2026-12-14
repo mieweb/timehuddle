@@ -47,6 +47,16 @@ describe('RepoLinksCard', () => {
     expect(api.available).not.toHaveBeenCalled();
   });
 
+  it('links to the guide, in a new tab', async () => {
+    api.list.mockResolvedValue({ configured: false, installUrl: null, teams: [], links: [] });
+    render(<RepoLinksCard orgId="org-a" />);
+    const guide = await screen.findByRole('link', { name: /How linking works/ });
+    expect(guide.getAttribute('href')).toBe(
+      'https://mieweb.github.io/timehuddle/github-connect.html#linking-repositories-to-teams',
+    );
+    expect(guide.getAttribute('target')).toBe('_blank');
+  });
+
   it('still lists saved links to unlink when the server has no GitHub App', async () => {
     api.list.mockResolvedValue({
       configured: false,

@@ -4,10 +4,10 @@
  * Pages from `docs/`, so they open without signing in and match what the
  * store listings link to.
  */
-const LEGAL_BASE_URL = 'https://mieweb.github.io/timehuddle';
+export const DOCS_SITE_URL = 'https://mieweb.github.io/timehuddle';
 
-export const TERMS_URL = `${LEGAL_BASE_URL}/terms.html`;
-export const PRIVACY_URL = `${LEGAL_BASE_URL}/privacy.html`;
+export const TERMS_URL = `${DOCS_SITE_URL}/terms.html`;
+export const PRIVACY_URL = `${DOCS_SITE_URL}/privacy.html`;
 
 export const LEGAL_TEXT = {
   terms: 'Terms of Use',

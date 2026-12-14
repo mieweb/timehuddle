@@ -3,7 +3,12 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { appJwt, installUrlFor, privateKeyFrom } from '../server/github-app-core';
+import {
+  appJwt,
+  installUrlFor,
+  installationShutOut,
+  privateKeyFrom,
+} from '../server/github-app-core';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -56,5 +61,19 @@ describe('where the app is installed from', () => {
     );
     expect(installUrlFor('')).toBeNull();
     expect(installUrlFor('../x')).toBeNull();
+  });
+});
+
+describe('an installation that shuts the app out', () => {
+  it('counts suspended or removed installations as having nothing', () => {
+    for (const status of [401, 403, 404]) {
+      expect(installationShutOut({ status, rateLimited: false })).toBe(true);
+    }
+  });
+
+  it('still fails on a rate limit or any other error', () => {
+    expect(installationShutOut({ status: 403, rateLimited: true })).toBe(false);
+    expect(installationShutOut({ status: 500, rateLimited: false })).toBe(false);
+    expect(installationShutOut(new Error('network down'))).toBe(false);
   });
 });
