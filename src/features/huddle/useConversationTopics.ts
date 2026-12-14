@@ -43,6 +43,8 @@ export function useConversationTopics(
   // Answers for a team the reader has since left are dropped.
   const teamRef = useRef(teamId);
   teamRef.current = teamId;
+  // Only the newest request's answer counts: an older one arriving last would be a stale list.
+  const requestRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!teamId) {
@@ -50,10 +52,11 @@ export function useConversationTopics(
       setCanStartStandup(false);
       return;
     }
+    const request = ++requestRef.current;
     try {
       const { conversations: list, canStartStandup: canStart } =
         await huddleApi.listConversations(teamId);
-      if (teamRef.current !== teamId) return;
+      if (teamRef.current !== teamId || requestRef.current !== request) return;
       setConversations(list);
       setCanStartStandup(!!canStart);
       setLoadedFor(teamId);
@@ -62,7 +65,7 @@ export function useConversationTopics(
     } catch (err) {
       // The feed still works without names; the next refresh tries again.
       console.error('[Huddle] Failed to load conversations:', err);
-      if (teamRef.current === teamId) {
+      if (teamRef.current === teamId && requestRef.current === request) {
         failedRef.current = teamId;
         setFailedFor(teamId);
       }

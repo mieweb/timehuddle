@@ -97,6 +97,25 @@ describe('useConversationTopics', () => {
     live.openId = null;
   });
 
+  it('ignores an older list that arrives after a newer one', async () => {
+    const started = { ...workday, id: 'c'.repeat(24) };
+    let answerOld: (value: unknown) => void = () => {};
+    listConversations.mockResolvedValueOnce({ conversations: [workday] });
+    listConversations.mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)));
+    listConversations.mockResolvedValueOnce({ conversations: [workday, started] });
+    const { result } = renderHook(() => useConversationTopics('t1', []));
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(1));
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(result.current.topics.byId.has(started.id)).toBe(true));
+    await act(async () => answerOld({ conversations: [workday] }));
+    expect(result.current.topics.byId.has(started.id)).toBe(true);
+  });
+
   it('reloads the list when the page is shown again, so a rename elsewhere arrives', async () => {
     listConversations.mockResolvedValue({ conversations: [workday] });
     renderHook(() => useConversationTopics('t1', []));
