@@ -14,7 +14,7 @@ import { toConversationTopics, type ConversationTopics } from './superChatFeed';
  * opened with you, a workday a teammate just started), the list is fetched
  * again — once per unknown id (#866 R22). So it is when the team's open
  * standup, watched live, or a "Standup started" notice names one the list
- * doesn't have (#957): a new one shows, and the old one reads Closed, for
+ * doesn't have, or has closed (#957; a start can adopt a listed day): a new one shows, and the old one reads Closed, for
  * everyone on Huddle, without waiting for a post in it. A list that failed to load is
  * tried again whenever the posts change, and when the page is shown again, so
  * names also catch up with a rename made elsewhere.
@@ -101,8 +101,20 @@ export function useConversationTopics(
     }
     if (loadedFor !== teamId) return;
     const known = new Set(conversations.map((c) => c.id));
+    // A start can adopt a day already in the list (a legacy one), so the open
+    // standup is stale when the list has it closed, not only when it lacks it.
+    const openStale =
+      typeof liveOpenId === 'string' &&
+      !!liveOpenId &&
+      !asked.current.has(`open:${liveOpenId}`) &&
+      conversations.some((c) => c.id === liveOpenId && !!c.closedAt);
     const isUnknown = (id: unknown): id is string =>
       typeof id === 'string' && !!id && !known.has(id) && !asked.current.has(id);
+    if (openStale) {
+      asked.current.add(`open:${liveOpenId}`);
+      void refresh();
+      return;
+    }
     const unknown =
       (isUnknown(liveOpenId) ? liveOpenId : undefined) ??
       posts.find((p) => isUnknown(p.conversationId))?.conversationId ??

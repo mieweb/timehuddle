@@ -100,7 +100,7 @@ test.describe('Huddle inbox filters', () => {
     await groupBy.click();
     const descriptions = {
       All: 'Every update in one thread, oldest first',
-      Conversation: 'Stand-up to stand-up threads, team conversations and direct messages',
+      Standup: 'Stand-up to stand-up threads, team conversations and direct messages',
       Session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
       Author: 'Posts written by one teammate, visible to the whole team',
       Ticket: 'Updates grouped by the work item they link to',

@@ -889,9 +889,16 @@ export function postsToConversations(
   const spanOf = (key: string) =>
     threadBy === 'conversation' ? standupSpan(topics?.byId.get(key), topics) : null;
   const allSessions = threadBy === 'conversation' ? collectSessions(sessionContext) : [];
+  // `now` is rounded down to the minute, but a standup starts at a second: judged at
+  // `now`, a running shift would stay in the standup that just closed until the
+  // next minute. So the present is never taken as earlier than the newest start.
+  const spanNow = Math.max(
+    now,
+    ...[...(topics?.byId.values() ?? [])].map((t) => (t.startedAt ? Date.parse(t.startedAt) : 0)),
+  );
   for (const topic of topics?.byId.values() ?? []) {
     const span = threadBy === 'conversation' ? standupSpan(topic, topics) : null;
-    if (span && !groups.has(topic.id) && allSessions.some((s) => sessionInSpan(s, span, now))) {
+    if (span && !groups.has(topic.id) && allSessions.some((s) => sessionInSpan(s, span, spanNow))) {
       groups.set(topic.id, []);
     }
   }
@@ -903,7 +910,7 @@ export function postsToConversations(
       threadBy === 'ticket'
         ? []
         : span
-          ? allSessions.filter((s) => sessionInSpan(s, span, now))
+          ? allSessions.filter((s) => sessionInSpan(s, span, spanNow))
           : collectSessions(groupPosts);
 
     const participants = new Map<string, Participant>();
@@ -921,7 +928,7 @@ export function postsToConversations(
     const lineContext: ClockLineContext = {
       viewer,
       includeDay: threadBy === 'person',
-      liveAt: Math.max(now, ...groupPosts.map((p) => postTime(p) + 1)),
+      liveAt: Math.max(spanNow, ...groupPosts.map((p) => postTime(p) + 1)),
       // A Conversation thread's key is its topic's id.
       span,
     };
@@ -1151,8 +1158,9 @@ export function withTodayConversation(
  * Conversation grouping lists every open topic, posts or not: a direct or team
  * conversation someone just made, or a workday just started, gets an empty
  * thread (same id its first post will land in) so it can be opened and posted
- * to. Closed workdays with nothing loaded stay out. Other groupings are
- * returned as they are.
+ * to. Closed workdays with nothing loaded stay out, unless one is the
+ * `linkedId` conversation a link points at: a notice for a standup that closed
+ * unposted still opens. Other groupings are returned as they are.
  */
 export function withTopicConversations(
   conversations: SuperChatConversation[],
@@ -1160,13 +1168,14 @@ export function withTopicConversations(
   topics: ConversationTopics,
   viewer: { userId: string; name: string },
   now: number = Date.now(),
+  linkedId: string | null = null,
 ): SuperChatConversation[] {
   if (threadBy !== 'conversation') return conversations;
   const present = new Set(conversations.map((c) => c.id));
   const empty: SuperChatConversation[] = [];
   for (const topic of topics.byId.values()) {
     const id = conversationThreadId(topic.id);
-    if (present.has(id) || !topicIsOpen(topic)) continue;
+    if (present.has(id) || (!topicIsOpen(topic) && id !== linkedId)) continue;
     const hint =
       topic.kind === 'workday' ? THREAD_TEXT.emptyWorkday : THREAD_TEXT.emptyConversation;
     empty.push(emptyConversation(id, inboxTitle(topic), viewer, hint, now));

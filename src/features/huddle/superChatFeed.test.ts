@@ -163,10 +163,10 @@ describe('postsToConversations', () => {
           closedAt,
         }) as HuddleConversation;
       /** Clocked in at 8:58 with a plan, then a standup started at 9:30. */
-      const clockLines = (closedEarlier: HuddleConversation, endTime: number | null) => {
+      const clockLines = (closedEarlier: HuddleConversation, endTime: number | null, now = NOW) => {
         const topics = toConversationTopics([
           closedEarlier,
-          standup(hex('b'), iso(SEP_29_0930), null),
+          standup(hex('b'), closedEarlier.closedAt!, null),
         ]);
         const session = { startTime: SEP_29_0858, endTime };
         const posts = [
@@ -183,7 +183,7 @@ describe('postsToConversations', () => {
           posts,
           'conversation',
           VIEWER_MEMBER,
-          NOW,
+          now,
           posts,
           topics,
         );
@@ -205,6 +205,18 @@ describe('postsToConversations', () => {
 
       it('shows "still clocked in" only in the open standup', () => {
         const lines = clockLines(standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)), null);
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
+        expect(lines(hex('b'))).toEqual(['You are still clocked in · since 8:58 AM']);
+      });
+
+      it('moves "still clocked in" the moment a standup starts, not at the next whole minute', () => {
+        const startedAt = SEP_29_0930 + 45_000;
+        const lines = clockLines(
+          standup(hex('a'), iso(SEP_28_0900), iso(startedAt)),
+          null,
+          // The page's clock is rounded down to the minute, before the start.
+          SEP_29_0930,
+        );
         expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
         expect(lines(hex('b'))).toEqual(['You are still clocked in · since 8:58 AM']);
       });
@@ -1406,6 +1418,12 @@ describe('Conversation grouping (#866)', () => {
     );
     expect(ids).not.toContain(conversationThreadId(WED));
     expect(ids.filter((id) => id === conversationThreadId(DM))).toHaveLength(1);
+  });
+
+  it('still shows a closed workday with nothing loaded when a link points at it', () => {
+    const wed = conversationThreadId(WED);
+    const convs = withTopicConversations([], 'conversation', topics, me, Date.now(), wed);
+    expect(convs.map((c) => c.id)).toContain(wed);
   });
 
   it('leaves other groupings alone', () => {

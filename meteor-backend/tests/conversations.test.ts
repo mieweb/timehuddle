@@ -285,6 +285,20 @@ describe('workdays run from one huddle start to the next', () => {
     expect(open[0].startedAt.getTime()).toBe(closed!.closedAt.getTime());
   });
 
+  it('a start that finds the old standup just closed and none open opens at that close (R1)', async () => {
+    const old = await startedYesterday();
+    const closedAt = new Date(Date.now() - 5_000);
+    const db = await getDb();
+    // Another start is between its close and its open.
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: new ObjectId(old.result.id) }, { $set: { closedAt }, $unset: { open: '' } });
+    expect((await startWorkday()).ok).toBe(true);
+    const open = await openWorkdays();
+    expect(open).toHaveLength(1);
+    expect(open[0].startedAt.getTime()).toBe(closedAt.getTime());
+  });
+
   it('posts racing with no workday open end with one workday (R3)', async () => {
     const results = await Promise.all([createPost(), createPost(), createPost(), createPost()]);
     expect(results.every((r) => r.ok)).toBe(true);

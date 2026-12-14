@@ -82,6 +82,21 @@ describe('useConversationTopics', () => {
     live.openId = null;
   });
 
+  it('asks again when the live open standup is one it has listed as closed, once (an adopted day)', async () => {
+    const closed = { ...workday, closedAt: '2026-11-12T17:00:00.000Z' };
+    listConversations.mockResolvedValueOnce({ conversations: [closed] });
+    listConversations.mockResolvedValue({ conversations: [workday] });
+    const posts: HuddlePost[] = [];
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', posts));
+    await waitFor(() => expect(result.current.topics.byId.get(closed.id)?.closedAt).toBeTruthy());
+    live.openId = closed.id;
+    rerender();
+    await waitFor(() => expect(result.current.topics.byId.get(closed.id)?.closedAt).toBeFalsy());
+    rerender();
+    expect(listConversations).toHaveBeenCalledTimes(2);
+    live.openId = null;
+  });
+
   it('reloads the list when the page is shown again, so a rename elsewhere arrives', async () => {
     listConversations.mockResolvedValue({ conversations: [workday] });
     renderHook(() => useConversationTopics('t1', []));

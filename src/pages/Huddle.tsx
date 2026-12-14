@@ -875,8 +875,18 @@ export default function Huddle() {
     );
     if (!user) return grouped;
     const me = { userId: user.id, name: user.name };
-    return withTopicConversations(grouped, threadBy, topics, me, nowMinute);
-  }, [activePosts, threadBy, viewer, nowMinute, user, scope, videoNamesVersion, topics]);
+    return withTopicConversations(grouped, threadBy, topics, me, nowMinute, conversationParam);
+  }, [
+    activePosts,
+    threadBy,
+    viewer,
+    nowMinute,
+    user,
+    scope,
+    videoNamesVersion,
+    topics,
+    conversationParam,
+  ]);
   // Search runs over whole conversations (titles, people, clock lines, post
   // fields), after grouping, so a match keeps its thread intact. All has just
   // the one thread, so there it narrows the posts in it instead.

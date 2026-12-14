@@ -25,6 +25,7 @@ import {
   acceptsPosts,
   isFreshStart,
   isOpen,
+  RESTART_GUARD_MS,
   isTeamMember,
   legacyDateKeyFor,
   runsTeam,
@@ -176,6 +177,24 @@ async function closeWorkday(workday, now = new Date()) {
 }
 
 /**
+ * When the standup another start closed a moment ago ended, if its replacement
+ * isn't open yet (that start is between its close and its open), else `now`:
+ * this start then opens the new one at the same instant, leaving no gap.
+ */
+async function justClosedAt(teamId, now) {
+  const closed = await conversationsCollection().findOne(
+    {
+      teamId,
+      kind: 'workday',
+      startedAt: { $ne: null },
+      closedAt: { $gte: new Date(now.getTime() - RESTART_GUARD_MS) },
+    },
+    { sort: { closedAt: -1 }, projection: { closedAt: 1 } },
+  );
+  return closed?.closedAt instanceof Date ? closed.closedAt : now;
+}
+
+/**
  * Start the team's standup: close the open workday and open one for `dateKey`.
  * A team may start more than one a day (#957); a start within RESTART_GUARD_MS
  * of a person's start returns that standup, whatever date it carries (two
@@ -195,7 +214,7 @@ export async function startWorkday(userId, team, dateKey) {
   // One instant ends the old standup and starts the new one, so a clock line
   // in between falls in one of them, not neither nor both (#957 D9). Two starts
   // at once both start the new one when the close that took effect ended the old.
-  const boundary = current ? await closeWorkday(current, now) : now;
+  const boundary = current ? await closeWorkday(current, now) : await justClosedAt(teamId, now);
   const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, boundary);
   if (workday.startedBy === null) {
     // A post opened this one in the moment between our close and open (#866 R2):
