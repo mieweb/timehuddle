@@ -1,8 +1,8 @@
 import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isObjectIdHex, isValidId } from './collections';
 import { requireIdentity } from './auth-bridge';
-import { requireTeamMembership } from './permissions';
+import { readableTeamIds, requireTeamMembership } from './permissions';
 import { requireProfileAccess } from './profile-access';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -41,6 +41,26 @@ async function getLog(userId, limit = 50, before) {
           : String(docs[docs.length - 1].occurredAt))
       : null;
   return { events, nextCursor };
+}
+
+/**
+ * `events` without those about a ticket in a team `viewerId` can't read: their
+ * payload names the ticket, and sharing one team with this person doesn't
+ * show another team's tickets (#939).
+ */
+async function onlyReadableTickets(viewerId, events) {
+  const ticketIds = [...new Set(events.map((e) => e.payload.ticketId).filter(isObjectIdHex))];
+  const tickets = ticketIds.length
+    ? await rawDb()
+        .collection('tickets')
+        .find({ _id: { $in: ticketIds.map((id) => new ObjectId(id)) } }, { projection: { teamId: 1 } })
+        .toArray()
+    : [];
+  const ticketTeam = new Map(tickets.map((t) => [t._id.toHexString(), t.teamId]));
+  const teamOf = (e) => ticketTeam.get(e.payload.ticketId) ?? e.payload.teamId ?? e.teamId;
+  const aboutTickets = events.filter((e) => e.payload.ticketId);
+  const readable = await readableTeamIds(viewerId, aboutTickets.map(teamOf).filter(Boolean));
+  return events.filter((e) => !e.payload.ticketId || readable.has(teamOf(e)));
 }
 
 // The log reads one user's (or one ticket's) activity, newest first. A session
@@ -83,7 +103,9 @@ Meteor.methods({
       'You can only view activity of teammates.',
     );
 
-    return getLog(targetUserId, limit, before);
+    const log = await getLog(targetUserId, limit, before);
+    if (targetUserId === userId) return log;
+    return { ...log, events: await onlyReadableTickets(userId, log.events) };
   },
 
   async 'activity.ticketActivity'({ ticketId, limit } = {}) {

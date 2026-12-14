@@ -119,13 +119,15 @@ async function notifyNewAssignees(requesterId, assigneeIds, { ticketId, ticketTi
  * already validated. Returns the stored document.
  *
  * `addToBoard: false` leaves My Board alone, for a caller that puts the ticket
- * there itself through the capacity-checked `myBoard.addMany`.
+ * there itself through the capacity-checked `myBoard.addMany`. `announce:
+ * false` skips the activity, for tickets a linked repository's sync makes by
+ * the hundred.
  */
 export async function insertTicket(
   userId,
   { teamId, orgId },
   fields,
-  { addToBoard = true } = {},
+  { addToBoard = true, announce = true } = {},
 ) {
   const _id = await Tickets.insertAsync({
     teamId,
@@ -145,11 +147,13 @@ export async function insertTicket(
       console.error('[ticket] add to My Board failed:', err),
     );
   }
-  await emitTicketActivity(userId, teamId, 'ticket.created', {
-    ticketId,
-    ticketTitle: doc.title,
-    teamId,
-  });
+  if (announce) {
+    await emitTicketActivity(userId, teamId, 'ticket.created', {
+      ticketId,
+      ticketTitle: doc.title,
+      teamId,
+    });
+  }
   await notifyNewAssignees(userId, doc.assignedTo ?? [], {
     ticketId,
     ticketTitle: doc.title,
