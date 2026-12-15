@@ -49,6 +49,14 @@ export const clockText = {
   prompt: (mode: ComposerMode) =>
     mode === 'plan' ? 'What are you working on?' : 'What did you work on?',
   /**
+   * A post the clock action is waiting for (#959): it clocked in or out first
+   * and the post didn't land, so the composer only posts it.
+   */
+  owedNote: (mode: ComposerMode) =>
+    mode === 'plan'
+      ? "You're clocked in, but your plan didn't post. Post it here."
+      : "You're clocked out, but your wrap-up didn't post. Post it before you clock in again.",
+  /**
    * Where the post goes. `HUDDLE_LINK_TOKEN` marks the link; `teamName` is
    * given when a wrap-up posts to a team other than the one selected.
    */
@@ -61,8 +69,10 @@ export const clockText = {
   placeholder: (mode: ComposerMode) => (mode === 'plan' ? "Today I'll…" : 'I worked on…'),
   /** The collapsed one-line stand-in's accessible name. */
   writeLabel: (mode: ComposerMode) => (mode === 'plan' ? 'Write a plan' : 'Write a wrap-up'),
-  submit: (mode: ComposerMode) =>
-    mode === 'plan' ? 'Clock in with a plan' : 'Clock out with a wrap-up',
+  submit: (mode: ComposerMode, owed = false) => {
+    if (owed) return mode === 'plan' ? 'Post plan' : 'Post wrap-up';
+    return mode === 'plan' ? 'Clock in with a plan' : 'Clock out with a wrap-up';
+  },
   pulse: (clockedIn: boolean) => (clockedIn ? 'Clock out with Pulse' : 'Clock in with Pulse'),
   /** Between the two ways to clock in or out: "Clock in with a plan or Clock in with Pulse". */
   or: 'or',
@@ -74,11 +84,13 @@ export const clockText = {
       ? "One ticket couldn't be added to your plan. Add it with Ticket."
       : `${count} tickets couldn't be added to your plan. Add them with Ticket.`,
   noWrapUpTeam: 'No team for this session — cannot post a wrap-up.',
-  shortcutHint: (mode: ComposerMode, empty: boolean) => {
-    const action = mode === 'plan' ? 'clock in' : 'clock out';
-    if (!empty) return `⌘↵ to post and ${action}`;
+  shortcutHint: (mode: ComposerMode, empty: boolean, owed = false) => {
+    const action = owed
+      ? '⌘↵ to post'
+      : `⌘↵ to post and ${mode === 'plan' ? 'clock in' : 'clock out'}`;
+    if (!empty) return action;
     const first = mode === 'plan' ? 'Write a plan first' : 'Write a wrap-up first';
-    return `${first} · ⌘↵ to post and ${action}`;
+    return `${first} · ${action}`;
   },
 
   // ── Recent sessions ──

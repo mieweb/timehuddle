@@ -228,7 +228,7 @@ describe('TicketStartProvider', () => {
       await stopped;
     });
 
-    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', expect.any(Number), true);
+    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', true);
     expect(toast.info).toHaveBeenCalledWith('Stopped Fix login', expect.anything());
   });
 
@@ -241,7 +241,7 @@ describe('TicketStartProvider', () => {
       await result.current.stop({ sessionId: 's0', ticketKey: 'huddle:abc', label: 'Fix login' });
     });
 
-    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', expect.any(Number), false);
+    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', false);
   });
 
   it('starts a Work page entry by its session', async () => {
@@ -256,7 +256,7 @@ describe('TicketStartProvider', () => {
       });
     });
 
-    expect(timerApi.startSession).toHaveBeenCalledWith('w1', expect.any(Number), undefined);
+    expect(timerApi.startSession).toHaveBeenCalledWith('w1', undefined);
     expect(toast.success).toHaveBeenCalledWith('Started Fix login', expect.anything());
   });
 
@@ -427,6 +427,26 @@ describe('TicketStartProvider', () => {
       expect(result.current.pending).toEqual(
         expect.objectContaining({ request: null, alsoPlanned: pins }),
       );
+    });
+
+    it('a waiting start holds while the clock-in’s plan is still being posted (#959)', async () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+      act(() => result.current.startSession(pins));
+      act(() => {
+        result.current.startOnClockIn(firstPin);
+      });
+
+      // The Clock page clocks in first, then posts the plan.
+      act(() => result.current.holdPending(true));
+      clockInNow(rerender);
+      expect(mockStart).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenLastCalledWith('/app/clock');
+
+      act(() => result.current.holdPending(false));
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
+      expect(mockStart).toHaveBeenCalledWith(pins[0], expect.anything());
     });
   });
 

@@ -1650,11 +1650,12 @@ Meteor.startup(async () => {
       properties: {
         teamId: { type: 'string' },
         planPostId: { type: 'string', description: 'Link this plan post to the new session' },
-        at: {
-          type: 'number',
+        planComing: {
+          type: 'boolean',
           description:
-            'When Clock in was pressed (ms since the epoch); used when at most 30 minutes old',
+            'The plan is posted right after this clock-in and takes its time; admins are told when it lands',
         },
+        at: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
         dateKey: {
           type: 'string',
           description:
@@ -1671,12 +1672,22 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         teamId: { type: 'string' },
-        at: {
-          type: 'number',
+        wrapUpComing: {
+          type: 'boolean',
           description:
-            'When Clock out was pressed (ms since the epoch); used when at most 30 minutes old',
+            'The wrap-up is posted right after this clock-out and takes its time; the next clock-in waits for it',
         },
+        at: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
       },
+      required: ['teamId'],
+    },
+  });
+
+  Wormhole.expose('clock.pendingWrapUp', {
+    description: "The caller's ended session in a team still waiting for its wrap-up, or null",
+    inputSchema: {
+      type: 'object',
+      properties: { teamId: { type: 'string' } },
       required: ['teamId'],
     },
   });
@@ -2334,7 +2345,7 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         entryId: { type: 'string' },
-        now: { type: 'number' },
+        now: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
         tz: { type: 'string' },
         discardSessionId: { type: 'string' },
       },
@@ -2347,7 +2358,7 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        now: { type: 'number' },
+        now: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
         discardUpdate: { type: 'boolean' },
       },
       required: ['sessionId'],

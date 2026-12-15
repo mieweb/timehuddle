@@ -128,6 +128,19 @@ async function ensurePlan(event) {
 const ticketIdOf = (item) => (item.ticketId ? [item.ticketId] : []);
 
 /**
+ * Start session `clockEventId`'s plan from the plan post that just landed for
+ * it (#959). The Clock page clocks in before posting the plan, so the plan was
+ * read empty at clock-in; starting it here bumps `planRev`, which is what
+ * tells the page to read it again. Best effort: the plan is still started the
+ * first time it is read.
+ */
+export async function startSessionPlan(clockEventId) {
+  if (!isValidId(clockEventId)) return;
+  const event = await clockEvents().findOne({ _id: new ObjectId(clockEventId) });
+  if (event) await ensurePlan(event);
+}
+
+/**
  * Each ticket's time in a session: its closed stints' seconds, and when the
  * one running started: `Map<ticketId, { closedSeconds, runningSince }>`.
  */

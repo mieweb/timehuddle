@@ -197,6 +197,47 @@ describe('timers (wormhole)', () => {
     expect(sessions.length).toBeGreaterThanOrEqual(3); // At least 3 timer sessions
   });
 
+  it("starts and stops at the server's time, not one the client sends (#959)", async () => {
+    const today = new Date().toISOString().split('T')[0];
+    const db = await getDb();
+    const entry = await wormhole<{ entry: { id: string } }>(
+      'timers.createEntry',
+      { ticketId, date: today, notifyAdmins: false },
+      jwt,
+    );
+    expect(entry.ok).toBe(true);
+
+    const before = Date.now();
+    const started = await wormhole<{ session: { id: string } }>(
+      'timers.startSession',
+      { entryId: entry.result.entry.id, now: before - 60 * 60 * 1000 },
+      jwt,
+    );
+    expect(started.ok).toBe(true);
+    const stopped = await wormhole(
+      'timers.stopSession',
+      { sessionId: started.result.session.id, now: before + 60 * 60 * 1000 },
+      jwt,
+    );
+    expect(stopped.ok).toBe(true);
+    const after = Date.now();
+
+    const session = await db
+      .collection('timers')
+      .findOne({ _id: new ObjectId(started.result.session.id) });
+    expect(session!.startTime).toBeGreaterThanOrEqual(before);
+    expect(session!.endTime).toBeGreaterThanOrEqual(session!.startTime);
+    expect(session!.endTime).toBeLessThanOrEqual(after);
+    // One time for the session and the update that announced it.
+    expect(session!.createdAt.getTime()).toBe(session!.startTime);
+    if (session!.huddlePostId) {
+      const update = await db
+        .collection('huddlePosts')
+        .findOne({ _id: new ObjectId(session!.huddlePostId) });
+      expect(update!.createdAt.getTime()).toBe(session!.startTime);
+    }
+  });
+
   it('creates separate work items for different dates', async () => {
     const db = await getDb();
     const today = new Date().toISOString().split('T')[0];

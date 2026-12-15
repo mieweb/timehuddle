@@ -101,6 +101,12 @@ interface TicketStartContextValue {
    * a clock-in that fails.
    */
   startOnClockIn: (request: TicketStartRequest) => () => void;
+  /**
+   * Hold a waiting start while a clock-in's plan is still being posted (#959):
+   * the Clock page clocks in first, and the start (and its trip back) waits
+   * until the plan has landed. Released with `false`.
+   */
+  holdPending: (held: boolean) => void;
   /** The ticket key being started or stopped right now, for a row's spinner. */
   busyKey: string | null;
   pending: PendingTicketStart | null;
@@ -172,6 +178,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [prompt, setPrompt] = useState<TicketStartRequest | null>(null);
   const [promptError, setPromptError] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingTicketStart | null>(null);
+  const [pendingHeld, holdPending] = useState(false);
   const [stintQuestion, setStintQuestion] = useState<ShortStintQuestion | null>(null);
   // Redmine time waiting for its comment prompt, one prompt at a time. A second
   // ticket left while the first prompt is open waits behind it.
@@ -254,11 +261,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
             // A carried issue's ticket is new to the Redmine list's linked issues.
             if (request.ticket.sourceId === 'redmine') invalidateRedmineCache();
           } else {
-            const started = await timerApi.startSession(
-              request.entryId,
-              Date.now(),
-              discardSessionId,
-            );
+            const started = await timerApi.startSession(request.entryId, discardSessionId);
             update = started?.update;
             unsentRedmine = started?.unsentRedmine;
             outcome = 'started';
@@ -305,7 +308,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return exclusive(ticketKey, async () => {
         let stopped: Awaited<ReturnType<typeof timerApi.stopSession>> | undefined;
         try {
-          stopped = await timerApi.stopSession(sessionId, Date.now(), discardUpdate);
+          stopped = await timerApi.stopSession(sessionId, discardUpdate);
         } catch {
           toast.error(text.errorStop);
           return 'failed';
@@ -333,7 +336,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setPromptError(null);
     let clockedIn = false;
     try {
-      clockedIn = await clockIn();
+      clockedIn = !!(await clockIn());
     } catch {
       clockedIn = false;
     }
@@ -359,11 +362,11 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Start session has none to run, and just goes back.
   useEffect(() => {
     const waiting = pendingRef.current;
-    if (!isClockedIn || !waiting) return;
+    if (!isClockedIn || !waiting || pendingHeld) return;
     setPendingStart(null);
     const started = waiting.request ? runStart(waiting.request) : Promise.resolve();
     void started.then(() => navigate(waiting.returnTo));
-  }, [isClockedIn, runStart, navigate, setPendingStart]);
+  }, [isClockedIn, pendingHeld, runStart, navigate, setPendingStart]);
 
   const cancelPending = useCallback(() => setPendingStart(null), [setPendingStart]);
 
@@ -391,7 +394,16 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   return (
     <TicketStartContext.Provider
-      value={{ start, stop, startSession, startOnClockIn, busyKey, pending, cancelPending }}
+      value={{
+        start,
+        stop,
+        startSession,
+        startOnClockIn,
+        holdPending,
+        busyKey,
+        pending,
+        cancelPending,
+      }}
     >
       {children}
 

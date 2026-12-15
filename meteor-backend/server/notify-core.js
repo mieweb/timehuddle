@@ -268,6 +268,41 @@ export async function notifyClockOut({
   return userName;
 }
 
+/**
+ * Tell a team's admins that `userId` clocked in, linking the plan post when
+ * there is one, else the team's Huddle. A clock-in waiting for its plan
+ * (#959) has this sent once: by the plan when it lands, or by the fallback
+ * job when it doesn't. With `claimed`, it goes out only if this call is the
+ * one that clears the session's `clockInNotifyPending`.
+ */
+export async function notifyClockIn({ userId, teamId, clockEventId, planPostId, claimed = false }) {
+  if (claimed) {
+    const { modifiedCount } = await rawDb()
+      .collection('clockevents')
+      .updateOne(
+        { _id: new ObjectId(clockEventId), clockInNotifyPending: true },
+        { $unset: { clockInNotifyPending: '' } },
+      );
+    if (modifiedCount !== 1) return;
+  }
+  const team = await findTeam(teamId);
+  if (!team) return;
+  const userName = await userDisplayName(userId);
+  const url = huddleUrl({ teamId, postId: planPostId });
+  await Promise.all(
+    (team.admins ?? [])
+      .filter((id) => id !== userId)
+      .map((adminId) =>
+        createNotification({
+          userId: adminId,
+          title: 'Huddle',
+          body: `${userName} clocked in to ${team.name}`,
+          data: { type: 'clock-in', userId, userName, teamName: team.name, teamId, url },
+        }).catch(() => {}),
+      ),
+  );
+}
+
 /** Resolve a user's display name (better-auth `user` collection). */
 export async function userDisplayName(userId) {
   const user = await findUserById(userId);

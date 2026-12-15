@@ -32,6 +32,7 @@ function todayString(): string {
 let adminJwt: string;
 let memberJwt: string;
 let memberUserId: string;
+let adminUserId: string;
 let teamId: string;
 let memberDdp: DDPConnection;
 
@@ -44,7 +45,7 @@ beforeAll(async () => {
   memberJwt = memberAuth.jwt;
 
   const db = await getDb();
-  const adminUserId = String(
+  adminUserId = String(
     (await db.collection('users').findOne({ 'emails.address': ADMIN.email }))!._id,
   );
   memberUserId = String(
@@ -247,6 +248,172 @@ describe('plan-first clock flow (wormhole)', () => {
     ]);
     const stop = await wormhole('clock.stop', { teamId }, memberJwt);
     expect(stop.ok).toBe(true);
+  });
+
+  describe('clock action first, its post after (#959)', () => {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const postTimes = async (id: string) => {
+      const db = await getDb();
+      const post = await db.collection('huddlePosts').findOne({ _id: new ObjectId(id) });
+      return {
+        createdAt: post!.createdAt.getTime(),
+        updatedAt: post!.updatedAt.getTime(),
+        wrapUpAt: post!.wrapUpAt?.getTime(),
+      };
+    };
+    const clockInNotices = async (since: Date) => {
+      const db = await getDb();
+      return db
+        .collection('notifications')
+        .find({ userId: adminUserId, 'data.type': 'clock-in', createdAt: { $gte: since } })
+        .toArray();
+    };
+
+    it('a plan posted after the clock-in takes its time, and admins hear of it then', async () => {
+      const since = new Date();
+      const start = await wormhole<{ id: string; startTime: number; planPending: boolean }>(
+        'clock.start',
+        { teamId, planComing: true },
+        memberJwt,
+      );
+      expect(start.ok).toBe(true);
+      expect(start.result.planPending).toBe(true);
+      await sleep(250);
+      expect(await clockInNotices(since)).toHaveLength(0);
+
+      const plan = (await memberDdp.call('huddle.createPost', [
+        {
+          teamId,
+          content: { text: 'Plan, sent after the clock-in' },
+          postDate: todayString(),
+          clockEventId: start.result.id,
+        },
+      ])) as { id: string };
+
+      // One instant for the press: the plan carries the clock-in's time.
+      expect(await postTimes(plan.id)).toEqual({
+        createdAt: start.result.startTime,
+        updatedAt: start.result.startTime,
+        wrapUpAt: undefined,
+      });
+      const db = await getDb();
+      const session = await db.collection('clockevents').findOne({ _id: new ObjectId(start.result.id) });
+      expect(session!.planPending).toBeUndefined();
+      // Today's plan starts from it as it lands, so the Clock page reads it.
+      expect(session!.planRev).toBe(1);
+      // The admins' notice went out once the plan landed, linking it.
+      for (let i = 0; i < 20 && (await clockInNotices(since)).length === 0; i++) await sleep(100);
+      const notices = await clockInNotices(since);
+      expect(notices).toHaveLength(1);
+      expect(notices[0].data.url).toContain(plan.id);
+    });
+
+    it('a clock-out before its wrap-up holds the next clock-in until the wrap-up lands with its time', async () => {
+      const active = await wormhole<{ id: string }>('clock.activeForUser', {}, memberJwt);
+      const sessionId = active.result.id;
+
+      // The gate lets it go first when the wrap-up is on its way.
+      const stop = await wormhole<{ id: string; endTime: number; wrapUpPending: boolean }>(
+        'clock.stop',
+        { teamId, wrapUpComing: true },
+        memberJwt,
+      );
+      expect(stop.ok).toBe(true);
+      expect(stop.result.wrapUpPending).toBe(true);
+
+      const refused = await wormhole('clock.start', { teamId }, memberJwt);
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toMatch(/wrap-up/i);
+      const owed = await wormhole<{ id: string } | null>('clock.pendingWrapUp', { teamId }, memberJwt);
+      expect(owed.result?.id).toBe(sessionId);
+
+      await sleep(250);
+      const wrapUp = (await memberDdp.call('huddle.createPost', [
+        {
+          teamId,
+          content: { text: '**Wrap-up:** sent after the clock-out' },
+          postDate: todayString(),
+          clockEventId: sessionId,
+          wrapUp: true,
+        },
+      ])) as { id: string };
+      expect(await postTimes(wrapUp.id)).toEqual({
+        createdAt: stop.result.endTime,
+        updatedAt: stop.result.endTime,
+        wrapUpAt: stop.result.endTime,
+      });
+
+      const cleared = await wormhole<null>('clock.pendingWrapUp', { teamId }, memberJwt);
+      expect(cleared.result).toBeNull();
+      const again = await wormhole('clock.start', { teamId }, memberJwt);
+      expect(again.ok).toBe(true);
+    });
+
+    it("clocks in at the server's time, not a press time the client sends", async () => {
+      // Clocked in by the previous test: end that session cleanly first.
+      const active = await wormhole<{ id: string }>('clock.activeForUser', {}, memberJwt);
+      await memberDdp.call('huddle.createPost', [
+        {
+          teamId,
+          content: { text: '**Wrap-up:** done' },
+          postDate: todayString(),
+          clockEventId: active.result.id,
+          wrapUp: true,
+        },
+      ]);
+      expect((await wormhole('clock.stop', { teamId }, memberJwt)).ok).toBe(true);
+
+      const before = Date.now();
+      const start = await wormhole<{ id: string; startTime: number }>(
+        'clock.start',
+        { teamId, at: before - 10 * 60_000 },
+        memberJwt,
+      );
+      expect(start.ok).toBe(true);
+      expect(start.result.startTime).toBeGreaterThanOrEqual(before);
+
+      await memberDdp.call('huddle.createPost', [
+        {
+          teamId,
+          content: { text: '**Wrap-up:** done' },
+          postDate: todayString(),
+          clockEventId: start.result.id,
+          wrapUp: true,
+        },
+      ]);
+      const stop = await wormhole<{ endTime: number }>(
+        'clock.stop',
+        { teamId, at: before - 5 * 60_000 },
+        memberJwt,
+      );
+      expect(stop.ok).toBe(true);
+      expect(stop.result.endTime).toBeGreaterThanOrEqual(start.result.startTime);
+    });
+
+    it('a plan posted just before the clock-in (older apps) gives it its time', async () => {
+      const plan = (await memberDdp.call('huddle.createPost', [
+        { teamId, content: { text: 'Plan first, as older apps do' }, postDate: todayString() },
+      ])) as { id: string };
+      await sleep(250);
+      const start = await wormhole<{ id: string; startTime: number }>(
+        'clock.start',
+        { teamId, planPostId: plan.id },
+        memberJwt,
+      );
+      expect(start.ok).toBe(true);
+      expect(start.result.startTime).toBe((await postTimes(plan.id)).createdAt);
+
+      await memberDdp.call('huddle.createPost', [
+        {
+          teamId,
+          content: { text: '**Wrap-up:** done' },
+          postDate: todayString(),
+          clockEventId: start.result.id,
+          wrapUp: true,
+        },
+      ]);
+      expect((await wormhole('clock.stop', { teamId }, memberJwt)).ok).toBe(true);
+    });
   });
 
   it('gate turned back off: clock in/out works again without a post', async () => {

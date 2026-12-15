@@ -128,6 +128,41 @@ describe('useClockToggle', () => {
       expect(mockStart).not.toHaveBeenCalled();
     });
 
+    it('lets a clock-in through the plan gate when its plan is posted right after', async () => {
+      setupTeam({ activeClockEvent: null, requirePlan: true });
+      const { result } = renderHook(() => useClockToggle());
+
+      let session: Awaited<ReturnType<typeof result.current.clockIn>> = null;
+      await act(async () => {
+        session = await result.current.clockIn({ planComing: true });
+      });
+
+      // The new session comes back, so the plan can be posted to it.
+      expect(session).toEqual({ id: 'evt1', teamId: 'team1' });
+      expect(mockStart).toHaveBeenCalledWith('team1', {
+        planComing: true,
+        dateKey: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      });
+    });
+
+    it("says why when the last session's wrap-up hasn't landed yet", async () => {
+      setupTeam({ activeClockEvent: null });
+      mockStart.mockRejectedValueOnce(
+        new ApiError('Post the wrap-up for your last session first', 500, 'wrap-up-pending'),
+      );
+      const { result } = renderHook(() => useClockToggle());
+
+      let session: Awaited<ReturnType<typeof result.current.clockIn>> = null;
+      await act(async () => {
+        session = await result.current.clockIn();
+      });
+
+      expect(session).toBeNull();
+      expect(result.current.clockBlockedReason).toBe(
+        'Post the wrap-up for your last session first',
+      );
+    });
+
     it('is not gated when the resolved setting is off', async () => {
       setupTeam({ activeClockEvent: null, requirePlan: false });
       const { result } = renderHook(() => useClockToggle());
@@ -144,13 +179,12 @@ describe('useClockToggle', () => {
 
       await act(() => result.current.clockIn());
 
-      // The local date goes along, so the first clock-in of a day starts the workday.
-      expect(mockStart).toHaveBeenCalledWith(
-        'team-abc',
-        undefined,
-        undefined,
-        expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-      );
+      // The local date goes along, so a team's first clock-in dates its first
+      // standup. No time is sent: the server's is the clock-in's (#959).
+      expect(mockStart).toHaveBeenCalledWith('team-abc', {
+        planComing: undefined,
+        dateKey: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      });
       expect(mockRefetchClock).toHaveBeenCalledOnce();
     });
 
@@ -208,7 +242,7 @@ describe('useClockToggle', () => {
 
       await act(() => result.current.clockOut());
 
-      expect(mockStop).toHaveBeenCalledWith('team-from-event', undefined);
+      expect(mockStop).toHaveBeenCalledWith('team-from-event', { wrapUpComing: undefined });
       expect(mockRefetchClock).toHaveBeenCalledOnce();
     });
 
@@ -218,7 +252,7 @@ describe('useClockToggle', () => {
 
       await act(() => result.current.clockOut());
 
-      expect(mockStop).toHaveBeenCalledWith('team-fallback', undefined);
+      expect(mockStop).toHaveBeenCalledWith('team-fallback', { wrapUpComing: undefined });
     });
 
     it('does nothing when both teamId sources are null', async () => {
@@ -254,12 +288,12 @@ describe('useClockToggle', () => {
       await act(() => result.current.clockOut());
 
       expect(window.alert).not.toHaveBeenCalled();
-      expect(result.current.clockOutBlockedReason).toBe("Add a wrap-up to today's post first");
+      expect(result.current.clockBlockedReason).toBe("Add a wrap-up to today's post first");
 
       // A successful clock-out clears the blocked reason.
       mockStop.mockResolvedValueOnce({} as any);
       await act(() => result.current.clockOut());
-      expect(result.current.clockOutBlockedReason).toBeNull();
+      expect(result.current.clockBlockedReason).toBeNull();
     });
 
     it('sets clockOutLoading=true during the call and false after', async () => {

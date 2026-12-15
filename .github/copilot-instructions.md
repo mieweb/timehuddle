@@ -226,6 +226,12 @@ Every backend feature must follow a strict three-layer separation:
 // routes/work-summary.ts  → contains MongoDB queries inline
 ```
 
+### Times: The Server Is the Only Clock
+
+- **Never store a time the client sends.** Device clocks can be wrong or set by hand; a client `now`/`at` is ignored (#959).
+- **Read the time once per action and pass it down.** Every record one action writes (a clock event, its post, a workday boundary, `createdAt` and `updatedAt`) gets that one value; helpers take an explicit `at` rather than calling `new Date()` themselves.
+- **A clock action and the post tied to it share one time.** Whichever reaches the server first is stamped with its arrival and the other takes that time (`meteor-backend/server/clock-time-core.js`).
+
 ### Refactoring Guidelines
 
 - **Continuous improvement**: Refactor as you work, not as a separate task
