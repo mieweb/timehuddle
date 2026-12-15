@@ -194,6 +194,9 @@ async function justClosedAt(teamId, now) {
   return closed?.closedAt instanceof Date ? closed.closedAt : now;
 }
 
+/** How many times a start that lost a claim race starts over (#957). */
+const MAX_START_ATTEMPTS = 3;
+
 /**
  * Start the team's standup: close the open workday and open one for `dateKey`.
  * A team may start more than one a day (#957); a start within RESTART_GUARD_MS
@@ -204,7 +207,7 @@ async function justClosedAt(teamId, now) {
  * @returns {Promise<{ workday: object, started: boolean }>} `started` only for
  *   the one request that opened it, so only that one announces it.
  */
-export async function startWorkday(userId, team, dateKey) {
+export async function startWorkday(userId, team, dateKey, attempt = 0) {
   const teamId = String(team._id);
   const now = new Date();
   const current = await findOpenWorkday(teamId);
@@ -220,11 +223,16 @@ export async function startWorkday(userId, team, dateKey) {
     // A post opened this one in the moment between our close and open (#866 R2):
     // it is the new workday, so the first start to claim it takes its date and name.
     const startedAt = boundary;
+    // Only while it is still open: another start may already have closed it.
     const claimed = await conversationsCollection().updateOne(
-      { _id: workday._id, startedBy: null },
+      { _id: workday._id, startedBy: null, open: true },
       { $set: { startedBy: userId, startedAt, dateKey } },
     );
     if (claimed.modifiedCount === 0) {
+      // Another start claimed or closed it. Starting over settles on the one
+      // standup open now: its start is fresh, so the guard returns it, or the
+      // unique open index decides whose opens. Only that start announces it.
+      if (attempt < MAX_START_ATTEMPTS) return startWorkday(userId, team, dateKey, attempt + 1);
       return { workday: (await findOpenWorkday(teamId)) ?? workday, started: false };
     }
     return { workday: { ...workday, startedBy: userId, startedAt, dateKey }, started: true };
