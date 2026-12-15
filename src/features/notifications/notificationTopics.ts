@@ -21,7 +21,7 @@ const POST_TYPES: Record<string, boolean> = {
   'huddle-group-mention': true,
   'huddle-comment-mention': true,
 };
-const WORKDAY_TYPES = new Set(['clock-in', 'clock-out', 'clock-out-self']);
+const WORKDAY_TYPES = new Set(['clock-in', 'clock-out', 'clock-out-self', 'standup-started']);
 const TICKET_TYPES = new Set(['ticket-assigned', 'ticket-link-changed']);
 const REQUEST_TYPES = new Set([
   'timesheet-change-request',

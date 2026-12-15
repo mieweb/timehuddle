@@ -134,7 +134,7 @@ test.describe('Huddle clock lines', () => {
     await loginAs(page, TEST_USERS.owner1);
     await selectSharedTestTeam(page);
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     await openPostInInbox(page, token, inboxMessage(page, oneToken).first());
     await expect(inboxMessage(page, twoToken)).toBeVisible();
 

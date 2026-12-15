@@ -52,11 +52,11 @@ import {
 } from './notify-core';
 import { carryOverPins } from './carry-over';
 import { addRedmineReceipts } from './redmine-receipts';
-import { movePlanToShiftWorkday, startWorkdayOnClockIn } from './conversations';
 import { endSnoozeUntilClockIn } from './notification-prefs';
 import { deleteNotifications } from './push';
 import { emitActivity, ActivityType } from './activity-core';
 import { huddleUrl } from './huddle-url-core';
+import { openFirstStandup } from './conversations';
 import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet-change-requests';
 import {
   scheduleClockJobs,
@@ -335,8 +335,8 @@ Meteor.methods({
   /**
    * Clock in: close any dangling open events, open a new one, fire
    * side-effects. `at`: when Clock in was pressed (clientTimeOrNow).
-   * `dateKey`: the clocker's local date, which starts the team's Huddle
-   * workday when it hasn't started yet today (#866).
+   * A `dateKey` older apps still send is ignored: clocking in no longer
+   * starts a standup (#957).
    */
   async 'clock.start'({ teamId, planPostId, at, dateKey } = {}) {
     const identity = await requireIdentity(this);
@@ -885,10 +885,6 @@ export async function clockStart(
             { $set: { clockEventId: shift._id.toHexString() }, $unset: { sessionUpdate: '' } }
           );
       }
-      // A plan lands in the workday the shift belongs to, not the open one.
-      await movePlanToShiftWorkday(userId, teamId, planPostId, shift._id.toHexString()).catch(
-        (err) => console.error('[clock] could not move the plan to the shift workday:', err)
-      );
       return toPublicClockEvent(shift, await findBreaksForEvent(shift._id.toHexString()));
     }
     created = shift;
@@ -936,21 +932,14 @@ export async function clockStart(
     }
   }
 
-  // The first clock-in of the day starts the team's Huddle workday (#866).
-  // After the plan is linked, so it can move into the new workday with it.
-  // The shift keeps that workday for its updates and wrap-up (#866).
-  const shiftWorkday = await startWorkdayOnClockIn(userId, team, { dateKey, planPostId }).catch(
-    (err) => {
-      console.error('[clock] could not start the Huddle workday:', err);
-      return null;
-    }
+  // Clocking in never opens or closes a standup (#957): only a person starts
+  // one. The plan, like every post, went to the standup open when it was posted.
+  // The one exception is a team's very first clock-in, which opens its first.
+  // Best effort: the clock-in is already saved, so a failure here must not
+  // fail it or skip the reminders below; the first post opens one instead.
+  await openFirstStandup(teamId, { dateKey, at: new Date(now) }).catch((err) =>
+    console.error('[clock] openFirstStandup failed:', err)
   );
-  if (shiftWorkday) {
-    await ClockEvents.updateAsync(created._id, {
-      $set: { conversationId: shiftWorkday._id.toHexString() },
-    });
-    created = { ...created, conversationId: shiftWorkday._id.toHexString() };
-  }
   const pub = toPublicClockEvent(created, []);
 
   // Schedule 4h break reminder + 7h45m shift-end reminder.

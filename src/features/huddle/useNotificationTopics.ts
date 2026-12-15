@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef } from 'react';
 
 import { planTicketName, type TicketNaming } from './planItems';
-import { searchConversations, SYSTEM_PARTICIPANT_ID } from './superChatFeed';
+import { conversationThreadId, searchConversations, SYSTEM_PARTICIPANT_ID } from './superChatFeed';
 import type { HuddlePost, Notification } from '@lib/api';
 import { ddpDocToTicket, useLiveTickets } from '@lib/ddp';
 import type { SuperChatConversation, SuperChatMessage } from '@mieweb/ui/components/SuperChat';
@@ -64,8 +64,9 @@ function postIdOf(n: Notification, postByClockEvent: Map<string, string>): strin
 
 /**
  * The unread notifications about each conversation's own posts, by conversation id: a
- * post, mention, comment or clock notice counts on the conversation holding its post.
- * One whose post isn't loaded here counts nowhere (it stays in the team's total).
+ * post, mention, comment or clock notice counts on the conversation holding its post,
+ * and "Standup started" on its standup's thread (#957). One whose post or standup
+ * isn't loaded here counts nowhere (it stays in the team's total).
  */
 function unreadByConversation(
   conversations: SuperChatConversation[],
@@ -75,6 +76,7 @@ function unreadByConversation(
 ): Map<string, Notification[]> {
   const conversationOfPost = new Map<string, string>();
   for (const c of conversations) for (const m of c.thread) conversationOfPost.set(m.id, c.id);
+  const threadIds = new Set(conversations.map((c) => c.id));
   const postByClockEvent = new Map<string, string>();
   for (const p of posts) if (p.clockEventId) postByClockEvent.set(p.clockEventId, p.id);
 
@@ -82,8 +84,15 @@ function unreadByConversation(
   for (const n of notifications) {
     const topic = n.read ? null : topicFor(n, [teamId]);
     if (topic?.kind !== 'post' && topic?.kind !== 'workday') continue;
+    const standupId = topic.kind === 'workday' ? textOf(n.data?.conversationId) : null;
+    const standupThread = standupId ? conversationThreadId(standupId) : null;
     const postId = topic.kind === 'post' ? topic.postId : postIdOf(n, postByClockEvent);
-    const conversationId = postId ? conversationOfPost.get(postId) : undefined;
+    const conversationId =
+      standupThread && threadIds.has(standupThread)
+        ? standupThread
+        : postId
+          ? conversationOfPost.get(postId)
+          : undefined;
     if (conversationId) {
       unread.set(conversationId, [...(unread.get(conversationId) ?? []), n]);
     }

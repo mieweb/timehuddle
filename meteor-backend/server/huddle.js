@@ -37,7 +37,7 @@ import {
   sweepDiscardedUploads,
 } from './post-attachments-core.js';
 import { BSON, ObjectId } from 'mongodb';
-import { resolvePostConversation, shiftWorkdayId } from './conversations';
+import { resolvePostConversation } from './conversations';
 import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './conversations-core';
 
 // Where a clock session's post is found lives with the clock (clock-core), so
@@ -378,8 +378,6 @@ function toSessionShape(event) {
   return {
     startTime: typeof event.startTime === 'number' ? event.startTime : 0,
     endTime: rawEnd instanceof Date ? rawEnd.getTime() : typeof rawEnd === 'number' ? rawEnd : null,
-    // The workday the shift started in (#866): its clock lines show there.
-    ...(typeof event.conversationId === 'string' ? { conversationId: event.conversationId } : {}),
   };
 }
 
@@ -389,7 +387,7 @@ async function fetchOwnedSession(post) {
     .collection('clockevents')
     .findOne(
       { _id: toId(post.clockEventId), userId: post.userId, teamId: post.teamId },
-      { projection: { startTime: 1, endTime: 1, conversationId: 1 } },
+      { projection: { startTime: 1, endTime: 1 } },
     );
   return event ? toSessionShape(event) : undefined;
 }
@@ -406,7 +404,7 @@ async function attachSessions(posts) {
   const ids = withSession.map((p) => toId(p.clockEventId));
   const events = await rawDb()
     .collection('clockevents')
-    .find({ _id: { $in: ids } }, { projection: { userId: 1, teamId: 1, startTime: 1, endTime: 1, conversationId: 1 } })
+    .find({ _id: { $in: ids } }, { projection: { userId: 1, teamId: 1, startTime: 1, endTime: 1 } })
     .toArray();
   const eventsById = new Map(events.map((e) => [String(e._id), e]));
   for (const post of withSession) {
@@ -939,11 +937,9 @@ export async function createHuddlePost(
     }
   }
   // The shift this post belongs to, if any: the one it names, or (for a post
-  // typed in Huddle) the author's open one. A shift stays in the workday it
-  // started in (#866), so its posts default there, and may go there even after
-  // a teammate's clock-in closed it.
+  // typed in Huddle) the author's open one. Its posts go to the standup open
+  // when they are posted, like every post (#957).
   const shiftId = clockEventId || (joinOpenSession && !schedule ? await openSessionId(userId, teamId) : null);
-  const shiftConversationId = shiftId ? await shiftWorkdayId({ userId, teamId, clockEventId: shiftId }) : null;
 
   // #866: every visible post belongs to a checked conversation. A scheduled
   // post bound for a workday gets one when it is delivered
@@ -951,13 +947,11 @@ export async function createHuddlePost(
   let conversationId = null;
   let audienceIds = null;
   let conversation = null;
-  const wantedConversationId = requestedConversationId || (!schedule ? shiftConversationId : null);
-  if (!schedule || wantedConversationId) {
+  if (!schedule || requestedConversationId) {
     conversation = await resolvePostConversation(userId, team, {
-      conversationId: wantedConversationId,
+      conversationId: requestedConversationId,
       postDate,
       onClosed,
-      shiftConversationId,
     });
     if (!schedule || conversation.kind !== 'workday') conversationId = conversation._id.toHexString();
     // Private to the conversation's members (R21); a workday post has none.
@@ -966,16 +960,13 @@ export async function createHuddlePost(
 
   // A post written in Huddle while clocked in to this team belongs to that
   // shift, so the Session view shows it there — as an update, never its plan
-  // (SESSION_POST_FILTER). Only in the shift's workday: a post for another
-  // workday, a team conversation or a direct message isn't part of the shift's
-  // day (#866). A shift with no workday recorded (one that began before this)
-  // keeps the old rule: the open workday. A scheduled post appears later, when
-  // the shift may be over, so it stays unlinked.
-  const inShiftsWorkday =
-    conversation?.kind === 'workday' &&
-    (shiftConversationId ? conversation._id.toHexString() === shiftConversationId : isOpen(conversation));
+  // (SESSION_POST_FILTER). Only in the open standup: a post aimed at a closed
+  // one, a team conversation or a direct message isn't part of the shift's day
+  // (#866, #957). A scheduled post appears later, when the shift may be over,
+  // so it stays unlinked.
+  const inOpenStandup = conversation?.kind === 'workday' && isOpen(conversation);
   const updateSessionId =
-    !clockEventId && joinOpenSession && !schedule && inShiftsWorkday ? shiftId : null;
+    !clockEventId && joinOpenSession && !schedule && inOpenStandup ? shiftId : null;
   const sessionId = clockEventId || updateSessionId;
 
   const { text, media } = await externalizeInlineImages(content.text, userId);

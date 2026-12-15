@@ -75,7 +75,7 @@ export async function isBlockedFromOrg(orgId, userId) {
 }
 
 /** Resolve the caller's org role for a team's parent org; a blocked owner or admin is a member. */
-async function resolveOrgRoleForTeam(userId, team) {
+export async function resolveOrgRoleForTeam(userId, team) {
   if (!team.orgId || !isValidId(team.orgId)) return 'member';
   const membership = await rawDb().collection('org_members').findOne({ orgId: team.orgId, userId });
   if (membership?.role !== 'owner' && membership?.role !== 'admin') return 'member';

@@ -68,12 +68,15 @@ export async function getUserIdByEmail(email: string): Promise<string> {
 /** The stored huddle post whose body contains `text`. */
 export async function findPostByText(
   text: string,
+  { wrapUp }: { wrapUp?: boolean } = {},
 ): Promise<{ content: { text: string; mentions: string[] } } | null> {
   const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A wrap-up opens on its plan's text, so both match: `wrapUp` picks one (#957 D13).
+  const kind = wrapUp === undefined ? {} : { wrapUpAt: wrapUp ? { $ne: null } : null };
   return withDb((db) =>
     db
       .collection<{ content: { text: string; mentions: string[] } }>('huddlePosts')
-      .findOne({ 'content.text': { $regex: escaped } }),
+      .findOne({ 'content.text': { $regex: escaped }, ...kind }),
   );
 }
 
@@ -165,7 +168,7 @@ export async function openPostInInbox(
 /** Pick how the inbox groups posts into conversations. */
 export async function groupInboxBy(
   page: Page,
-  option: 'All' | 'Conversation' | 'Session' | 'Author' | 'Ticket',
+  option: 'All' | 'Standup' | 'Session' | 'Author' | 'Ticket',
 ): Promise<void> {
   await page.getByRole('button', { name: /^Group by:/ }).click();
   await page.getByRole('menuitem', { name: option }).click();

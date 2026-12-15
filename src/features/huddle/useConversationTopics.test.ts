@@ -8,6 +8,13 @@ vi.mock('@lib/api', () => ({
   huddleApi: { listConversations: (id: string) => listConversations(id) },
 }));
 
+const inbox = vi.hoisted(() => ({ notifications: [] as unknown[] }));
+const live = vi.hoisted(() => ({ openId: null as string | null }));
+vi.mock('@lib/ddp', () => ({ useLiveOpenStandupId: () => live.openId }));
+vi.mock('../notifications/NotificationInboxContext', () => ({
+  useNotificationInbox: () => inbox,
+}));
+
 import { useConversationTopics } from './useConversationTopics';
 
 const workday = {
@@ -45,6 +52,68 @@ describe('useConversationTopics', () => {
     await waitFor(() => expect(result.current.failed).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(listConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again when "Standup started" names a standup it does not have (#957)', async () => {
+    const started = { ...workday, id: 'b'.repeat(24) };
+    listConversations.mockResolvedValueOnce({ conversations: [workday] });
+    listConversations.mockResolvedValue({ conversations: [workday, started] });
+    const posts: HuddlePost[] = [];
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', posts));
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(1));
+    inbox.notifications = [
+      { id: 'n1', data: { type: 'standup-started', teamId: 't1', conversationId: started.id } },
+    ];
+    rerender();
+    await waitFor(() => expect(result.current.topics.byId.has(started.id)).toBe(true));
+    inbox.notifications = [];
+  });
+
+  it('asks again when the live open standup is one it does not have, whoever started it (#957)', async () => {
+    const started = { ...workday, id: 'c'.repeat(24) };
+    listConversations.mockResolvedValueOnce({ conversations: [workday] });
+    listConversations.mockResolvedValue({ conversations: [workday, started] });
+    const posts: HuddlePost[] = [];
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', posts));
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(1));
+    live.openId = started.id;
+    rerender();
+    await waitFor(() => expect(result.current.topics.byId.has(started.id)).toBe(true));
+    live.openId = null;
+  });
+
+  it('asks again when the live open standup is one it has listed as closed, once (an adopted day)', async () => {
+    const closed = { ...workday, closedAt: '2026-11-12T17:00:00.000Z' };
+    listConversations.mockResolvedValueOnce({ conversations: [closed] });
+    listConversations.mockResolvedValue({ conversations: [workday] });
+    const posts: HuddlePost[] = [];
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', posts));
+    await waitFor(() => expect(result.current.topics.byId.get(closed.id)?.closedAt).toBeTruthy());
+    live.openId = closed.id;
+    rerender();
+    await waitFor(() => expect(result.current.topics.byId.get(closed.id)?.closedAt).toBeFalsy());
+    rerender();
+    expect(listConversations).toHaveBeenCalledTimes(2);
+    live.openId = null;
+  });
+
+  it('ignores an older list that arrives after a newer one', async () => {
+    const started = { ...workday, id: 'c'.repeat(24) };
+    let answerOld: (value: unknown) => void = () => {};
+    listConversations.mockResolvedValueOnce({ conversations: [workday] });
+    listConversations.mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)));
+    listConversations.mockResolvedValueOnce({ conversations: [workday, started] });
+    const { result } = renderHook(() => useConversationTopics('t1', []));
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(1));
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(result.current.topics.byId.has(started.id)).toBe(true));
+    await act(async () => answerOld({ conversations: [workday] }));
+    expect(result.current.topics.byId.has(started.id)).toBe(true);
   });
 
   it('reloads the list when the page is shown again, so a rename elsewhere arrives', async () => {

@@ -35,6 +35,7 @@ import {
   composerEditor,
   findPostByText,
   holdUploadResponses,
+  inboxMessage,
   mediaInput,
   getUserIdByEmail,
   mentionMember,
@@ -273,10 +274,16 @@ test.describe('Huddle composer — individual actions', () => {
     await expect(page.getByRole('button', { name: 'Clock in with a plan' })).toBeVisible({
       timeout: 30000,
     });
-    const wrapped = (await findPostByText(postText)) as { ticketIds?: string[] } | null;
+    // The wrap-up is a post of its own (#957 D13): it carries the ticket kept,
+    // and the plan keeps both.
+    type Stored = { ticketIds?: string[] } | null;
+    const wrapped = (await findPostByText(postText, { wrapUp: true })) as Stored;
     expect(wrapped?.ticketIds).toEqual([stored!.ticketIds![1]]);
+    const plan = (await findPostByText(postText, { wrapUp: false })) as Stored;
+    expect(plan?.ticketIds).toEqual(stored!.ticketIds);
 
-    const post = await openPostInInbox(page, postText);
+    const wrapUpMessage = inboxMessage(page, postText).filter({ hasText: 'Wrap-up' }).first();
+    const post = await openPostInInbox(page, postText, wrapUpMessage);
     await expect(post).toContainText(titles[1]);
     await expect(post).not.toContainText(titles[0]);
 
@@ -284,9 +291,9 @@ test.describe('Huddle composer — individual actions', () => {
     for (const title of titles) await deleteTicket(page, title);
   });
 
-  test("a wrap-up's files are added to the plan's, not put in their place", async ({ page }) => {
-    // The wrap-up doesn't show the plan's files, so it can't mean to drop them,
-    // and the update deletes whatever it drops.
+  test("a wrap-up's files go in its own post, and the plan keeps its own", async ({ page }) => {
+    // The wrap-up is a post of its own (#957 D13): it never edits the plan, so
+    // the plan's files stay with it and the wrap-up holds only what it added.
     const postText = `Plan and wrap-up files ${Date.now()}`;
     await composerEditor(page).fill(postText);
     await attachFile(page, 'image');
@@ -298,8 +305,11 @@ test.describe('Huddle composer — individual actions', () => {
       timeout: 30000,
     });
 
-    const stored = (await findPostByText(postText)) as { attachments?: { type: string }[] } | null;
-    expect(stored?.attachments?.map((a) => a.type).sort()).toEqual(['file', 'image']);
+    type Stored = { attachments?: { type: string }[] } | null;
+    const plan = (await findPostByText(postText, { wrapUp: false })) as Stored;
+    expect(plan?.attachments?.map((a) => a.type)).toEqual(['image']);
+    const wrapped = (await findPostByText(postText, { wrapUp: true })) as Stored;
+    expect(wrapped?.attachments?.map((a) => a.type)).toEqual(['file']);
   });
 });
 

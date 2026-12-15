@@ -1658,7 +1658,7 @@ Meteor.startup(async () => {
         dateKey: {
           type: 'string',
           description:
-            "The clocker's local date (YYYY-MM-DD); the first clock-in of a new date starts the team's Huddle workday",
+            "The clocker's local date (YYYY-MM-DD); dates the team's first standup when this is the team's first clock-in (#957). A later clock-in never opens or closes one",
         },
       },
       required: ['teamId'],
@@ -2122,7 +2122,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('huddle.startWorkday', {
     description:
-      "Start the team's huddle (#866): close the open workday and open one for dateKey. Starting again on the same day returns the open workday",
+      "Start the team's standup (#866, #957): close the open one and open one for dateKey. Team admins only (any member when the team has no admins). A second start within a minute returns the standup just started",
     inputSchema: {
       type: 'object',
       properties: {
@@ -2144,7 +2144,10 @@ Meteor.startup(async () => {
     },
     outputSchema: {
       type: 'object',
-      properties: { conversations: { type: 'array', items: huddleConversationSchema } },
+      properties: {
+        conversations: { type: 'array', items: huddleConversationSchema },
+        canStartStandup: { type: 'boolean', description: 'Whether the caller may start a standup (#957)' },
+      },
     },
   });
 

@@ -105,30 +105,21 @@ async function seedClosedWorkday(params: {
 }
 
 /**
- * A teammate starts the next huddle behind this page's back: the open workday
- * closes, `closedHoursAgo` hours ago (0 is just now).
+ * The open workday closes behind this page's back, `closedHoursAgo` hours ago
+ * (0 is just now), with no new one opened: a new one would reach the page
+ * live (huddle.openStandup, #957), which would then aim the post at it rather
+ * than send it where the server refuses it.
  */
-async function startNextHuddleElsewhere(teamId: string, closedHoursAgo = 0): Promise<ObjectId> {
-  return withDb(async (db) => {
-    await db.collection('huddleConversations').updateOne(
+async function closeHuddleElsewhere(teamId: string, closedHoursAgo = 0): Promise<void> {
+  await withDb((db) =>
+    db.collection('huddleConversations').updateOne(
       { teamId, open: true },
       {
         $set: { closedAt: new Date(Date.now() - closedHoursAgo * HOUR_MS) },
         $unset: { open: '' },
       },
-    );
-    const { insertedId } = await db.collection('huddleConversations').insertOne({
-      teamId,
-      kind: 'workday',
-      dateKey: todayKey(),
-      open: true,
-      closedAt: null,
-      startedAt: new Date(),
-      startedBy: 'a-teammate',
-      createdAt: new Date(),
-    });
-    return insertedId;
-  });
+    ),
+  );
 }
 
 const sendWarning = (page: Page) => page.getByRole('alertdialog');
@@ -179,7 +170,7 @@ test.describe('Huddle conversation topics', () => {
     cleanup.posts.push(seeded.postId);
 
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     await page
       .getByRole('button', { name: /Mon, Jan 5/ })
       .first()
@@ -281,7 +272,7 @@ test.describe('Huddle conversation topics', () => {
     cleanup.posts.push(seeded.postId);
 
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     await page
       .getByRole('button', { name: /Tue, Jan 6/ })
       .first()
@@ -308,16 +299,20 @@ test.describe('Huddle conversation topics', () => {
     page,
   }) => {
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     // Conversation grouping opens the open workday.
     const draft = uniqueToken('mid-draft');
     await inboxComposer(page).fill(draft);
+    // Picked by hand, so the post names it: left implicit, the server would
+    // send it to whichever standup is open then (#957).
+    await page.getByRole('button', { name: /Choose where this post goes/ }).click();
+    await page.getByRole('menuitem', { name: /Open$/ }).first().click();
 
     // Closed three weeks ago, as far as the server is concerned.
-    cleanup.conversations.push(await startNextHuddleElsewhere(teamId, 21 * 24));
+    await closeHuddleElsewhere(teamId, 21 * 24);
     await sendFromInbox(page);
 
-    await expect(page.getByText(/That workday closed and no longer takes new posts/)).toBeVisible({
+    await expect(page.getByText(/That standup closed and no longer takes new posts/)).toBeVisible({
       timeout: 20000,
     });
     await expect(inboxComposer(page)).toHaveValue(draft);

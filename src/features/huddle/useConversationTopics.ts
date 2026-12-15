@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { huddleApi, type HuddleConversation, type HuddlePost } from '@lib/api';
+import { useLiveOpenStandupId } from '@lib/ddp';
+
+import { useNotificationInbox } from '../notifications/NotificationInboxContext';
 
 import { toConversationTopics, type ConversationTopics } from './superChatFeed';
 
@@ -9,7 +12,10 @@ import { toConversationTopics, type ConversationTopics } from './superChatFeed';
  * per team. Posts stream in live but the list doesn't, so when a post names a
  * conversation the list doesn't have yet (a direct conversation someone just
  * opened with you, a workday a teammate just started), the list is fetched
- * again — once per unknown id (#866 R22). A list that failed to load is
+ * again — once per unknown id (#866 R22). So it is when the team's open
+ * standup, watched live, or a "Standup started" notice names one the list
+ * doesn't have, or has closed (#957; a start can adopt a listed day): a new one shows, and the old one reads Closed, for
+ * everyone on Huddle, without waiting for a post in it. A list that failed to load is
  * tried again whenever the posts change, and when the page is shown again, so
  * names also catch up with a rename made elsewhere.
  */
@@ -22,9 +28,12 @@ export function useConversationTopics(
   topics: ConversationTopics;
   ready: boolean;
   failed: boolean;
+  /** Whether I may start a standup on this team (#957). */
+  canStartStandup: boolean;
   refresh: () => Promise<void>;
 } {
   const [conversations, setConversations] = useState<HuddleConversation[]>([]);
+  const [canStartStandup, setCanStartStandup] = useState(false);
   // The team the list was last loaded for; until then a post can't be "unknown".
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   // Whether the last load failed: nothing can be called "unknown" then, and the list is asked for again.
@@ -34,23 +43,29 @@ export function useConversationTopics(
   // Answers for a team the reader has since left are dropped.
   const teamRef = useRef(teamId);
   teamRef.current = teamId;
+  // Only the newest request's answer counts: an older one arriving last would be a stale list.
+  const requestRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!teamId) {
       setConversations([]);
+      setCanStartStandup(false);
       return;
     }
+    const request = ++requestRef.current;
     try {
-      const { conversations: list } = await huddleApi.listConversations(teamId);
-      if (teamRef.current !== teamId) return;
+      const { conversations: list, canStartStandup: canStart } =
+        await huddleApi.listConversations(teamId);
+      if (teamRef.current !== teamId || requestRef.current !== request) return;
       setConversations(list);
+      setCanStartStandup(!!canStart);
       setLoadedFor(teamId);
       failedRef.current = null;
       setFailedFor(null);
     } catch (err) {
       // The feed still works without names; the next refresh tries again.
       console.error('[Huddle] Failed to load conversations:', err);
-      if (teamRef.current === teamId) {
+      if (teamRef.current === teamId && requestRef.current === request) {
         failedRef.current = teamId;
         setFailedFor(teamId);
       }
@@ -59,6 +74,7 @@ export function useConversationTopics(
 
   useEffect(() => {
     setConversations([]);
+    setCanStartStandup(false);
     setLoadedFor(null);
     failedRef.current = null;
     setFailedFor(null);
@@ -74,6 +90,8 @@ export function useConversationTopics(
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [refresh]);
 
+  const { notifications } = useNotificationInbox();
+  const liveOpenId = useLiveOpenStandupId(teamId);
   const asked = useRef(new Set<string>());
   useEffect(() => {
     asked.current = new Set();
@@ -86,14 +104,33 @@ export function useConversationTopics(
     }
     if (loadedFor !== teamId) return;
     const known = new Set(conversations.map((c) => c.id));
-    const unknown = posts.find(
-      (p) =>
-        p.conversationId && !known.has(p.conversationId) && !asked.current.has(p.conversationId),
-    );
-    if (!unknown?.conversationId) return;
-    asked.current.add(unknown.conversationId);
+    // A start can adopt a day already in the list (a legacy one), so the open
+    // standup is stale when the list has it closed, not only when it lacks it.
+    const openStale =
+      typeof liveOpenId === 'string' &&
+      !!liveOpenId &&
+      !asked.current.has(`open:${liveOpenId}`) &&
+      conversations.some((c) => c.id === liveOpenId && !!c.closedAt);
+    const isUnknown = (id: unknown): id is string =>
+      typeof id === 'string' && !!id && !known.has(id) && !asked.current.has(id);
+    if (openStale) {
+      asked.current.add(`open:${liveOpenId}`);
+      void refresh();
+      return;
+    }
+    const unknown =
+      (isUnknown(liveOpenId) ? liveOpenId : undefined) ??
+      posts.find((p) => isUnknown(p.conversationId))?.conversationId ??
+      notifications
+        .map((n) => n.data)
+        .find(
+          (d) =>
+            d?.type === 'standup-started' && d.teamId === teamId && isUnknown(d.conversationId),
+        )?.conversationId;
+    if (!isUnknown(unknown)) return;
+    asked.current.add(unknown);
     void refresh();
-  }, [teamId, loadedFor, posts, conversations, refresh]);
+  }, [teamId, loadedFor, liveOpenId, posts, notifications, conversations, refresh]);
 
   const topics = useMemo(
     () => toConversationTopics(conversations, postWindowHours),
@@ -104,6 +141,7 @@ export function useConversationTopics(
     topics,
     ready: !!teamId && loadedFor === teamId,
     failed: !!teamId && failedFor === teamId,
+    canStartStandup: !!teamId && loadedFor === teamId && canStartStandup,
     refresh,
   };
 }

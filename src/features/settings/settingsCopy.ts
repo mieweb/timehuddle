@@ -35,10 +35,10 @@ export const SETTINGS_STRINGS = {
     huddleGroup: 'Huddle',
     membershipGroup: 'Membership',
     closedWorkdayHours: {
-      title: 'Posting in a closed workday',
+      title: 'Posting in a closed standup',
       description:
-        'How long after a workday closes (when the next one starts) people can still post in it. After that, new posts go to the open workday.',
-      selectLabel: 'How long a closed workday still takes new posts',
+        'How long after a standup closes (when the next one starts) people can still post in it. After that, new posts go to the open standup.',
+      selectLabel: 'How long a closed standup still takes new posts',
       options: {
         48: '48 hours',
         168: '1 week',

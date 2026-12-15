@@ -95,12 +95,12 @@ test.describe('Huddle inbox filters', () => {
     await page.goto('/app/huddle');
 
     const groupBy = page.getByRole('button', { name: /^Group by:/ });
-    await expect(groupBy).toHaveAccessibleName('Group by: Conversation', { timeout: 20000 });
+    await expect(groupBy).toHaveAccessibleName('Group by: Standup', { timeout: 20000 });
 
     await groupBy.click();
     const descriptions = {
       All: 'Every update in one thread, oldest first',
-      Conversation: 'Stand-up to stand-up threads, team conversations and direct messages',
+      Standup: 'Stand-up to stand-up threads, team conversations and direct messages',
       Session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
       Author: 'Posts written by one teammate, visible to the whole team',
       Ticket: 'Updates grouped by the work item they link to',
@@ -228,7 +228,7 @@ test.describe('Huddle inbox filters', () => {
     await expect(conversationRows(page)).toHaveCount(0);
     await inboxSearch(page).fill('');
 
-    for (const grouping of ['All', 'Conversation'] as const) {
+    for (const grouping of ['All', 'Standup'] as const) {
       await groupInboxBy(page, grouping);
       await openPostInInbox(page, token);
       // Search still finds it by that phrase.
@@ -325,7 +325,7 @@ test.describe('Huddle inbox filters', () => {
     const first = uniqueToken('before-shift');
     const second = uniqueToken('from-session');
     await page.goto('/app/huddle');
-    await groupInboxBy(page, 'Conversation');
+    await groupInboxBy(page, 'Standup');
     await postFromHuddle(page, first);
     await expect(inboxMessage(page, first)).toBeVisible({ timeout: 20000 });
 
@@ -411,7 +411,7 @@ test.describe('Huddle inbox filters', () => {
       `${token} ${todayKey()}`, // date
     ];
     // Not Session: the post is made off the clock, so Session leaves it out.
-    for (const option of ['Conversation', 'Author', 'Ticket'] as const) {
+    for (const option of ['Standup', 'Author', 'Ticket'] as const) {
       await groupInboxBy(page, option);
       for (const query of queries) {
         await inboxSearch(page).fill(query);

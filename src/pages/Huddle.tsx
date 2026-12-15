@@ -85,6 +85,7 @@ import {
 import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
 import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
+import { StartStandupButton } from '../features/huddle/StartStandupButton';
 import {
   isNoticeConversationId,
   NOTICE_TEXT,
@@ -201,7 +202,7 @@ const EDIT_MEDIA_LABELS = { removeAttachment: UPLOAD_TEXT.remove };
 
 const THREAD_BY_LABELS: Record<InboxGrouping, string> = {
   all: 'All',
-  conversation: 'Conversation',
+  conversation: 'Standup',
   session: 'Session',
   person: 'Author',
   ticket: 'Ticket',
@@ -532,12 +533,6 @@ export default function Huddle() {
   // session for the team in scope.
   const liveTeamIds = useMemo(() => (postingTeamId ? [postingTeamId] : []), [postingTeamId]);
   const { docs: liveClockEvents } = useLiveClockEvents(liveTeamIds);
-  // The workday the writer's running shift started in: their posts go there by
-  // default, even once a teammate has opened a later one.
-  const shiftWorkdayId = useMemo(() => {
-    const own = liveClockEvents.find((doc) => doc.userId === user?.id && doc.endTime == null);
-    return typeof own?.conversationId === 'string' ? own.conversationId : null;
-  }, [liveClockEvents, user?.id]);
 
   // Last REST snapshot for the team, replaced wholesale on every refetch (not
   // merged) so an edit or delete that happened while DDP was disconnected is
@@ -795,6 +790,7 @@ export default function Huddle() {
     ready: topicsReady,
     failed: topicsFailed,
     refresh: refreshTopics,
+    canStartStandup,
   } = useConversationTopics(postingTeamId, activePosts, postWindowHours);
   // Pull-to-refresh reloads the conversations' names too: a rename by someone
   // else reaches no live feed.
@@ -879,8 +875,18 @@ export default function Huddle() {
     );
     if (!user) return grouped;
     const me = { userId: user.id, name: user.name };
-    return withTopicConversations(grouped, threadBy, topics, me, nowMinute);
-  }, [activePosts, threadBy, viewer, nowMinute, user, scope, videoNamesVersion, topics]);
+    return withTopicConversations(grouped, threadBy, topics, me, nowMinute, conversationParam);
+  }, [
+    activePosts,
+    threadBy,
+    viewer,
+    nowMinute,
+    user,
+    scope,
+    videoNamesVersion,
+    topics,
+    conversationParam,
+  ]);
   // Search runs over whole conversations (titles, people, clock lines, post
   // fields), after grouping, so a match keeps its thread intact. All has just
   // the one thread, so there it narrows the posts in it instead.
@@ -1180,6 +1186,18 @@ export default function Huddle() {
         </div>
         {groupByDropdown}
       </ButtonGroup>
+      {scope === 'team' && postingTeamId && canStartStandup && (
+        <StartStandupButton
+          teamId={postingTeamId}
+          topics={topics}
+          onStarted={(standup) => void openTopic(standup.id)}
+          onError={(err) =>
+            setInboxError(
+              composerErrorMessage(err, 'Could not start the standup. Please try again.'),
+            )
+          }
+        />
+      )}
       {searchQuery.trim() && conversations.length === 0 && (
         <Text as="p" variant="muted" size="xs" role="status">
           No matching posts
@@ -1330,7 +1348,6 @@ export default function Huddle() {
     activeConversation?.id,
     topics,
     chosenDestination?.id,
-    shiftWorkdayId,
   );
   const destinationTeamName =
     scope === 'me' ? 'Personal' : (teamOptions.find((t) => t.id === selectedTeamId)?.name ?? '');
@@ -1512,28 +1529,25 @@ export default function Huddle() {
     // Stamped once: the post's Day thread, even if midnight passes while it sends.
     const postDate = toDateString(sendSchedule?.deliverAt ?? new Date());
     // Posting from a conversation thread posts into that conversation (#866).
-    // Where it goes is named explicitly, never left to the server, so a
-    // workday that closed while this was typed is refused and explained
-    // rather than the post moving silently (#866 R5). A scheduled post bound
-    // for a workday names none: its workday is the one open when it is
-    // delivered.
+    // Where it goes is named explicitly, so a standup that closed past the
+    // team's window while this was typed is refused and explained rather than
+    // the post moving silently (#866 R5). The open standup is the exception:
+    // a post bound for it names none, so the server puts it in whichever is
+    // open now (#957 D8) even if this list missed a newer start; the landing
+    // below then opens that one. A scheduled post names none for the same
+    // reason: its standup is the one open when it is delivered.
     // A workday that no longer takes posts has none to give until one is picked.
     if (!explicitDestination && isThreadLocked(conversationId, topics)) {
       setInboxError(DESTINATION_TEXT.lockedPlaceholder);
       throw new Error(DESTINATION_TEXT.lockedPlaceholder);
     }
-    const destination = postDestination(
-      conversationId,
-      topics,
-      explicitDestination?.id,
-      shiftWorkdayId,
-    );
-    // A scheduled post bound for the open workday names none: it joins whichever
-    // is open when it is delivered.
-    const postTopicId =
-      destination && !(sendSchedule && destination.id === topics.openWorkdayId)
-        ? destination.id
-        : null;
+    const destination = postDestination(conversationId, topics, explicitDestination?.id);
+    // A post bound for the open standup names none unless the writer picked it:
+    // it joins whichever is open when it is posted, or for a scheduled one,
+    // delivered.
+    const toOpenStandup =
+      destination?.id === topics.openWorkdayId && (!!sendSchedule || !explicitDestination);
+    const postTopicId = destination && !toOpenStandup ? destination.id : null;
     // Warn before sending a post that won't show in the thread being read.
     // Cancelling rejects, so SuperChat puts the draft back. A destination the
     // writer picked is the decision, so it isn't asked about; but the post
@@ -1549,11 +1563,7 @@ export default function Huddle() {
     });
     // The post won't show where the reader is: they are taken to it once sent.
     const confirmedElsewhere = reasons.length > 0;
-    // A post that follows the running shift to its workday is expected, so it
-    // isn't asked about either; the writer still lands where it went.
-    const followsShift =
-      !!destination && destination.id === shiftWorkdayId && destination.id !== openTopicId;
-    if (confirmedElsewhere && !explicitDestination && !followsShift) {
+    if (confirmedElsewhere && !explicitDestination) {
       await confirmSendElsewhere(
         reasons,
         destination ? topicTitle(destination) : DESTINATION_TEXT.newWorkday,

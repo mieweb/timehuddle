@@ -12,7 +12,9 @@ import { Meteor } from 'meteor/meteor';
 import { ObjectId } from 'mongodb';
 
 import { requireIdentity } from './auth-bridge';
-import { rawDb } from './collections';
+import { HuddleConversations, rawDb } from './collections';
+import { notifyStandupStarted } from './notify-core';
+import { requireTeamMembership, resolveOrgRoleForTeam } from './permissions';
 import { resolveSettings } from './settings';
 import {
   canSee,
@@ -21,9 +23,12 @@ import {
   directKey,
   displayLabel,
   acceptsPosts,
+  isFreshStart,
   isOpen,
+  RESTART_GUARD_MS,
   isTeamMember,
   legacyDateKeyFor,
+  runsTeam,
   utcDateKey,
   visibleAtOf,
 } from './conversations-core';
@@ -118,16 +123,22 @@ export function findOpenWorkday(teamId) {
  * @param {string | null} startedBy  null when a post opened it
  */
 export async function openWorkday(teamId, dateKey, startedBy) {
+  return (await openWorkdayOwned(teamId, dateKey, startedBy)).workday;
+}
+
+/** openWorkday, also saying whether this call opened it (`opened`) or found another's. */
+async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
   const conversations = conversationsCollection();
-  const now = new Date();
   const opened = { open: true, closedAt: null, startedAt: now, startedBy };
   try {
+    // Only a legacy day never started: one a start already adopted and a later
+    // start closed (#957 allows several a day) stays closed as it was.
     const reopened = await conversations.findOneAndUpdate(
-      { teamId: String(teamId), kind: 'workday', legacy: true, dateKey, open: { $ne: true } },
+      { teamId: String(teamId), kind: 'workday', legacy: true, dateKey, open: { $ne: true }, startedAt: null },
       { $set: opened },
       { returnDocument: 'after' },
     );
-    if (reopened) return reopened;
+    if (reopened) return { workday: reopened, opened: true };
     const row = {
       _id: new ObjectId(),
       teamId: String(teamId),
@@ -138,147 +149,123 @@ export async function openWorkday(teamId, dateKey, startedBy) {
       createdAt: now,
     };
     await conversations.insertOne(row);
-    return row;
+    return { workday: row, opened: true };
   } catch (err) {
     if (!isDuplicateKey(err)) throw err;
     const winner = await findOpenWorkday(teamId);
-    if (winner) return winner;
+    if (winner) return { workday: winner, opened: false };
     throw err;
   }
 }
 
-/** Close `workday` if it is still open. Does nothing if someone else already did (#866 R1). */
+/**
+ * Close `workday` if it is still open and still as it was read: same starter,
+ * same start. Does nothing if someone else already closed it (#866 R1).
+ *
+ * @returns {Promise<Date | null>} when it closed: `now`, or the time a
+ *   concurrent close stored, so whoever opens the next one starts it at that
+ *   instant. Null when it is still open but someone claimed or restarted it
+ *   since it was read (#957): the caller starts over rather than close a
+ *   standup just started.
+ */
 async function closeWorkday(workday, now = new Date()) {
-  await conversationsCollection().updateOne(
-    { _id: workday._id, open: true },
+  const conversations = conversationsCollection();
+  const { modifiedCount } = await conversations.updateOne(
+    {
+      _id: workday._id,
+      open: true,
+      startedBy: workday.startedBy ?? null,
+      startedAt: workday.startedAt ?? null,
+    },
     { $set: { closedAt: now }, $unset: { open: '' } },
   );
+  if (modifiedCount === 1) return now;
+  const row = await conversations.findOne({ _id: workday._id }, { projection: { closedAt: 1, open: 1 } });
+  if (row?.open) return null;
+  return row?.closedAt instanceof Date ? row.closedAt : now;
 }
 
 /**
- * Start the team's huddle: close the open workday and open one for `dateKey`.
- * Starting again on the same day returns the open workday unchanged.
+ * When the standup another start closed a moment ago ended, if its replacement
+ * isn't open yet (that start is between its close and its open), else `now`:
+ * this start then opens the new one at the same instant, leaving no gap.
  */
-export async function startWorkday(userId, team, dateKey) {
+async function justClosedAt(teamId, now) {
+  const closed = await conversationsCollection().findOne(
+    {
+      teamId,
+      kind: 'workday',
+      startedAt: { $ne: null },
+      closedAt: { $gte: new Date(now.getTime() - RESTART_GUARD_MS) },
+    },
+    { sort: { closedAt: -1 }, projection: { closedAt: 1 } },
+  );
+  return closed?.closedAt instanceof Date ? closed.closedAt : now;
+}
+
+/** How many times a start that lost a claim race starts over (#957). */
+const MAX_START_ATTEMPTS = 3;
+
+/**
+ * Start the team's standup: close the open workday and open one for `dateKey`.
+ * A team may start more than one a day (#957); a start within RESTART_GUARD_MS
+ * of a person's start returns that standup, whatever date it carries (two
+ * admins in different time zones), so a double press makes one.
+ * Who may start one is the caller's to check (userRunsTeam).
+ *
+ * @returns {Promise<{ workday: object, started: boolean }>} `started` only for
+ *   the one request that opened it, so only that one announces it.
+ */
+export async function startWorkday(userId, team, dateKey, attempt = 0) {
   const teamId = String(team._id);
+  const now = new Date();
   const current = await findOpenWorkday(teamId);
-  const error = checkStartDateKey(dateKey, current?.dateKey ?? null, new Date());
+  if (isFreshStart(current, now)) return { workday: current, started: false };
+  const error = checkStartDateKey(dateKey, current?.dateKey ?? null, now);
   if (error) throw new Meteor.Error('bad-request', error);
-  if (current?.dateKey === dateKey) return current;
-  if (current) await closeWorkday(current);
-  const workday = await openWorkday(teamId, dateKey, userId);
+  // One instant ends the old standup and starts the new one, so a clock line
+  // in between falls in one of them, not neither nor both (#957 D9). Two starts
+  // at once both start the new one when the close that took effect ended the old.
+  const boundary = current ? await closeWorkday(current, now) : await justClosedAt(teamId, now);
+  if (boundary === null) {
+    // Someone claimed or started the open one since we read it: starting over,
+    // the guard returns it as the fresh start it now is.
+    if (attempt < MAX_START_ATTEMPTS) return startWorkday(userId, team, dateKey, attempt + 1);
+    return { workday: (await findOpenWorkday(teamId)) ?? current, started: false };
+  }
+  const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, boundary);
   if (workday.startedBy === null) {
     // A post opened this one in the moment between our close and open (#866 R2):
-    // it is the new workday, so it takes the starter's date and name.
-    const startedAt = new Date();
-    await conversationsCollection().updateOne(
-      { _id: workday._id, startedBy: null },
+    // it is the new workday, so the first start to claim it takes its date and name.
+    const startedAt = boundary;
+    // Only while it is still open: another start may already have closed it.
+    const claimed = await conversationsCollection().updateOne(
+      { _id: workday._id, startedBy: null, open: true },
       { $set: { startedBy: userId, startedAt, dateKey } },
     );
-    return { ...workday, startedBy: userId, startedAt, dateKey };
+    if (claimed.modifiedCount === 0) {
+      // Another start claimed or closed it. Starting over settles on the one
+      // standup open now: its start is fresh, so the guard returns it, or the
+      // unique open index decides whose opens. Only that start announces it.
+      if (attempt < MAX_START_ATTEMPTS) return startWorkday(userId, team, dateKey, attempt + 1);
+      return { workday: (await findOpenWorkday(teamId)) ?? workday, started: false };
+    }
+    return { workday: { ...workday, startedBy: userId, startedAt, dateKey }, started: true };
   }
-  return workday;
-}
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * A plan posted just before a clock-in joined whichever workday was open then.
- * Once the clock-in has settled which workday is today's, move that plan into
- * it: only the author's own, public plan, posted within a day, and only out of
- * another workday (never a private conversation, never an old post).
- */
-async function movePlanToWorkday(userId, teamId, planPostId, workday) {
-  if (typeof planPostId !== 'string' || !/^[a-f0-9]{24}$/i.test(planPostId)) return;
-  const posts = rawDb().collection('huddlePosts');
-  const plan = await posts.findOne(
-    { _id: new ObjectId(planPostId), userId },
-    { projection: { teamId: 1, conversationId: 1, audienceIds: 1, createdAt: 1 } },
-  );
-  const target = workday._id.toHexString();
-  if (!plan || String(plan.teamId) !== teamId || Array.isArray(plan.audienceIds)) return;
-  if (!plan.conversationId || plan.conversationId === target) return;
-  if (Date.now() - new Date(plan.createdAt).getTime() > DAY_MS) return;
-  if (!/^[a-f0-9]{24}$/i.test(plan.conversationId)) return;
-  const from = await conversationsCollection().findOne(
-    { _id: new ObjectId(plan.conversationId) },
-    { projection: { kind: 1 } },
-  );
-  if (from?.kind !== 'workday') return;
-  await posts.updateOne(
-    { _id: plan._id, conversationId: plan.conversationId },
-    { $set: { conversationId: target } },
-  );
+  return { workday, started: opened };
 }
 
 /**
- * Clocking in starts the team's day (#866): when no workday is open, or the
- * open one is dated before the clocker's `dateKey`, today's opens. Either way
- * the plan posted just before the clock-in ends up in the workday that is open
- * now: a teammate who clocks in second, after the first one rolled the day
- * over, has a plan still in yesterday's. Does nothing to the workdays when
- * today's is already open (the first clock-in of the day wins), and never fails
- * a clock-in: a bad date is refused by the same checks as Start huddle.
- *
- * @returns {Promise<object | null>} the workday this clock-in belongs to: the
- *   one it started, or the open one it joins (null if none is open and no
- *   date was given)
+ * A team's first standup, opened by its first clock-in (#957 D7): only when the
+ * team has never had one, so a clock-in never opens or closes a later one. It
+ * is nobody's start, so nobody is told.
  */
-export async function startWorkdayOnClockIn(userId, team, { dateKey, planPostId } = {}) {
-  // The clock's team row comes through Meteor's collections, whose `_id` is a
-  // Mongo.ObjectID: `String()` of it is not the hex id the conversations use.
-  const hexTeam = { ...team, _id: team._id.toHexString?.() ?? String(team._id) };
-  const current = await findOpenWorkday(hexTeam._id);
-  if (typeof dateKey !== 'string') return current;
-  if (current && current.dateKey >= dateKey) {
-    await movePlanToWorkday(userId, hexTeam._id, planPostId, current);
-    return current;
-  }
-  const workday = await startWorkday(userId, hexTeam, dateKey);
-  await movePlanToWorkday(userId, hexTeam._id, planPostId, workday);
-  return workday;
-}
-
-/**
- * The workday a shift started in (#866), recorded on its clock event: where
- * its updates, wrap-up and typed posts go until it ends, whatever workday a
- * teammate has started since. Null for a shift with none recorded (one that
- * began before this), or whose workday no longer exists on this team.
- *
- * @param {{ userId: string, teamId: string, clockEventId?: string | null }} shift
- *   `clockEventId` names the shift; without it, the user's open one in the team.
- * @returns {Promise<string | null>} the workday's conversation id (hex)
- */
-export async function shiftWorkdayId({ userId, teamId, clockEventId = null }) {
-  const events = rawDb().collection('clockevents');
-  const byId = typeof clockEventId === 'string' && /^[a-f0-9]{24}$/i.test(clockEventId);
-  const event = await events.findOne(
-    byId
-      ? { _id: new ObjectId(clockEventId), userId }
-      : { userId, teamId: String(teamId), endTime: null },
-    { projection: { conversationId: 1, teamId: 1 }, sort: { startTime: -1 } },
-  );
-  if (!event || String(event.teamId) !== String(teamId)) return null;
-  const id = event.conversationId;
-  if (typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id)) return null;
-  const workday = await conversationsCollection().findOne(
-    { _id: new ObjectId(id), teamId: String(teamId), kind: 'workday' },
+export async function openFirstStandup(teamId, { dateKey, at = new Date() } = {}) {
+  const any = await conversationsCollection().findOne(
+    { teamId: String(teamId), kind: 'workday' },
     { projection: { _id: 1 } },
   );
-  return workday ? id : null;
-}
-
-/**
- * A plan linked to a shift that was already running (a Pulse plan reusing the
- * open shift) goes to that shift's workday, not the open one: the shift's
- * updates belong there, so the plan should sit above them (#866). It doesn't
- * roll the shift forward. Does nothing for a shift with no workday recorded.
- */
-export async function movePlanToShiftWorkday(userId, teamId, planPostId, clockEventId) {
-  const workdayId = await shiftWorkdayId({ userId, teamId, clockEventId });
-  if (!workdayId) return;
-  const workday = await conversationsCollection().findOne({ _id: new ObjectId(workdayId) });
-  if (workday) await movePlanToWorkday(userId, String(teamId), planPostId, workday);
+  if (!any) await currentWorkday(String(teamId), { postDate: dateKey, at });
 }
 
 /**
@@ -297,7 +284,7 @@ export async function movePlanToShiftWorkday(userId, teamId, planPostId, clockEv
 export async function resolvePostConversation(
   userId,
   team,
-  { conversationId, postDate, onClosed = 'redirect', at = new Date(), shiftConversationId = null } = {},
+  { conversationId, postDate, onClosed = 'redirect', at = new Date() } = {},
 ) {
   const teamId = String(team._id);
   if (conversationId !== undefined && conversationId !== null) {
@@ -309,9 +296,6 @@ export async function resolvePostConversation(
       throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
     }
     if (isOpen(conversation)) return conversation;
-    // A running shift stays in the workday it started in, whatever has closed
-    // it since: the shift ends on its own, so it can't hold it open for long.
-    if (conversation.kind === 'workday' && conversationId === shiftConversationId) return conversation;
     // A recently closed workday still takes posts, as long as the team allows.
     if (conversation.kind === 'workday') {
       const windowHours = (await resolveSettings(team)).huddleClosedWorkdayHours.value;
@@ -321,7 +305,7 @@ export async function resolvePostConversation(
       const open = await findOpenWorkday(teamId);
       throw new Meteor.Error(
         'conversation-closed',
-        'That workday closed and no longer takes new posts',
+        'That standup closed and no longer takes new posts',
         { openConversationId: open ? open._id.toHexString() : null },
       );
     }
@@ -471,12 +455,10 @@ export async function createConversation(userId, team, { kind, label, memberIds 
   return row;
 }
 
-/** Whether `userId` administers `team`: a team admin, or an owner of its organization. */
-async function isTeamAdminOrOrgOwner(team, userId) {
-  if ((team.admins ?? []).includes(userId)) return true;
-  if (!team.orgId) return false;
-  const membership = await rawDb().collection('orgMembers').findOne({ orgId: team.orgId, userId });
-  return membership?.role === 'owner';
+/** Whether `userId` runs `team` (#957): see runsTeam in conversations-core. */
+async function userRunsTeam(team, userId) {
+  if ((team.admins ?? []).includes(userId)) return isTeamMember(team, userId);
+  return runsTeam(team, userId, await resolveOrgRoleForTeam(userId, team));
 }
 
 /** Change a team conversation's shared name, once. Its creator and team admins only; the last rename wins (#866 R20). */
@@ -485,7 +467,7 @@ export async function renameConversation(userId, conversationId, label) {
   if (row.kind !== 'group') {
     throw new Meteor.Error('bad-request', 'Only a team conversation has a shared name; set your own name instead');
   }
-  if (row.createdBy !== userId && !(await isTeamAdminOrOrgOwner(team, userId))) {
+  if (row.createdBy !== userId && !(await userRunsTeam(team, userId))) {
     throw new Meteor.Error('forbidden', 'Only its creator or a team admin can rename it for everyone');
   }
   const { label: name, error } = cleanLabel(label);
@@ -536,11 +518,22 @@ function findTeam(teamId) {
 }
 
 Meteor.methods({
-  /** Start the team's huddle (#866): close the open workday and open today's. */
+  /** Start the team's standup (#866, #957): close the open one and open a new one. Team admins only. */
   async 'huddle.startWorkday'({ teamId, dateKey } = {}) {
     const identity = await requireIdentity(this);
     const team = await requireTeam(identity.userId, teamId);
-    const [shaped] = await shapeFor(identity.userId, [await startWorkday(identity.userId, team, dateKey)]);
+    if (!(await userRunsTeam(team, identity.userId))) {
+      throw new Meteor.Error('forbidden', 'Only team admins can start a standup');
+    }
+    const { workday, started } = await startWorkday(identity.userId, team, dateKey);
+    // Only the request that opened it notifies: a double press or a retry
+    // returns the same standup, and each person hears about it once.
+    if (started) {
+      notifyStandupStarted(team, identity.userId, workday).catch((err) =>
+        console.error('[huddle] could not announce the standup:', err),
+      );
+    }
+    const [shaped] = await shapeFor(identity.userId, [workday]);
     return shaped;
   },
 
@@ -548,7 +541,10 @@ Meteor.methods({
   async 'huddle.conversations.list'({ teamId } = {}) {
     const identity = await requireIdentity(this);
     const team = await requireTeam(identity.userId, teamId);
-    return { conversations: await listConversations(identity.userId, team) };
+    return {
+      conversations: await listConversations(identity.userId, team),
+      canStartStandup: await userRunsTeam(team, identity.userId),
+    };
   },
 
   /** Create a team (`group`) or direct conversation. */
@@ -617,6 +613,21 @@ export async function backfillPostConversations() {
   }
   return { updated, workdays: groups.size };
 }
+
+/**
+ * A team's open standup, live (#957): its id alone, so everyone on Huddle
+ * sees a new one start, and the old one close, as it happens, whatever their
+ * notification settings. The client reloads its list when the id changes.
+ */
+Meteor.publish('huddle.openStandup', async function (teamId) {
+  if (!this.userId || typeof teamId !== 'string') return this.ready();
+  try {
+    await requireTeamMembership(this.userId, teamId);
+  } catch {
+    return this.ready();
+  }
+  return HuddleConversations.find({ teamId, kind: 'workday', open: true }, { fields: { _id: 1 } });
+});
 
 Meteor.startup(async () => {
   try {

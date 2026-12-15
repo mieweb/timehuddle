@@ -39,7 +39,7 @@ describe('topicFor', () => {
   });
 
   it('counts clock-in and clock-out notices on the team’s workday', () => {
-    for (const type of ['clock-in', 'clock-out', 'clock-out-self']) {
+    for (const type of ['clock-in', 'clock-out', 'clock-out-self', 'standup-started']) {
       expect(topicFor(note({ type, teamId: 't1' }), MINE)).toEqual({
         kind: 'workday',
         teamId: 't1',

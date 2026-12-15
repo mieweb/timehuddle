@@ -1408,7 +1408,7 @@ export interface HuddlePost {
    * where the plan is the earliest eligible post among those loaded.
    */
   isSessionPlan?: boolean;
-  session?: { startTime: number; endTime: number | null; conversationId?: string };
+  session?: { startTime: number; endTime: number | null };
   /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
   timer?: {
     startTime: number;
@@ -1564,7 +1564,14 @@ export const huddleApi = {
 
   /** The conversations I can see on a team (#866), each with the name I see. */
   listConversations: (teamId: string) =>
-    wormholeCall<{ conversations: HuddleConversation[] }>('huddle.conversations.list', { teamId }),
+    wormholeCall<{ conversations: HuddleConversation[]; canStartStandup?: boolean }>(
+      'huddle.conversations.list',
+      { teamId },
+    ),
+
+  /** Start a new standup on a team (#957); team admins only. `dateKey` is today's local date. */
+  startStandup: (teamId: string, dateKey: string) =>
+    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
 
   /** Create a team conversation, or open (creating if needed) a direct one. */
   createConversation: (params: {
@@ -1888,8 +1895,6 @@ export interface ClockEvent {
    * `clockApi.getPlan`; this is here to say it changed.
    */
   planRev?: number | null;
-  /** The Huddle workday this shift started in; its updates and wrap-up go there. Absent on older shifts. */
-  conversationId?: string;
 }
 
 /** An item of today's plan as shown: a ticket with its name and time this session, or a line of text. */
@@ -2002,8 +2007,8 @@ export const clockApi = {
   /**
    * Clock in to a team. Returns the new clock event. `at`: when Clock in was
    * pressed (ms since the epoch), recorded when it's at most 30 minutes old.
-   * `dateKey`: the local date (YYYY-MM-DD), so the first clock-in of a day
-   * starts the team's Huddle workday.
+   * `dateKey`: the local date (YYYY-MM-DD), which dates the team's first
+   * standup when this clock-in opens it (#957).
    */
   start: (teamId: string, planPostId?: string, at?: number, dateKey?: string) =>
     wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at, dateKey }),

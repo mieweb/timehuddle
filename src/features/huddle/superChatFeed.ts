@@ -199,10 +199,50 @@ export function toConversationTopics(
   };
 }
 
-/** The name a reader sees for a topic: theirs or its shared one, else a workday's date. */
+/** User-facing words for standups (#957). */
+export const STANDUP_TEXT = {
+  now: 'now',
+  live: 'Live',
+  closed: 'Closed',
+  start: 'Start standup',
+  startLabel: 'Start standup: closes the live standup and opens a new one for the team',
+  confirmTitle: 'Start another standup?',
+  confirmBody: (time: string) =>
+    `A standup started at ${time} today. Starting another closes it, and new posts and clock-ins go to the new one.`,
+  cancel: 'Cancel',
+  started: (title: string) => `Standup started: ${title}. The team was notified.`,
+} as const;
+
+/**
+ * When a standup ran: "9:30 AM – now" while open, "9:30 AM – 10:05 AM" once
+ * closed, naming the end's day when it closed on another date ("Mon 9:30 AM").
+ * Null for a team or direct conversation, or a day with no start time.
+ */
+export function standupRange(topic: HuddleConversation): string | null {
+  if (topic.kind !== 'workday' || !topic.startedAt) return null;
+  const from = Date.parse(topic.startedAt);
+  if (!topic.closedAt) return `${formatClockTime(from)} – ${STANDUP_TEXT.now}`;
+  const to = Date.parse(topic.closedAt);
+  const sameDay = localDateKey(to) === localDateKey(from);
+  const day = new Date(to).toLocaleDateString('en-US', { weekday: 'short' });
+  return `${formatClockTime(from)} – ${sameDay ? '' : `${day} `}${formatClockTime(to)}`;
+}
+
+/**
+ * The name a reader sees for a topic: theirs or its shared one, else a
+ * standup's date and time range ("Mon, Dec 14 (9:30 AM – now)", #957).
+ */
 export function topicTitle(topic: HuddleConversation): string {
   if (topic.displayLabel) return topic.displayLabel;
-  return topic.dateKey ? formatDayLabel(topic.dateKey) : THREAD_TEXT.conversation;
+  if (!topic.dateKey) return THREAD_TEXT.conversation;
+  const range = standupRange(topic);
+  return range ? `${formatDayLabel(topic.dateKey)} (${range})` : formatDayLabel(topic.dateKey);
+}
+
+/** A topic's title in the inbox: a standup's also says whether it is Live or Closed (#957). */
+export function inboxTitle(topic: HuddleConversation): string {
+  if (topic.kind !== 'workday') return topicTitle(topic);
+  return `${topicTitle(topic)} · ${topicIsOpen(topic) ? STANDUP_TEXT.live : STANDUP_TEXT.closed}`;
 }
 
 /** Whether new posts can go into `topic`. Only a workday ever closes. */
@@ -289,28 +329,19 @@ export function postableTopics(
 
 /**
  * Where a post sent now goes: the conversation the writer picked, else the
- * open thread's conversation if it can take posts (a closed workday still can
- * within the team's window), otherwise the team's open workday. A running shift
- * stays in the workday it started in even after a teammate's clock-in opened
- * the next, so its workday replaces the open one: reading the open workday, or
- * a thread that takes no posts, still posts to the shift. Null when no workday
- * is open yet (the server opens one for the post).
+ * open thread's conversation if it can take posts (a closed standup still can
+ * within the team's window), otherwise the team's open standup (#957). Null
+ * when none is open yet (the server opens the team's first for the post).
  */
 export function postDestination(
   openThreadId: string | null | undefined,
   topics: ConversationTopics,
   chosenId?: string | null,
-  shiftWorkdayId?: string | null,
 ): HuddleConversation | null {
   const chosen = chosenId ? topics.byId.get(chosenId) : undefined;
   if (chosen && topicAcceptsPosts(chosen, topics.postWindowHours)) return chosen;
   const topic = topics.byId.get(topicIdOfThread(openThreadId) ?? '');
-  const shiftWorkday = shiftWorkdayId ? topics.byId.get(shiftWorkdayId) : undefined;
-  const shift = shiftWorkday?.kind === 'workday' ? shiftWorkday : null;
-  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) {
-    return shift && topic.id === topics.openWorkdayId ? shift : topic;
-  }
-  if (shift) return shift;
+  if (topic && topicAcceptsPosts(topic, topics.postWindowHours)) return topic;
   return topics.openWorkdayId ? (topics.byId.get(topics.openWorkdayId) ?? null) : null;
 }
 
@@ -319,11 +350,11 @@ export const DESTINATION_TEXT = {
   to: (name: string) => `To: ${name}`,
   inTeam: (team: string, conversation: string) =>
     team ? `${team} › ${conversation}` : conversation,
-  newWorkday: 'a new workday',
+  newWorkday: 'a new standup',
   loading: 'Loading this conversation…',
   chooseWhere: 'Choose where to post',
   pickerLabel: (current: string) => `${current}. Choose where this post goes`,
-  groupWorkdays: 'Workdays',
+  groupWorkdays: 'Standups',
   groupConversations: 'Conversations',
   groupDirect: 'Direct messages',
   openWorkdayHint: 'Open',
@@ -331,7 +362,7 @@ export const DESTINATION_TEXT = {
   openIt: (name: string) => `Open ${name}`,
   closedBadge: 'Closed',
   closedBadgeLabel: (name: string) => `${name} is closed and no longer takes new posts.`,
-  lockedPlaceholder: 'This workday is closed. Choose where to post.',
+  lockedPlaceholder: 'This standup is closed. Choose where to post.',
   unresolved:
     "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
   closedWorkday: (open: string, dest: string) =>
@@ -447,7 +478,7 @@ const THREAD_TEXT = {
   allUpdates: 'All updates',
   conversation: 'Conversation',
   earlier: 'Earlier updates',
-  emptyWorkday: 'No updates yet in this workday. Share what you’re working on below.',
+  emptyWorkday: 'No updates yet in this standup. Share what you’re working on below.',
   emptyConversation: 'No posts yet. Say hello below.',
   scheduledHidden: '🔒 Only you can see this until it is sent',
 } as const;
@@ -466,7 +497,7 @@ function postAt(post: HuddlePost): string {
 const postTime = (post: HuddlePost) => new Date(postAt(post)).getTime();
 
 /** "YYYY-MM-DD" for the given epoch ms, based on the local calendar date. */
-function localDateKey(epochMs: number): string {
+export function localDateKey(epochMs: number): string {
   const d = new Date(epochMs);
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -487,7 +518,7 @@ function getPostDateKey(post: HuddlePost): string {
 }
 
 /** "8:58 AM" — local wall-clock time, matching the post timestamps in the feed. */
-function formatClockTime(epochMs: number): string {
+export function formatClockTime(epochMs: number): string {
   return formatTime(new Date(epochMs));
 }
 
@@ -565,10 +596,6 @@ function collectSessions(posts: HuddlePost[]): SessionInfo[] {
   const byId = new Map<string, SessionInfo>();
   for (const post of posts) {
     if (!post.clockEventId || !post.session) continue;
-    // A shift's clock lines belong to the workday it started in; a post that
-    // names it from another conversation doesn't carry them along.
-    const shiftDay = post.session.conversationId;
-    if (shiftDay && post.conversationId && post.conversationId !== shiftDay) continue;
     const createdAt = new Date(post.createdAt).getTime();
     const existing = byId.get(post.clockEventId);
     if (existing) {
@@ -593,7 +620,54 @@ interface ClockLineContext {
   includeDay: boolean;
   /** When the "still clocked in" line sorts: now, but never above a post already in the thread. */
   liveAt: number;
+  /** A standup thread's span: only clock lines inside it show there (#957). Null shows them all. */
+  span: StandupSpan | null;
 }
+
+interface StandupSpan {
+  from: number;
+  to: number;
+  /**
+   * For one nobody started: how far back the clock-in of a shift still running
+   * when it opened may be (the close of the standup before it), so the clock-in
+   * that opened it shows, however long its plan took to post.
+   */
+  reachBack: number | null;
+}
+
+/**
+ * When a standup ran (epoch ms): from its start to its close, or on for an open
+ * one (#957). Null for a team or direct conversation, and for a day from before
+ * #866 with no start time, whose clock lines all show as before.
+ */
+export function standupSpan(
+  topic: HuddleConversation | null | undefined,
+  topics?: ConversationTopics,
+): StandupSpan | null {
+  if (topic?.kind !== 'workday' || !topic.startedAt) return null;
+  const from = Date.parse(topic.startedAt);
+  const to = topic.closedAt ? Date.parse(topic.closedAt) : Infinity;
+  if (topic.startedBy) return { from, to, reachBack: null };
+  // Opened by a post or clock-in (#957 D7), after that clock-in was pressed.
+  const closes = [...(topics?.byId.values() ?? [])]
+    .map((t) => (t.kind === 'workday' && t.closedAt ? Date.parse(t.closedAt) : -Infinity))
+    .filter((closedAt) => closedAt <= from);
+  return { from, to, reachBack: Math.max(-Infinity, ...closes) };
+}
+
+const inSpan = (span: StandupSpan | null, at: number) => !span || (at >= span.from && at < span.to);
+
+/** Whether `session`'s clock-in shows in `span`: in it, or the one that opened it. */
+const clockInInSpan = (span: StandupSpan | null, { startTime, endTime }: SessionInfo) =>
+  inSpan(span, startTime) ||
+  (span?.reachBack != null &&
+    startTime >= span.reachBack &&
+    startTime < span.from &&
+    (endTime ?? Infinity) >= span.from);
+
+/** Whether any of `session`'s clock lines falls in `span`: what systemMessagesForSession shows. */
+const sessionInSpan = (session: SessionInfo, span: StandupSpan, now: number) =>
+  clockInInSpan(span, session) || inSpan(span, session.endTime ?? now);
 
 function clockLineWhen(epochMs: number, includeDay: boolean): string {
   const time = formatClockTime(epochMs);
@@ -612,29 +686,35 @@ function systemLine(id: string, text: string, epochMs: number): SuperChatMessage
 
 function systemMessagesForSession(
   session: SessionInfo,
-  { viewer, includeDay, liveAt }: ClockLineContext,
+  { viewer, includeDay, liveAt, span }: ClockLineContext,
 ): SuperChatMessage[] {
   const isViewer = session.userId === viewer.userId;
   const who = isViewer ? THREAD_TEXT.you : session.userName;
   const { clockEventId, startTime, endTime } = session;
-  const messages = [
-    systemLine(
-      `${clockEventId}:clock-in`,
-      THREAD_TEXT.clockedIn(who, clockLineWhen(startTime, includeDay)),
-      // Above the plan posted just before the clock started (SuperChat orders by time).
-      Math.min(startTime, session.firstPostAt),
-    ),
-  ];
-  if (endTime == null) {
+  const messages: SuperChatMessage[] = [];
+  if (clockInInSpan(span, session)) {
     messages.push(
       systemLine(
-        `${clockEventId}:still-in`,
-        THREAD_TEXT.stillClockedIn(who, isViewer, clockLineWhen(startTime, includeDay)),
-        liveAt,
+        `${clockEventId}:clock-in`,
+        THREAD_TEXT.clockedIn(who, clockLineWhen(startTime, includeDay)),
+        // Above the plan posted just before the clock started (SuperChat orders by time).
+        Math.min(startTime, session.firstPostAt),
       ),
     );
+  }
+  if (endTime == null) {
+    if (inSpan(span, liveAt)) {
+      messages.push(
+        systemLine(
+          `${clockEventId}:still-in`,
+          THREAD_TEXT.stillClockedIn(who, isViewer, clockLineWhen(startTime, includeDay)),
+          liveAt,
+        ),
+      );
+    }
     return messages;
   }
+  if (!inSpan(span, endTime)) return messages;
   let outText = THREAD_TEXT.clockedOut(who, clockLineWhen(endTime, includeDay));
   // Shift length stays admin-only, matching the session title.
   if (viewer.isAdmin) outText += ` · ${formatDuration((endTime - startTime) / 1000)}`;
@@ -740,7 +820,7 @@ function buildTitle(
       return THREAD_TEXT.allUpdates;
     case 'conversation': {
       const topic = topics?.byId.get(topicKeyFor(first, topics));
-      return topic ? topicTitle(topic) : THREAD_TEXT.earlier;
+      return topic ? inboxTitle(topic) : THREAD_TEXT.earlier;
     }
     case 'day':
       return formatDayLabel(getPostDateKey(first));
@@ -802,10 +882,36 @@ export function postsToConversations(
     if (bucket) bucket.push(post);
     else groups.set(key, [post]);
   }
+  // A standup shows every clock line in its span (#957 D9), whoever's posts
+  // the session's are in: someone clocked in before it started, who clocks
+  // out or is still in with nothing posted there, still shows there. So a
+  // standup with clock lines and no posts gets a thread too.
+  const spanOf = (key: string) =>
+    threadBy === 'conversation' ? standupSpan(topics?.byId.get(key), topics) : null;
+  const allSessions = threadBy === 'conversation' ? collectSessions(sessionContext) : [];
+  // `now` is rounded down to the minute, but a standup starts at a second: judged at
+  // `now`, a running shift would stay in the standup that just closed until the
+  // next minute. So the present is never taken as earlier than the newest start.
+  const spanNow = Math.max(
+    now,
+    ...[...(topics?.byId.values() ?? [])].map((t) => (t.startedAt ? Date.parse(t.startedAt) : 0)),
+  );
+  for (const topic of topics?.byId.values() ?? []) {
+    const span = threadBy === 'conversation' ? standupSpan(topic, topics) : null;
+    if (span && !groups.has(topic.id) && allSessions.some((s) => sessionInSpan(s, span, spanNow))) {
+      groups.set(topic.id, []);
+    }
+  }
 
   const conversations: SuperChatConversation[] = [];
   for (const [key, groupPosts] of groups) {
-    const sessions = threadBy === 'ticket' ? [] : collectSessions(groupPosts);
+    const span = spanOf(key);
+    const sessions =
+      threadBy === 'ticket'
+        ? []
+        : span
+          ? allSessions.filter((s) => sessionInSpan(s, span, spanNow))
+          : collectSessions(groupPosts);
 
     const participants = new Map<string, Participant>();
     for (const post of groupPosts) {
@@ -822,7 +928,9 @@ export function postsToConversations(
     const lineContext: ClockLineContext = {
       viewer,
       includeDay: threadBy === 'person',
-      liveAt: Math.max(now, ...groupPosts.map((p) => postTime(p) + 1)),
+      liveAt: Math.max(spanNow, ...groupPosts.map((p) => postTime(p) + 1)),
+      // A Conversation thread's key is its topic's id.
+      span,
     };
     const systemMessages = sessions.flatMap((s) => systemMessagesForSession(s, lineContext));
     const postMessages: SuperChatMessage[] = groupPosts.map((post) => ({
@@ -856,21 +964,33 @@ export function postsToConversations(
       });
     }
 
-    const isLive = sessions.some((s) => s.endTime == null);
+    // Live where someone is still clocked in: in a standup, only the one whose
+    // span holds the "still clocked in" line, not every one that shift crossed.
+    const isLive = span
+      ? thread.some((m) => m.id.endsWith(':still-in'))
+      : sessions.some((s) => s.endTime == null);
     const lastActivity = isLive
       ? new Date(now)
       : new Date(Math.max(...thread.map((m) => new Date(m.time).getTime())));
 
+    // A standup holding only clock lines has no post to read its topic from.
     conversations.push({
       id: `${threadBy}:${key}`,
-      title: buildTitle(threadBy, groupPosts, sessions, viewer, now, wrappedUpSessions, topics),
+      title:
+        groupPosts.length === 0 && topics?.byId.has(key)
+          ? inboxTitle(topics.byId.get(key)!)
+          : buildTitle(threadBy, groupPosts, sessions, viewer, now, wrappedUpSessions, topics),
       participants: [...participants.values()],
       thread,
       lastActivity,
     });
   }
 
-  return conversations;
+  // Newest first, as the posts came; a standup holding only clock lines was
+  // added after them, so Standup grouping sorts by its latest line (#957).
+  return threadBy === 'conversation'
+    ? conversations.sort((a, b) => +b.lastActivity! - +a.lastActivity!)
+    : conversations;
 }
 
 /** Lower-cased, accent-free form used on both sides of a search match. */
@@ -1038,8 +1158,9 @@ export function withTodayConversation(
  * Conversation grouping lists every open topic, posts or not: a direct or team
  * conversation someone just made, or a workday just started, gets an empty
  * thread (same id its first post will land in) so it can be opened and posted
- * to. Closed workdays with nothing loaded stay out. Other groupings are
- * returned as they are.
+ * to. Closed workdays with nothing loaded stay out, unless one is the
+ * `linkedId` conversation a link points at: a notice for a standup that closed
+ * unposted still opens. Other groupings are returned as they are.
  */
 export function withTopicConversations(
   conversations: SuperChatConversation[],
@@ -1047,16 +1168,17 @@ export function withTopicConversations(
   topics: ConversationTopics,
   viewer: { userId: string; name: string },
   now: number = Date.now(),
+  linkedId: string | null = null,
 ): SuperChatConversation[] {
   if (threadBy !== 'conversation') return conversations;
   const present = new Set(conversations.map((c) => c.id));
   const empty: SuperChatConversation[] = [];
   for (const topic of topics.byId.values()) {
     const id = conversationThreadId(topic.id);
-    if (present.has(id) || !topicIsOpen(topic)) continue;
+    if (present.has(id) || (!topicIsOpen(topic) && id !== linkedId)) continue;
     const hint =
       topic.kind === 'workday' ? THREAD_TEXT.emptyWorkday : THREAD_TEXT.emptyConversation;
-    empty.push(emptyConversation(id, topicTitle(topic), viewer, hint, now));
+    empty.push(emptyConversation(id, inboxTitle(topic), viewer, hint, now));
   }
   return [...empty, ...conversations];
 }
@@ -1113,7 +1235,7 @@ export function searchPosts(posts: HuddlePost[], query: string, viewer: InboxVie
 function clockLinesText(post: HuddlePost, viewer: InboxViewer): string {
   return collectSessions([post])
     .flatMap((session) =>
-      systemMessagesForSession(session, { viewer, includeDay: false, liveAt: 0 }),
+      systemMessagesForSession(session, { viewer, includeDay: false, liveAt: 0, span: null }),
     )
     .map((m) => m.text ?? '')
     .join('\n');

@@ -105,9 +105,19 @@ describe('team levels', () => {
       'huddle-comment',
       'huddle-post',
       'huddle-group-mention',
+      'standup-started',
     ]) {
       expect(resolveDelivery(withLevel('mute'), { type, teamId: TEAM })).toEqual(DELIVER_NOWHERE);
     }
+  });
+
+  it('sends a standup start everywhere at the default mentions level (#957)', () => {
+    expect(resolveDelivery(null, { type: 'standup-started', teamId: TEAM })).toEqual(DELIVER_EVERYWHERE);
+  });
+
+  it('lets a person turn standup starts off (#957)', () => {
+    const off = { events: { standupStarted: { desktop: false, phone: false } } };
+    expect(resolveDelivery(off, { type: 'standup-started', teamId: TEAM })).toEqual(DELIVER_NOWHERE);
   });
 
   it('only applies to the team it is set on', () => {

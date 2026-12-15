@@ -37,6 +37,11 @@ export const NOTIFICATION_EVENT_GROUPS: NotificationEventGroup[] = [
         label: '@team and @here',
         hint: 'Posts addressed to the whole team, or to everyone clocked in',
       },
+      {
+        key: 'standupStarted',
+        label: 'A standup starts',
+        hint: 'When an admin starts a new standup in my team',
+      },
     ],
   },
   {

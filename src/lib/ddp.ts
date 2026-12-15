@@ -778,6 +778,15 @@ export function ddpDocToTeam(doc: DdpDoc): import('./api').Team {
   };
 }
 
+/**
+ * The id of `teamId`'s open standup, live (#957): null while none is open or
+ * before the first answer. Changes as a standup starts or closes.
+ */
+export function useLiveOpenStandupId(teamId: string | null): string | null {
+  const { docs, ready } = useLiveCollection('huddleConversations', 'huddle.openStandup', [teamId]);
+  return ready ? (docs[0]?._id ?? null) : null;
+}
+
 /** Live "who is clocked in" events for the given teams (oplog-reactive). */
 export function useLiveClockEvents(teamIds: string[]) {
   return useLiveCollection('clockevents', 'clock.liveForTeams', [teamIds]);
@@ -793,7 +802,6 @@ export function ddpDocToClockEvent(doc: DdpDoc): import('./api').ClockEvent {
     accumulatedTime: Number(doc.accumulatedTime ?? 0),
     endTime: typeof doc.endTime === 'number' ? doc.endTime : null,
     ...(typeof doc.planRev === 'number' ? { planRev: doc.planRev } : {}),
-    ...(typeof doc.conversationId === 'string' ? { conversationId: doc.conversationId } : {}),
     ...(doc.shiftReminderResponse === 'agreed' || doc.shiftReminderResponse === 'disagreed'
       ? { shiftReminderResponse: doc.shiftReminderResponse }
       : { shiftReminderResponse: null }),
