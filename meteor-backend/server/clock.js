@@ -935,7 +935,11 @@ export async function clockStart(
   // Clocking in never opens or closes a standup (#957): only a person starts
   // one. The plan, like every post, went to the standup open when it was posted.
   // The one exception is a team's very first clock-in, which opens its first.
-  await openFirstStandup(teamId, { dateKey, at: new Date(now) });
+  // Best effort: the clock-in is already saved, so a failure here must not
+  // fail it or skip the reminders below; the first post opens one instead.
+  await openFirstStandup(teamId, { dateKey, at: new Date(now) }).catch((err) =>
+    console.error('[clock] openFirstStandup failed:', err)
+  );
   const pub = toPublicClockEvent(created, []);
 
   // Schedule 4h break reminder + 7h45m shift-end reminder.
