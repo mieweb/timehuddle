@@ -159,21 +159,30 @@ async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
 }
 
 /**
- * Close `workday` if it is still open. Does nothing if someone else already did
- * (#866 R1).
+ * Close `workday` if it is still open and still as it was read: same starter,
+ * same start. Does nothing if someone else already closed it (#866 R1).
  *
- * @returns {Promise<Date>} when it closed: `now`, or the time a concurrent
- *   close stored, so whoever opens the next one starts it at that instant.
+ * @returns {Promise<Date | null>} when it closed: `now`, or the time a
+ *   concurrent close stored, so whoever opens the next one starts it at that
+ *   instant. Null when it is still open but someone claimed or restarted it
+ *   since it was read (#957): the caller starts over rather than close a
+ *   standup just started.
  */
 async function closeWorkday(workday, now = new Date()) {
   const conversations = conversationsCollection();
   const { modifiedCount } = await conversations.updateOne(
-    { _id: workday._id, open: true },
+    {
+      _id: workday._id,
+      open: true,
+      startedBy: workday.startedBy ?? null,
+      startedAt: workday.startedAt ?? null,
+    },
     { $set: { closedAt: now }, $unset: { open: '' } },
   );
   if (modifiedCount === 1) return now;
-  const closed = await conversations.findOne({ _id: workday._id }, { projection: { closedAt: 1 } });
-  return closed?.closedAt instanceof Date ? closed.closedAt : now;
+  const row = await conversations.findOne({ _id: workday._id }, { projection: { closedAt: 1, open: 1 } });
+  if (row?.open) return null;
+  return row?.closedAt instanceof Date ? row.closedAt : now;
 }
 
 /**
@@ -218,6 +227,12 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
   // in between falls in one of them, not neither nor both (#957 D9). Two starts
   // at once both start the new one when the close that took effect ended the old.
   const boundary = current ? await closeWorkday(current, now) : await justClosedAt(teamId, now);
+  if (boundary === null) {
+    // Someone claimed or started the open one since we read it: starting over,
+    // the guard returns it as the fresh start it now is.
+    if (attempt < MAX_START_ATTEMPTS) return startWorkday(userId, team, dateKey, attempt + 1);
+    return { workday: (await findOpenWorkday(teamId)) ?? current, started: false };
+  }
   const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, boundary);
   if (workday.startedBy === null) {
     // A post opened this one in the moment between our close and open (#866 R2):
