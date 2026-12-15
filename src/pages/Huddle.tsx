@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Share } from '@capacitor/share';
+import { absoluteAppUrl, useCopyLink } from '../lib/useCopyLink';
 import {
   faCheck,
   faChevronDown,
@@ -284,6 +287,7 @@ export default function Huddle() {
   // A post can link into the app: a timer update links its ticket. The chat
   // opens a link in a new tab; one that stays in the app opens here instead.
   // A modified click (new tab, new window) is left to the browser.
+  const copyLink = useCopyLink();
   const openAppLinkHere = useCallback(
     (event: React.MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
@@ -296,9 +300,26 @@ export default function Huddle() {
       const inApp = url.pathname === '/app' || url.pathname.startsWith('/app/');
       if (url.origin !== window.location.origin || !inApp) return;
       event.preventDefault();
-      navigate(`${url.pathname}${url.search}`);
+      const path = `${url.pathname}${url.search}`;
+      if (url.pathname === HUDDLE_PATH && url.hash === '#share-post' && url.searchParams.has('post')) {
+        event.stopPropagation();
+        const shareUrl = absoluteAppUrl(path);
+        if (Capacitor.isNativePlatform() || navigator.share) {
+          const share = Capacitor.isNativePlatform()
+            ? Share.share({ url: shareUrl })
+            : navigator.share({ url: shareUrl });
+          void share.catch((error: unknown) => {
+            if (error instanceof Error && (error.name === 'AbortError' || /cancel/i.test(error.message))) return;
+            void copyLink(path);
+          });
+        } else {
+          void copyLink(path);
+        }
+        return;
+      }
+      navigate(path);
     },
-    [navigate],
+    [navigate, copyLink],
   );
   const paramsRef = useRef(params);
   paramsRef.current = params;
