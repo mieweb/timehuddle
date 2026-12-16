@@ -1105,10 +1105,16 @@ export function starterConversation(
       : scope === 'me'
         ? "You haven't posted in Personal in the last 30 days. Share an update below, or clock in to post your plan."
         : 'No updates yet. Share what you’re working on below, or clock in to post your plan.';
-  // In All it is the one thread itself, so a saved `all:feed` link still opens.
-  return threadBy === 'all'
-    ? emptyConversation(ALL_CONVERSATION_ID, THREAD_TEXT.allUpdates, viewer, hint, now)
-    : emptyConversation(STARTER_CONVERSATION_ID, 'Today', viewer, hint, now);
+  // In All it is the one thread itself, so a saved `all:feed` link still opens;
+  // in Day it is Today's thread, so a link to today opens it too.
+  if (threadBy === 'all') {
+    return emptyConversation(ALL_CONVERSATION_ID, THREAD_TEXT.allUpdates, viewer, hint, now);
+  }
+  if (threadBy === 'day') {
+    const today = localDateKey(now);
+    return emptyConversation(dayConversationId(today), formatDayLabel(today), viewer, hint, now);
+  }
+  return emptyConversation(STARTER_CONVERSATION_ID, 'Today', viewer, hint, now);
 }
 
 /** Id of the Day thread for a post dated `dateKey` (YYYY-MM-DD, a post's `postDate`). */
