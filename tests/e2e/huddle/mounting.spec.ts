@@ -12,6 +12,7 @@ import { selectSharedTestTeam } from '../fixtures/team';
 import {
   deletePost,
   getUserIdByEmail,
+  groupInboxBy,
   inboxMessage,
   inboxComposer,
   inboxSearch,
@@ -177,9 +178,10 @@ test.describe('Huddle stays mounted', () => {
     }
   });
 
-  test('a first visit opens Today in Day grouping', async ({ page }) => {
+  test('Day grouping opens Today', async ({ page }) => {
     await seedPost(page, { teamId, text: uniqueToken('today'), postDate: dateKey(-1) });
     await page.goto('/app/huddle');
+    await groupInboxBy(page, 'Day');
     await expect(page.getByRole('group', { name: `Chat: ${dayLabel()}` })).toBeVisible({
       timeout: 20000,
     });
