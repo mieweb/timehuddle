@@ -1081,8 +1081,12 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
   if (!interrupted && requiresPlan && wrapUpOwed && wrapUpComing !== true) {
     throw new Meteor.Error('plan-required', "Add a wrap-up to this session's post first");
   }
-  // Ending before the wrap-up it promises (#959).
-  const deferred = !interrupted && wrapUpComing === true && wrapUpOwed;
+  // Ending before the wrap-up it promises (#959). A clock-out finished after
+  // an interruption goes on as its first try began: holding its notices if
+  // that try held them.
+  const deferred = interrupted
+    ? interrupted.clockOutNotifyPending === true
+    : wrapUpComing === true && wrapUpOwed;
 
   const eventId = event._id.toHexString();
   const breaks = await findBreaksForEvent(eventId);

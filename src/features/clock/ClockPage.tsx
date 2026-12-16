@@ -231,14 +231,22 @@ export const ClockPage: React.FC = () => {
   // ── Attach/ticket/mention controls — same action bar as the Huddle composer.
   // Tickets and mentions are written into the plan's text, which is the one
   // source of both: the ids posted are read back out of it (planItems). ──
-  const teamMentions = useTeamMentions(gateTeamId);
+  // A session that clocked out first and whose wrap-up didn't land (#959); see
+  // where it's read, below.
+  const [owedWrapUp, setOwedWrapUp] = useState<ClockEvent | null>(null);
+  // The team the composer posts to: the owed wrap-up's own session's, which a
+  // mid-shift team switch can make differ from the selected one, else the
+  // clock's. Its people and tickets are the ones offered and checked.
+  const composerTeamId = (!isClockedIn && owedWrapUp?.teamId) || gateTeamId;
+  const teamMentions = useTeamMentions(composerTeamId);
   const gateTeam = allTeams.find((t) => t.id === gateTeamId);
+  const composerTeam = allTeams.find((t) => t.id === composerTeamId);
   // `@` offers teammates and `#` the team's tickets, inserted as chips and
   // saved as links. A teammate's link is to their profile, so the mention
   // names exactly the person picked even when two share a first name
   // (postRefsIn).
   const personTrigger = usePersonTrigger(teamMentions);
-  const ticketTrigger = useTicketTrigger(gateTeamId, gateTeam);
+  const ticketTrigger = useTicketTrigger(composerTeamId, composerTeam);
   const triggers = useMemo(() => [personTrigger, ticketTrigger], [personTrigger, ticketTrigger]);
   // A `#` ticket goes on its own line, as the Ticket button puts it.
   const [ownLineKit] = useState(() => createOwnLineKit(['ticket']));
@@ -317,9 +325,9 @@ export const ClockPage: React.FC = () => {
       const settled = uploads.current();
       draft = await readEditor();
       if (!aliveRef.current) return null;
-      const needs = gateTeamId ? refsNeeded(draft) : noLookups;
+      const needs = composerTeamId ? refsNeeded(draft) : noLookups;
       if (!refsCover(looked, needs)) {
-        refs = await fetchTeamRefs(gateTeamId as string, needs);
+        refs = await fetchTeamRefs(composerTeamId as string, needs);
         looked = needs;
         if (!aliveRef.current) return null;
         continue;
@@ -383,7 +391,6 @@ export const ClockPage: React.FC = () => {
   // A session that clocked out first and whose wrap-up didn't land (#959): it
   // comes before the next clock-in, so the composer offers to post it. Read
   // again after each submit, which may have just posted it.
-  const [owedWrapUp, setOwedWrapUp] = useState<ClockEvent | null>(null);
   // An owed wrap-up stays with its own session's team, which a mid-shift team
   // switch can make differ from the one selected once clocked out.
   const owedTeamId = owedWrapUp?.teamId ?? gateTeamId;
@@ -424,6 +431,10 @@ export const ClockPage: React.FC = () => {
         : wrapUpMissing
           ? 'wrapup'
           : null);
+  // A wrap-up still owed where the team no longer requires one: it can still
+  // be posted, but it doesn't stand in the way of clocking in (the server
+  // doesn't hold the next clock-in for it either).
+  const owedWrapUpOptional = !isClockedIn && !!owedWrapUp && !submittingMode && !requirePlan;
   // The composer only posts what a clock action already made is waiting for.
   const composerOwed = composerMode === 'plan' ? planOwed : !isClockedIn && !!owedWrapUp;
   // The session a wrap-up is for: the one open, or one ended without it.
@@ -815,6 +826,7 @@ export const ClockPage: React.FC = () => {
     setSubmittingMode('plan');
     setPostError(null);
     let giveBack: (() => void) | null = null;
+    let undoAutoStart: (() => void) | null = null;
     try {
       const session = owedSession ?? (await clockIn({ planComing: true }));
       if (!session) return;
@@ -826,6 +838,19 @@ export const ClockPage: React.FC = () => {
       const trimmed = ready.text;
       const { draft } = ready;
       const attachments = media.map(toPostAttachment);
+      // Auto-start (#915): the plan's first ticket starts once the plan has
+      // landed. Queued before posting, while the session still waits for it,
+      // so it is there when the plan lands; taken back if the post fails.
+      // Preferences read now, so a choice saved elsewhere (or still loading) counts.
+      const firstTicket = firstPlanTicket(trimmed, (id) => ready.ticketIds.includes(id));
+      if (firstTicket && autoStartFirstTicketFor(gateTeam, await readTicketPrefs())) {
+        undoAutoStart = startOnClockIn({
+          kind: 'ticket',
+          ticket: { sourceId: 'huddle', id: firstTicket.id },
+          label: timerLabel('huddle', firstTicket.id, firstTicket.title),
+          onBoard: false,
+        });
+      }
       const created = await huddleApi.createPost({
         teamId: gateTeamId,
         content: { text: trimmed, mentions: mentionUserIds },
@@ -834,8 +859,10 @@ export const ClockPage: React.FC = () => {
         postDate: toDateString(new Date(session.startTime)),
         clockEventId: session.id,
       });
+      undoAutoStart = null;
       giveBack = null;
       clearOwedPost(session.id);
+      // Counts as landed here at once; the live clock says so too.
       setPlanPostedFor(session.id);
       handedOverRef.current = { draft };
       setPostedPlan({
@@ -844,26 +871,14 @@ export const ClockPage: React.FC = () => {
         attachments,
       });
       draftGenRef.current += 1;
-      // Auto-start (#915): the plan's first ticket starts now it's posted.
-      // Preferences read now, so a choice saved elsewhere (or still loading) counts.
-      const firstTicket = firstPlanTicket(trimmed, (id) => ready.ticketIds.includes(id));
-      if (firstTicket && autoStartFirstTicketFor(gateTeam, await readTicketPrefs())) {
-        startOnClockIn({
-          kind: 'ticket',
-          ticket: { sourceId: 'huddle', id: firstTicket.id },
-          label: timerLabel('huddle', firstTicket.id, firstTicket.title),
-          onBoard: false,
-        });
-      }
       // The editor keeps showing the plan while it posts, and the wrap-up
       // that replaces it opens on that same draft. Marked as seeded so it
       // doesn't remount to load the posted copy of the same text.
       seededTokenRef.current = `wrapup:${planTicketsAsChecklist(trimmed)}`;
-      // The session no longer waits for its plan.
-      void refetchClock();
     } catch (e) {
       // The post didn't go: its files come back, as they were, with the text,
-      // for posting again.
+      // for posting again, and its ticket doesn't start.
+      undoAutoStart?.();
       giveBack?.();
       setPostError(e instanceof Error ? e.message : clockText.postFailed);
     } finally {
@@ -1265,7 +1280,7 @@ export const ClockPage: React.FC = () => {
                   {/* ── Attach bar — same Photo/Video/Doc/Ticket/@Mention controls as Huddle ── */}
                   <div className="flex items-center gap-2 flex-wrap">
                     <ComposerAttachButtons
-                      teamId={gateTeamId}
+                      teamId={composerTeamId}
                       onFiles={attach}
                       focusEditor={editorHandle ? () => editorHandle.focus() : undefined}
                     />
@@ -1324,7 +1339,7 @@ export const ClockPage: React.FC = () => {
              than a primary action next to an afterthought. No `items-start`
              — children stretch to the container's full width on mobile, so
              "or" actually centers and both buttons match width too. */}
-        {!composerMode && (
+        {(!composerMode || owedWrapUpOptional) && (
           <div className="clock-actions flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center">
             {!isClockedIn ? (
               <Button
