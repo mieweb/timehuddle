@@ -26,11 +26,15 @@ import {
   isFreshStart,
   isOpen,
   RESTART_GUARD_MS,
+  UNDO_GRACE_MS,
+  UNDO_WINDOW_MS,
   isTeamMember,
   legacyDateKeyFor,
   runsTeam,
+  startedBy,
   utcDateKey,
   visibleAtOf,
+  withinUndoWindow,
 } from './conversations-core';
 
 const DUPLICATE_KEY = 11000;
@@ -203,6 +207,13 @@ async function justClosedAt(teamId, now) {
   return closed?.closedAt instanceof Date ? closed.closedAt : now;
 }
 
+/** Remember the standup this start closed, so Undo can reopen it as it was (#967). */
+async function recordReplaced(workday, replaced) {
+  if (!replaced) return workday;
+  await conversationsCollection().updateOne({ _id: workday._id }, { $set: { replacesId: replaced._id } });
+  return { ...workday, replacesId: replaced._id };
+}
+
 /** How many times a start that lost a claim race starts over (#957). */
 const MAX_START_ATTEMPTS = 3;
 
@@ -250,8 +261,10 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
       if (attempt < MAX_START_ATTEMPTS) return startWorkday(userId, team, dateKey, attempt + 1);
       return { workday: (await findOpenWorkday(teamId)) ?? workday, started: false };
     }
-    return { workday: { ...workday, startedBy: userId, startedAt, dateKey }, started: true };
+    const claimedWorkday = { ...workday, startedBy: userId, startedAt, dateKey };
+    return { workday: await recordReplaced(claimedWorkday, current), started: true };
   }
+  if (opened) await recordReplaced(workday, current);
   return { workday, started: opened };
 }
 
@@ -415,6 +428,9 @@ async function requireVisibleConversation(userId, conversationId) {
  * (`direct`, one other person). A direct conversation that already exists is
  * returned instead — insert first and read the winner on a duplicate key,
  * never look up then insert (#866 R17).
+ *
+ * @returns {Promise<{ row: object, created: boolean }>} `created` is false for
+ *   an existing direct conversation, which has nothing to undo (#967).
  */
 export async function createConversation(userId, team, { kind, label, memberIds } = {}) {
   if (kind !== 'group' && kind !== 'direct') {
@@ -440,10 +456,11 @@ export async function createConversation(userId, team, { kind, label, memberIds 
     };
     try {
       await conversationsCollection().insertOne(row);
-      return row;
+      return { row, created: true };
     } catch (err) {
       if (!isDuplicateKey(err)) throw err;
-      return conversationsCollection().findOne({ kind: 'direct', directKey: row.directKey });
+      const existing = await conversationsCollection().findOne({ kind: 'direct', directKey: row.directKey });
+      return { row: existing, created: false };
     }
   }
   const { label: name, error } = cleanLabel(label);
@@ -452,7 +469,96 @@ export async function createConversation(userId, team, { kind, label, memberIds 
   if (others.length === 0) throw new Meteor.Error('bad-request', 'Add at least one other team member');
   const row = { _id: new ObjectId(), ...base, label: name, memberIds: [userId, ...others] };
   await conversationsCollection().insertOne(row);
-  return row;
+  return { row, created: true };
+}
+
+// ─── Undo a start (#967) ───────────────────────────────────────────────────
+
+const hasPosts = async (conversationId) =>
+  (await rawDb().collection('huddlePosts').countDocuments({ conversationId }, { limit: 1 })) > 0;
+
+const POSTED = () =>
+  new Meteor.Error('undo-has-posts', "Can't undo: someone has already posted, so this start stands.");
+const SUPERSEDED = () =>
+  new Meteor.Error('undo-superseded', "Can't undo: a newer standup has started since.");
+const ALREADY_UNDONE = () => new Meteor.Error('not-found', 'Already undone.');
+
+/** Put a closed standup back as open; leaves it closed if another workday has opened meanwhile. */
+async function reopenWorkday(filter) {
+  try {
+    await conversationsCollection().updateOne(filter, { $set: { open: true, closedAt: null } });
+  } catch (err) {
+    if (!isDuplicateKey(err)) throw err;
+  }
+}
+
+/**
+ * Undo a standup, team conversation or direct conversation its starter just
+ * started, if nobody has posted in it (#967). Each kind acts first and checks
+ * afterwards, putting it back if a post got in, so a post racing the undo is
+ * never lost.
+ *
+ * - standup: closes it (posts go to the open standup, so none can land here),
+ *   deletes it, and reopens the standup its start closed, as it was.
+ * - team or direct: deletes it, and the personal names given to it.
+ *
+ * Harmless twice: once undone, the row is gone.
+ */
+export async function undoStart(userId, conversationId) {
+  const { row } = await requireVisibleConversation(userId, conversationId).catch((err) => {
+    if (err.error === 'not-found') throw ALREADY_UNDONE();
+    throw err;
+  });
+  if (startedBy(row) !== userId) {
+    throw new Meteor.Error('forbidden', 'Only the person who started this can undo it');
+  }
+  if (!withinUndoWindow(row, new Date())) {
+    throw new Meteor.Error('undo-expired', 'Too late to undo.');
+  }
+  const conversations = conversationsCollection();
+  const id = row._id.toHexString();
+
+  if (row.kind === 'workday') {
+    const closed = await conversations.updateOne(
+      { _id: row._id, open: true, startedBy: userId, startedAt: row.startedAt },
+      { $set: { closedAt: new Date() }, $unset: { open: '' } },
+    );
+    if (closed.modifiedCount === 0) throw SUPERSEDED();
+    if (await hasPosts(id)) {
+      await reopenWorkday({ _id: row._id });
+      throw POSTED();
+    }
+    await conversations.deleteOne({ _id: row._id });
+    if (row.replacesId) await reopenWorkday({ _id: row.replacesId, kind: 'workday', open: { $ne: true } });
+  } else {
+    if (await hasPosts(id)) throw POSTED();
+    await conversations.deleteOne({ _id: row._id, createdBy: userId });
+    if (await hasPosts(id)) {
+      // A post got in before the delete took effect: the start stands.
+      await conversations.insertOne(row).catch((err) => {
+        if (!isDuplicateKey(err)) throw err;
+      });
+      throw POSTED();
+    }
+    await conversationLabelsCollection().deleteMany({ conversationId: id });
+  }
+  return { conversationId: id, kind: row.kind };
+}
+
+/**
+ * Tell the team a standup started, once its starter can no longer undo it. If
+ * the job can't be scheduled the team is told at once rather than never.
+ */
+async function announceStandupLater(team, starterId, workday) {
+  const at = new Date(Date.now() + UNDO_WINDOW_MS + UNDO_GRACE_MS);
+  try {
+    // Loaded here: agenda.js reaches this file through the delivery job.
+    const { scheduleStandupAnnouncement } = await import('./agenda');
+    await scheduleStandupAnnouncement(String(team._id), workday._id.toHexString(), starterId, at);
+  } catch (err) {
+    console.error('[huddle] could not hold the standup announcement:', err);
+    await notifyStandupStarted(team, starterId, workday);
+  }
 }
 
 /** Whether `userId` runs `team` (#957): see runsTeam in conversations-core. */
@@ -529,12 +635,12 @@ Meteor.methods({
     // Only the request that opened it notifies: a double press or a retry
     // returns the same standup, and each person hears about it once.
     if (started) {
-      notifyStandupStarted(team, identity.userId, workday).catch((err) =>
+      announceStandupLater(team, identity.userId, workday).catch((err) =>
         console.error('[huddle] could not announce the standup:', err),
       );
     }
     const [shaped] = await shapeFor(identity.userId, [workday]);
-    return shaped;
+    return started ? { ...shaped, undoWindowMs: UNDO_WINDOW_MS } : shaped;
   },
 
   /** The conversations the caller can see on a team, each with the name they see. */
@@ -551,9 +657,22 @@ Meteor.methods({
   async 'huddle.conversations.create'({ teamId, kind, label, memberIds } = {}) {
     const identity = await requireIdentity(this);
     const team = await requireTeam(identity.userId, teamId);
-    const row = await createConversation(identity.userId, team, { kind, label, memberIds });
+    const { row, created } = await createConversation(identity.userId, team, { kind, label, memberIds });
     const [shaped] = await shapeFor(identity.userId, [row]);
-    return shaped;
+    return created ? { ...shaped, undoWindowMs: UNDO_WINDOW_MS } : shaped;
+  },
+
+  /** Undo a standup or conversation the caller just started, while nobody has posted in it (#967). */
+  async 'huddle.undoStart'({ conversationId } = {}) {
+    const identity = await requireIdentity(this);
+    const { conversationId: id, kind } = await undoStart(identity.userId, conversationId);
+    if (kind === 'workday') {
+      const { cancelStandupAnnouncement } = await import('./agenda');
+      await cancelStandupAnnouncement(id).catch((err) =>
+        console.error('[huddle] could not cancel the standup announcement:', err),
+      );
+    }
+    return { id, undone: true };
   },
 
   /** Rename a team conversation for everyone. */

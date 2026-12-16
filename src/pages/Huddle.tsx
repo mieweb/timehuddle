@@ -149,7 +149,13 @@ import { useSession } from '@lib/useSession';
 import { useTeam } from '@lib/TeamContext';
 import { isTeamMember } from '@lib/organizationAccess';
 import { TEAMS_STRINGS } from '../features/teams/teamsStrings';
-import { ApiError, huddleApi, resolveMediaUrl, type HuddlePost } from '@lib/api';
+import {
+  ApiError,
+  huddleApi,
+  resolveMediaUrl,
+  type HuddleConversation,
+  type HuddlePost,
+} from '@lib/api';
 import { getDdpClient, useLiveClockEvents } from '@lib/ddp';
 import { useRefresh } from '@lib/RefreshContext';
 import { useHuddleRefreshRequests } from '@lib/huddleRefresh';
@@ -1155,6 +1161,7 @@ export default function Huddle() {
             roster={mentions.options}
             viewerId={user.id}
             onCreated={(created) => void openTopic(created.id)}
+            onUndone={(undone) => closeUndoneTopic(undone)}
           />
         )}
       </div>
@@ -1196,6 +1203,7 @@ export default function Huddle() {
           teamId={postingTeamId}
           topics={topics}
           onStarted={(standup) => void openTopic(standup.id)}
+          onUndone={(undone) => closeUndoneTopic(undone)}
           onError={(err) =>
             setInboxError(
               composerErrorMessage(err, 'Could not start the standup. Please try again.'),
@@ -1257,6 +1265,14 @@ export default function Huddle() {
   const openTopic = async (topicId: string) => {
     await refreshTopics();
     openConversation(conversationThreadId(topicId));
+  };
+  // A start was undone: its conversation is gone, so reload the list and, if it
+  // was open, leave it for the default one (#967).
+  const closeUndoneTopic = async (undone: HuddleConversation) => {
+    await refreshTopics();
+    if (conversationParam === conversationThreadId(undone.id)) {
+      setParams({ conversation: null, post: null, postId: null }, 'replace');
+    }
   };
   // Opening a conversation reads its notifications, and so does one arriving in it
   // while it is open. A notification topic takes no posts: it is only read.
@@ -2164,6 +2180,7 @@ export default function Huddle() {
                             personId={otherAuthor.id}
                             personName={otherAuthor.name}
                             onOpened={(direct) => void openTopic(direct.id)}
+                            onUndone={(undone) => closeUndoneTopic(undone)}
                           />
                         )}
                         {activeTopic && (

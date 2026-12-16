@@ -41,6 +41,23 @@ async function startWorkday(dateKey = today()) {
   );
 }
 
+/** Runs a standup's held announcement now, rather than after its undo window. */
+async function announceNow(standupId: string) {
+  const db = await getDb();
+  await db
+    .collection('agendajobs')
+    .updateOne({ name: 'standup-announce', 'data.conversationId': standupId }, { $set: { nextRunAt: new Date(), lockedAt: null } });
+}
+
+async function waitForNotices<T>(read: () => Promise<T[]>): Promise<T[]> {
+  let found: T[] = [];
+  for (let i = 0; i < 50 && found.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    found = await read();
+  }
+  return found;
+}
+
 async function openWorkdays() {
   const db = await getDb();
   return db.collection('huddleConversations').find({ teamId, open: true }).toArray();
@@ -392,7 +409,7 @@ describe('workdays run from one huddle start to the next', () => {
       expect(await memberCanStart()).toBe(true);
     });
 
-    it('tells the rest of the team once, never the starter, with a link to the standup', async () => {
+    it('tells the rest of the team once the starter can no longer undo, never the starter, with a link to the standup', async () => {
       const db = await getDb();
       const notices = (userId: string) =>
         db.collection('notifications').find({ userId, 'data.type': 'standup-started', 'data.teamId': teamId }).toArray();
@@ -400,11 +417,9 @@ describe('workdays run from one huddle start to the next', () => {
 
       // A double press, both in flight at once: one standup, announced once.
       const [started] = await Promise.all([startWorkday(), startWorkday()]);
-      let received: Awaited<ReturnType<typeof notices>> = [];
-      for (let i = 0; i < 20 && received.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        received = await notices(memberId);
-      }
+      expect(await notices(memberId)).toHaveLength(0);
+      await announceNow(started.result.id);
+      const received = await waitForNotices(() => notices(memberId));
       expect(received).toHaveLength(1);
       expect(received[0].title).toBe('Standup started by Topic Author');
       expect(received[0].data).toMatchObject({
@@ -683,5 +698,108 @@ describe('scheduled posts', () => {
     const delivered = await storedPost(scheduled.result.id);
     expect(delivered.deliveredAt).toBeTruthy();
     expect(delivered.conversationId).toBe(current.result.id);
+  });
+});
+
+describe('undoing a standup just started (#967)', () => {
+  const undo = (conversationId: string) =>
+    wormhole<{ id: string; undone: boolean }>('huddle.undoStart', { conversationId }, authorJwt);
+  const standup = async (id: string) => {
+    const db = await getDb();
+    return db.collection('huddleConversations').findOne({ _id: new ObjectId(id) });
+  };
+
+  it('reopens the standup the start closed, as it was, and removes the new one', async () => {
+    const previous = await startedYesterday();
+    const before = await standup(previous.result.id);
+    const started = await startWorkday();
+    expect(started.result).toMatchObject({ undoWindowMs: 15_000 });
+    expect((await standup(previous.result.id))?.open).toBeUndefined();
+
+    expect((await undo(started.result.id)).ok).toBe(true);
+
+    expect(await standup(started.result.id)).toBeNull();
+    const reopened = await standup(previous.result.id);
+    expect(reopened).toMatchObject({ open: true, closedAt: null, startedBy: before!.startedBy });
+    expect(reopened!.startedAt).toEqual(before!.startedAt);
+    expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  it('undoes the first standup of a team, leaving none open', async () => {
+    const started = await startWorkday();
+    expect((await undo(started.result.id)).ok).toBe(true);
+    expect(await openWorkdays()).toHaveLength(0);
+  });
+
+  it('refuses once someone has posted, and the start stands with one live standup', async () => {
+    const previous = await startedYesterday();
+    const started = await startWorkday();
+    await createPost({ conversationId: started.result.id });
+
+    const res = await undo(started.result.id);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('already posted');
+    expect(await standup(started.result.id)).toMatchObject({ open: true });
+    expect((await standup(previous.result.id))?.open).toBeUndefined();
+    expect(await openWorkdays()).toHaveLength(1);
+  });
+
+  it('does nothing if a newer standup has taken its place, or on a second undo', async () => {
+    const previous = await startedYesterday();
+    const started = await startWorkday();
+    const db = await getDb();
+    // The state a newer start leaves: this standup closed, another open.
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: new ObjectId(started.result.id) }, { $set: { closedAt: new Date() }, $unset: { open: '' } });
+    await db.collection('huddleConversations').insertOne({
+      teamId,
+      kind: 'workday',
+      dateKey: today(),
+      open: true,
+      closedAt: null,
+      startedAt: new Date(),
+      startedBy: authorUserId,
+      createdAt: new Date(),
+    });
+
+    const res = await undo(started.result.id);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('newer standup');
+    expect(await standup(started.result.id)).not.toBeNull();
+    expect((await standup(previous.result.id))?.open).toBeUndefined();
+    expect(await openWorkdays()).toHaveLength(1);
+
+    await db.collection('huddleConversations').deleteMany({ teamId, kind: 'workday', open: true });
+    const fresh = await startWorkday();
+    expect((await undo(fresh.result.id)).ok).toBe(true);
+    expect((await undo(fresh.result.id)).error).toContain('Already undone');
+  });
+
+  it('is only for the person who started it, and only for a short while', async () => {
+    const started = await startWorkday();
+    const db = await getDb();
+    const id = new ObjectId(started.result.id);
+
+    await db.collection('huddleConversations').updateOne({ _id: id }, { $set: { startedBy: 'someone-else' } });
+    expect((await undo(started.result.id)).ok).toBe(false);
+
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: id }, { $set: { startedBy: authorUserId, startedAt: new Date(Date.now() - 60_000) } });
+    const late = await undo(started.result.id);
+    expect(late.ok).toBe(false);
+    expect(late.error).toContain('Too late');
+    expect(await standup(started.result.id)).not.toBeNull();
+  });
+
+  it('holds the announcement until the window is over, and drops it for an undone standup', async () => {
+    const db = await getDb();
+    const held = (id: string) =>
+      db.collection('agendajobs').countDocuments({ name: 'standup-announce', 'data.conversationId': id });
+    const started = await startWorkday();
+    expect(await held(started.result.id)).toBe(1);
+    expect((await undo(started.result.id)).ok).toBe(true);
+    expect(await held(started.result.id)).toBe(0);
   });
 });

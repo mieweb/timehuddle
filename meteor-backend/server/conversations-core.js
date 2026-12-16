@@ -52,6 +52,27 @@ export function isFreshStart(workday, now) {
 }
 
 /**
+ * How long the person who started a standup, team conversation or direct
+ * conversation by hand may undo it (#967). The server also allows
+ * UNDO_GRACE_MS for a slow network, and holds the standup announcement for
+ * both, so an undone standup is never announced.
+ */
+export const UNDO_WINDOW_MS = 15_000;
+export const UNDO_GRACE_MS = 5_000;
+
+/** Who started `conversation` by hand: a standup's starter, else its creator. */
+export function startedBy(conversation) {
+  return (conversation.kind === 'workday' ? conversation.startedBy : conversation.createdBy) ?? null;
+}
+
+/** Whether `conversation` was started less than the undo window (and grace) before `now`. */
+export function withinUndoWindow(conversation, now) {
+  const startedAt = conversation.kind === 'workday' ? conversation.startedAt : conversation.createdAt;
+  const at = startedAt ? new Date(startedAt).getTime() : Number.NaN;
+  return Number.isFinite(at) && now.getTime() - at <= UNDO_WINDOW_MS + UNDO_GRACE_MS;
+}
+
+/**
  * The key that makes a pair's direct conversation unique within a team: the
  * team id and both user ids, sorted, so Cindy→Bob and Bob→Cindy land on the
  * same key while the same two people get one conversation per team.

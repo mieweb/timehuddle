@@ -34,6 +34,7 @@ import {
   notifyClockIn,
   notifyClockOut,
   notifyClockOutClaimed,
+  notifyStandupStarted,
 } from './notify-core';
 import { huddleUrl } from './huddle-url-core';
 import { syncAllLinks } from './repo-sync';
@@ -55,6 +56,7 @@ const POST_SWEEP_GRACE_MS = 60_000; // leave on-time delivery to the post's own 
 const POST_SWEEP_BATCH = 100; // posts per tick; any remainder waits for the next one
 const CLOCK_IN_NOTICE_JOB = 'clock-in-notice';
 const CLOCK_OUT_NOTICE_JOB = 'clock-out-notice';
+const STANDUP_ANNOUNCE_JOB = 'standup-announce'; // #967: held until the starter's undo window has passed
 // How long a clock action waits for its plan or wrap-up before its notices go
 // out without it (#959).
 const POST_NOTICE_WAIT_MS = 2 * 60_000;
@@ -349,6 +351,18 @@ export async function initAgenda() {
     await job.remove();
   });
 
+  // ── Job: tell the team a standup started, once its undo window is over (#967) ─
+  _agenda.define(STANDUP_ANNOUNCE_JOB, async (job) => {
+    const { teamId, conversationId, starterId } = job.attrs.data;
+    // An undone standup is gone, so it is never announced.
+    const workday = await rawDb()
+      .collection('huddleConversations')
+      .findOne({ _id: new ObjectId(conversationId) });
+    const team = workday ? await findTeam(teamId) : null;
+    if (team) await notifyStandupStarted(team, starterId, workday);
+    await job.remove();
+  });
+
   // ── Job: deliver a scheduled Huddle post (#596) ──────────────────────────
   _agenda.define(POST_DELIVERY_JOB, async (job) => {
     const postId = String(job.attrs.data.postId);
@@ -522,6 +536,22 @@ export const scheduleClockInNotice = (clockEventId, userId, teamId) =>
 /** A clock-out's notices, if its wrap-up hasn't landed in time (#959). */
 export const scheduleClockOutNotice = (clockEventId, userId, teamId) =>
   schedulePostNotice(CLOCK_OUT_NOTICE_JOB, clockEventId, userId, teamId);
+
+/** Announce a started standup to its team at `at`, unless it is undone before then (#967). */
+export async function scheduleStandupAnnouncement(teamId, conversationId, starterId, at) {
+  if (!_agenda) throw new Error('Agenda is not initialised');
+  await _agenda
+    .create(STANDUP_ANNOUNCE_JOB, { teamId, conversationId, starterId })
+    .unique({ 'data.conversationId': conversationId, name: STANDUP_ANNOUNCE_JOB })
+    .schedule(at)
+    .save();
+}
+
+/** Drop a standup's pending announcement (it was undone). */
+export async function cancelStandupAnnouncement(conversationId) {
+  if (!_agenda) return;
+  await _agenda.cancel({ name: STANDUP_ANNOUNCE_JOB, 'data.conversationId': conversationId });
+}
 
 /** Cancel all pending jobs for a clock event (manual clock-out or delete). */
 export async function cancelClockJobs(clockEventId) {

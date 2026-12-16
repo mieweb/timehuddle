@@ -348,3 +348,91 @@ describe('who sees private posts', () => {
     }
   });
 });
+
+describe('undoing a conversation just started (#967)', () => {
+  const undo = (who: Who, conversationId: string) =>
+    call<{ id: string; undone: boolean }>(who, 'huddle.undoStart', { conversationId });
+  const createGroup = (who: Who, label: string) =>
+    call<Conversation & { undoWindowMs?: number }>(who, 'huddle.conversations.create', {
+      teamId,
+      kind: 'group',
+      label,
+      memberIds: [uid.bob, uid.eve],
+    });
+  const age = async (id: string, ms: number) => {
+    const db = await getDb();
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: new ObjectId(id) }, { $set: { createdAt: new Date(Date.now() - ms) } });
+  };
+
+  it('removes a new team conversation from every member, and its personal names', async () => {
+    const made = await createGroup('cindy', 'Undo me');
+    expect(made.result.undoWindowMs).toBe(15_000);
+    await call('bob', 'huddle.conversations.setMyLabel', { conversationId: made.result.id, label: 'Mine' });
+
+    expect((await undo('cindy', made.result.id)).ok).toBe(true);
+
+    for (const who of ['cindy', 'bob', 'eve'] as Who[]) {
+      expect((await list(who)).some((c) => c.id === made.result.id)).toBe(false);
+    }
+    const db = await getDb();
+    expect(await db.collection('huddleConversationLabels').countDocuments({ conversationId: made.result.id })).toBe(0);
+  });
+
+  it('removes a direct conversation this start created, and lets the pair start another', async () => {
+    const made = await createDirect('eve', 'cindy');
+    expect(made.result.undoWindowMs).toBe(15_000);
+    expect((await undo('eve', made.result.id)).ok).toBe(true);
+    expect((await list('cindy')).some((c) => c.id === made.result.id)).toBe(false);
+
+    const again = await createDirect('eve', 'cindy');
+    expect(again.ok).toBe(true);
+    expect(again.result.id).not.toBe(made.result.id);
+  });
+
+  it('offers no undo for a direct conversation that already existed, and undoing it by id removes nothing it should not', async () => {
+    const first = await createDirect('bob', 'eve');
+    const found = await createDirect('eve', 'bob');
+    expect(found.result.id).toBe(first.result.id);
+    expect(found.result.undoWindowMs).toBeUndefined();
+
+    // Eve did not start it: Bob did.
+    expect((await undo('eve', first.result.id)).ok).toBe(false);
+    expect((await list('eve')).some((c) => c.id === first.result.id)).toBe(true);
+  });
+
+  it('refuses once someone has posted, and keeps the conversation and its post', async () => {
+    const made = await createGroup('cindy', 'Has a post');
+    const posted = await post('bob', { conversationId: made.result.id });
+    expect(posted.ok).toBe(true);
+
+    const res = await undo('cindy', made.result.id);
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('already posted');
+    expect((await list('cindy')).some((c) => c.id === made.result.id)).toBe(true);
+    expect(await feedIds('cindy')).toContain(posted.result.id);
+  });
+
+  it('is only for the person who started it, and a stranger learns nothing', async () => {
+    const made = await createGroup('cindy', 'Not yours');
+    expect((await undo('bob', made.result.id)).ok).toBe(false);
+    expect((await undo('out', made.result.id)).ok).toBe(false);
+    expect((await list('bob')).some((c) => c.id === made.result.id)).toBe(true);
+  });
+
+  it('refuses after the window, and a second undo does nothing harmful', async () => {
+    const late = await createGroup('cindy', 'Too late');
+    await age(late.result.id, 60_000);
+    const refused = await undo('cindy', late.result.id);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain('Too late');
+    expect((await list('cindy')).some((c) => c.id === late.result.id)).toBe(true);
+
+    const made = await createGroup('cindy', 'Twice');
+    expect((await undo('cindy', made.result.id)).ok).toBe(true);
+    const second = await undo('cindy', made.result.id);
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain('Already undone');
+  });
+});

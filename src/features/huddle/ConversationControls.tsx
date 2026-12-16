@@ -29,6 +29,7 @@ import { huddleApi, type HuddleConversation } from '@lib/api';
 import { AppModal } from '@ui/AppModal';
 
 import { topicTitle } from './superChatFeed';
+import { UNDO_TEXT, useUndoOffer } from './useUndoOffer';
 
 /** User-facing text for the conversation controls, kept in one place for translation. */
 export const CONVERSATION_TEXT = {
@@ -59,6 +60,14 @@ export const CONVERSATION_TEXT = {
 } as const;
 const T = CONVERSATION_TEXT;
 
+/** The Undo toast's text for a conversation just started, by kind. */
+function startedText(conversation: HuddleConversation): string {
+  const name = conversation.displayLabel ?? '';
+  return conversation.kind === 'direct'
+    ? UNDO_TEXT.directStarted(name)
+    : UNDO_TEXT.conversationCreated(name);
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : T.failed;
 }
@@ -74,14 +83,17 @@ export function MessageDirectlyButton({
   personId,
   personName,
   onOpened,
+  onUndone,
 }: {
   teamId: string;
   personId: string;
   personName: string;
   onOpened: (conversation: HuddleConversation) => void;
+  onUndone: (conversation: HuddleConversation) => void | Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const offerUndo = useUndoOffer(onUndone);
 
   const open = async () => {
     // A second click while the first is in flight would race the create (#866 R18).
@@ -89,9 +101,13 @@ export function MessageDirectlyButton({
     setBusy(true);
     setError(null);
     try {
-      onOpened(
-        await huddleApi.createConversation({ teamId, kind: 'direct', memberIds: [personId] }),
-      );
+      const direct = await huddleApi.createConversation({
+        teamId,
+        kind: 'direct',
+        memberIds: [personId],
+      });
+      offerUndo(direct, startedText(direct));
+      onOpened(direct);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -128,12 +144,14 @@ export function NewConversationButton({
   roster,
   viewerId,
   onCreated,
+  onUndone,
 }: {
   teamId: string;
   /** The team's members, as the mention roster lists them. */
   roster: { id: string; label: string }[];
   viewerId: string;
   onCreated: (conversation: HuddleConversation) => void;
+  onUndone: (conversation: HuddleConversation) => void | Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<'group' | 'direct'>('group');
@@ -143,6 +161,7 @@ export function NewConversationButton({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const teammates = roster.filter((m) => m.id !== viewerId);
+  const offerUndo = useUndoOffer(onUndone);
 
   const reset = () => {
     setKind('group');
@@ -170,6 +189,7 @@ export function NewConversationButton({
           : { teamId, kind, memberIds: person ? [person] : [] },
       );
       close();
+      offerUndo(created, startedText(created));
       onCreated(created);
     } catch (err) {
       setError(errorText(err));
