@@ -837,6 +837,26 @@ describe('attachments', () => {
     ]);
   });
 
+  it('plays a voice note as media without repeating the text as its caption', () => {
+    const post = makePost({
+      id: 'p1',
+      content: { text: 'Voice note', mentions: [] },
+      attachments: [
+        { mediaId: 'm-a', type: 'audio', url: '/uploads/media/note.weba', filename: 'note.webm' },
+      ],
+    });
+    const [message] = postsToConversations([post], 'day', VIEWER_MEMBER, NOW)[0].thread;
+    expect(message.media).toEqual([
+      expect.objectContaining({
+        id: 'm-a',
+        kind: 'audio',
+        src: expect.stringMatching(/note\.weba$/),
+      }),
+    ]);
+    expect(message.media?.[0]).not.toHaveProperty('caption');
+    expect(message.files ?? []).toEqual([]);
+  });
+
   it("shows a document's size when the post has it", () => {
     const post = makePost({
       id: 'p1',

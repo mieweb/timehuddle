@@ -128,7 +128,9 @@ function postMedia(post: HuddlePost): SuperChatMediaAttachment[] {
         ...(att.filename
           ? { alt: att.filename, ...(att.type === 'video' ? { title: att.filename } : {}) }
           : {}),
-        caption,
+        // A voice note plays in the thread under the post's own text, which a
+        // caption would repeat unlinked; the media view captions it with that text.
+        ...(att.type === 'audio' ? {} : { caption }),
       },
     ];
   });

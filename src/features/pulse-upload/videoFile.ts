@@ -29,8 +29,12 @@ export function fileBaseName(name: string): string {
   return (dot > 0 ? name.slice(0, dot) : name).trim();
 }
 
-/** Some browsers leave `type` empty for `.mkv`/`.3gp`, so the extension counts too. */
+/**
+ * Some browsers leave `type` empty for `.mkv`/`.3gp`, so the extension counts
+ * too — unless the type says audio: Chrome names a voice recording `.webm`.
+ */
 export function isVideoFile(file: File): boolean {
+  if (file.type.startsWith('audio/')) return false;
   return file.type.startsWith('video/') || VIDEO_EXTENSIONS.includes(extensionOf(file.name));
 }
 

@@ -11,7 +11,7 @@
 
 import { uploadUrlsIn } from './media-library-core.js';
 
-const ATTACHMENT_TYPES = new Set(['image', 'video', 'file']);
+const ATTACHMENT_TYPES = new Set(['image', 'video', 'audio', 'file']);
 
 /** The path of a media URL (absolute or not), to compare two of them. */
 function pathOf(url) {
@@ -28,6 +28,7 @@ function typeOf(item) {
   const mime = typeof item.mimeType === 'string' ? item.mimeType : '';
   if (mime.startsWith('image/')) return 'image';
   if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
   return 'file';
 }
 

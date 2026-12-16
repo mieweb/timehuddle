@@ -68,6 +68,14 @@ const MIME_TO_EXT = {
   'video/webm': 'webm',
   'video/quicktime': 'mov',
   'video/avi': 'avi',
+  // Audio: the composer's recordings (Chrome webm, Firefox ogg, Safari mp4)
+  // and picked clips. 'weba' keeps an audio webm from being served as video.
+  'audio/webm': 'weba',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
   // Documents
   'application/pdf': 'pdf',
   'application/msword': 'doc',
@@ -258,12 +266,14 @@ WebApp.connectHandlers.use('/uploads', (req, res, next) => {
     '.avi': 'video/x-msvideo', '.png': 'image/png', '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
     '.avif': 'image/avif', '.pdf': 'application/pdf',
+    '.weba': 'audio/webm', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+    '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
   };
   const contentType = mimeTypes[ext] || 'application/octet-stream';
   // Links are unguessable (a random name) but not signed, so nothing shared
   // may keep a copy: browsers only. A picture or clip may stay a day in the
   // viewer's own cache; a document isn't kept at all.
-  const media = contentType.startsWith('image/') || contentType.startsWith('video/');
+  const media = /^(image|video|audio)\//.test(contentType);
   const headers = {
     'Accept-Ranges': 'bytes',
     'Content-Type': contentType,
@@ -449,7 +459,9 @@ export async function storeMedia({ userId, mimeType, size, title, embedded }, wr
     ? 'video'
     : mimeType.startsWith('image/')
       ? 'image'
-      : 'document';
+      : mimeType.startsWith('audio/')
+        ? 'audio'
+        : 'document';
   const doc = {
     _id: new ObjectId(),
     userId,

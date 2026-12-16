@@ -62,7 +62,7 @@ const REFUSALS = {
   heic: (name: string) =>
     `${name} is a HEIC photo, which most browsers can't show. Save it as JPEG, or pick it from your photo library, which converts it.`,
   type: (name: string) =>
-    `${name} can't be attached. Photos, videos, PDFs, and Word, Excel or text files can.`,
+    `${name} can't be attached. Photos, videos, audio clips, PDFs, and Word, Excel or text files can.`,
   size: (name: string, limit: string) => `${name} is over ${limit}.`,
   limit: (max: number) => `A post takes up to ${max} files.`,
 } as const;

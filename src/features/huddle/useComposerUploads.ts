@@ -15,7 +15,7 @@ import type { MediaItem } from './types';
 /**
  * What a composer takes, matching what the backend stores (MIME_TO_EXT in
  * meteor-backend/server/uploads.js) and Huddle's message box: photos, videos,
- * PDFs, and Word, Excel or text files.
+ * audio clips, PDFs, and Word, Excel or text files.
  */
 const ACCEPTED_DOCUMENT_TYPES = new Set([
   'application/pdf',
@@ -34,10 +34,22 @@ const ACCEPTED_IMAGE_TYPES = new Set([
   'image/avif',
 ]);
 
+/** The capture ribbon's recordings (Chrome webm, Firefox ogg, Safari mp4) and picked clips. */
+const ACCEPTED_AUDIO_TYPES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/mpeg',
+  'audio/wav',
+]);
+
 /** Whether a composer takes this file at all (its size is checked apart). */
 export const isAcceptedAttachment = (file: File) =>
   isVideoFile(file) ||
   ACCEPTED_IMAGE_TYPES.has(file.type) ||
+  // A recording's type carries its codec: "audio/webm;codecs=opus".
+  ACCEPTED_AUDIO_TYPES.has(file.type.split(';')[0]) ||
   ACCEPTED_DOCUMENT_TYPES.has(file.type);
 
 /**
@@ -63,7 +75,7 @@ export interface ComposerUploads extends AttachmentUploads<MediaItem> {
   attach: (files: File[]) => AttachmentUpload<MediaItem>[];
 }
 
-/** Uploads a staged file: photos and documents to the media library, videos to PulseVault. */
+/** Uploads a staged file: photos, audio and documents to the media library, videos to PulseVault. */
 export const uploadAttachment = (
   file: File,
   { signal, onProgress }: { signal: AbortSignal; onProgress: (fraction: number) => void },

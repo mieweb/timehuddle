@@ -1998,7 +1998,7 @@ export default function Huddle() {
                         renderPlugins={renderPlugins}
                         renderMessageMedia={renderMessageMedia}
                         mediaFeedProps={mediaFeedProps}
-                        acceptedFileTypes={['image', 'video', 'pdf', 'document']}
+                        acceptedFileTypes={['image', 'video', 'audio', 'pdf', 'document']}
                         onComposerError={handleComposerError}
                         onMessageSent={(text, { conversation, attachments, sendOption }) =>
                           handleMessageSent(text, attachments, conversation.id, sendOption)

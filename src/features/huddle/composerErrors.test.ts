@@ -29,7 +29,9 @@ describe('composerRefusalMessage', () => {
         { reason: 'file-type', file: file('app.exe', 'application/x-msdownload') },
         caps,
       ),
-    ).toBe("app.exe can't be attached. Photos, videos, PDFs, and Word, Excel or text files can.");
+    ).toBe(
+      "app.exe can't be attached. Photos, videos, audio clips, PDFs, and Word, Excel or text files can.",
+    );
   });
 
   it("says each file's own size cap", () => {
