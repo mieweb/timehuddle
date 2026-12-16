@@ -17,7 +17,7 @@ import {
 } from './uploads';
 import { removeVideoArtifacts } from './pulsevault';
 import { discardUnreferencedInlineImages, externalizeInlineImages } from './inline-images';
-import { createNotification, notifyClockIn } from './notify-core';
+import { createNotification } from './notify-core';
 import { GROUP_MENTIONS, deliverScheduledPost, huddlePostUrl, notifyPostRecipients } from './huddle-delivery';
 import {
   isAwaitingDelivery,
@@ -44,7 +44,7 @@ import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './convers
 // the Agenda jobs can use it without importing this module.
 import { SESSION_POST_FILTER, SESSION_POST_SORT } from './clock-core';
 import { pendingPostTime } from './clock-time-core.js';
-import { startSessionPlan } from './session-plan';
+import { settleSessionPost } from './session-post-settle';
 
 const METEOR_BASE_URL = process.env.ROOT_URL?.replace(/\/$/, '') ?? 'http://localhost:3100';
 
@@ -870,33 +870,6 @@ async function openSessionId(userId, teamId) {
 }
 
 /**
- * A plan or wrap-up for `session` has landed: the session no longer waits for
- * it (#959). Cleared as stored now, not as `session` was read: a clock-out can
- * set its flag in between. The plan also starts today's plan and sends the
- * admins' clock-in notice it held back, linked to it, unless the fallback job
- * already has.
- */
-async function settleSessionPost(session, { userId, teamId, postId, wrapUp }) {
-  const sessions = rawDb().collection('clockevents');
-  if (wrapUp === true) {
-    await sessions.updateOne({ _id: session._id, wrapUpPending: true }, { $unset: { wrapUpPending: '' } });
-    return;
-  }
-  const { modifiedCount } = await sessions.updateOne(
-    { _id: session._id, planPending: true },
-    { $unset: { planPending: '' } },
-  );
-  if (modifiedCount !== 1) return;
-  // Today's plan starts from it now, which the Clock page is waiting to read.
-  await startSessionPlan(session._id.toHexString()).catch((err) =>
-    console.error('[huddle] starting the session plan failed:', err),
-  );
-  notifyClockIn({ userId, teamId, clockEventId: session._id.toHexString(), planPostId: postId, claimed: true }).catch(
-    (err) => console.error('[huddle] clock-in notice failed:', err),
-  );
-}
-
-/**
  * Create a published Huddle post as `userId`, after the same checks the
  * `huddle.createPost` method makes (team membership, ticket, mentions, clock
  * session ownership). Shared with server-side callers — a Pulse upload that
@@ -1066,7 +1039,9 @@ export async function createHuddlePost(
         }
       })
       .catch((err) => console.error('[huddle] post notifications failed:', err));
-    if (session) await settleSessionPost(session, { userId, teamId, postId: doc._id.toHexString(), wrapUp });
+    if (session) {
+      await settleSessionPost({ sessionId: session._id, userId, teamId, postId: doc._id.toHexString(), wrapUp });
+    }
   }
 
   return {

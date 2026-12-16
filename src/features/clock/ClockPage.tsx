@@ -189,7 +189,6 @@ export const ClockPage: React.FC = () => {
     pending: pendingStart,
     cancelPending: cancelPendingStart,
     startOnClockIn,
-    holdPending,
   } = useTicketStart();
   // Today's plan as it stands — items checked off, the ticket running (M4).
   const sessionPlan = useSessionPlan();
@@ -385,15 +384,18 @@ export const ClockPage: React.FC = () => {
   // comes before the next clock-in, so the composer offers to post it. Read
   // again after each submit, which may have just posted it.
   const [owedWrapUp, setOwedWrapUp] = useState<ClockEvent | null>(null);
+  // An owed wrap-up stays with its own session's team, which a mid-shift team
+  // switch can make differ from the one selected once clocked out.
+  const owedTeamId = owedWrapUp?.teamId ?? gateTeamId;
   useEffect(() => {
     if (submittingMode) return;
-    if (isClockedIn || !gateTeamId || !isSelectedTeamMember) {
+    if (isClockedIn || !owedTeamId || (!owedWrapUp && !isSelectedTeamMember)) {
       setOwedWrapUp(null);
       return;
     }
     let cancelled = false;
     clockApi
-      .pendingWrapUp(gateTeamId)
+      .pendingWrapUp(owedTeamId)
       .then((session) => {
         if (!cancelled) setOwedWrapUp(session);
       })
@@ -401,7 +403,7 @@ export const ClockPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isClockedIn, gateTeamId, isSelectedTeamMember, submittingMode, clockBlockedReason]);
+  }, [isClockedIn, owedTeamId, isSelectedTeamMember, submittingMode, clockBlockedReason]);
   // Clocked in first and the plan didn't land (#959): it's still to post. A plan
   // this page just posted counts at once, before the session says so.
   const [planPostedFor, setPlanPostedFor] = useState<string | null>(null);
@@ -426,25 +428,19 @@ export const ClockPage: React.FC = () => {
   const composerOwed = composerMode === 'plan' ? planOwed : !isClockedIn && !!owedWrapUp;
   // The session a wrap-up is for: the one open, or one ended without it.
   const wrapUpForId = activeClockEvent?.id ?? owedWrapUp?.id ?? null;
+  const wrapUpTeamId = activeClockEvent?.teamId ?? owedWrapUp?.teamId ?? gateTeamId;
   // The session whose plan or wrap-up this composer posts on its own.
   const owedSessionId = composerOwed
     ? ((composerMode === 'plan' ? activeClockEvent?.id : owedWrapUp?.id) ?? null)
     : null;
-  // A ticket waiting for this clock-in starts only once its plan has landed:
-  // held while the plan is being posted, and while it's still owed after a
-  // post that failed. Another device posting it releases it too.
-  useEffect(() => {
-    holdPending(submittingMode === 'plan' || planOwed);
-    return () => holdPending(false);
-  }, [submittingMode, planOwed, holdPending]);
   // An ended session is not in the live clock feed, so a wrap-up posted from
   // another tab or device is only seen by asking again: on coming back to the
   // page, and now and then while the wrap-up composer is up.
   useBackgroundRefresh(
     async () => {
-      if (!gateTeamId) return true;
+      if (!owedTeamId) return true;
       try {
-        setOwedWrapUp(await clockApi.pendingWrapUp(gateTeamId));
+        setOwedWrapUp(await clockApi.pendingWrapUp(owedTeamId));
         return true;
       } catch {
         return false;
@@ -537,7 +533,7 @@ export const ClockPage: React.FC = () => {
     if (focusEditorOnMountRef.current) editorHandle?.focus();
   }, [editorHandle]);
   useEffect(() => {
-    if (composerMode !== 'wrapup' || !gateTeamId || !wrapUpForId) {
+    if (composerMode !== 'wrapup' || !wrapUpTeamId || !wrapUpForId) {
       setSessionPostFetch(null);
       setSeedSettled(composerMode !== 'wrapup');
       return;
@@ -546,7 +542,7 @@ export const ClockPage: React.FC = () => {
     setSessionPostFetch(null);
     setSeedSettled(false);
     huddleApi
-      .getMyPostForSession(gateTeamId, wrapUpForId)
+      .getMyPostForSession(wrapUpTeamId, wrapUpForId)
       .then((post) => {
         if (!cancelled) setSessionPostFetch(post);
       })
@@ -557,7 +553,7 @@ export const ClockPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [composerMode, gateTeamId, wrapUpForId]);
+  }, [composerMode, wrapUpTeamId, wrapUpForId]);
 
   // Content pre-loaded into the (uncontrolled) wrap-up editor: THIS session's
   // plan post, so clocking out continues the same content you wrote at
@@ -889,8 +885,21 @@ export const ClockPage: React.FC = () => {
     // posted again after its clock-out takes them as they were at that press.
     const pressedAt = Date.now();
     const answered = running?.ticket;
+    // Not loaded yet: read it now. One that can't be read stops the clock-out
+    // here rather than lose its checks and times.
+    let sessionItems = sessionPlan.plan?.items;
+    if (ending && !sessionItems) {
+      try {
+        sessionItems = (await clockApi.getPlan(session.teamId))?.items ?? [];
+      } catch (err) {
+        setPostError(
+          clockText.planLoadFailedWith(err instanceof Error ? err.message : String(err)),
+        );
+        return;
+      }
+    }
     const planItems: SessionPlanItem[] = ending
-      ? (sessionPlan.plan?.items ?? []).map((item) => {
+      ? (sessionItems ?? []).map((item) => {
           if (!('ticketId' in item)) return item;
           const seconds = sessionSecondsByTicket([item], pressedAt).get(item.ticketId) ?? 0;
           const checked = item.ticketId === answered?.ticketId ? answered.checked : item.checked;
@@ -906,7 +915,9 @@ export const ClockPage: React.FC = () => {
     let giveBack: (() => void) | null = null;
     let clockedOut = false;
     try {
-      if (!gateTeamId) throw new Error(clockText.noWrapUpTeam);
+      // The session's own team, whichever is selected now.
+      const teamId = session.teamId || wrapUpTeamId;
+      if (!teamId) throw new Error(clockText.noWrapUpTeam);
       if (ending) {
         if (!(await clockOut({ wrapUpComing: true }))) return;
         clockedOut = true;
@@ -927,7 +938,7 @@ export const ClockPage: React.FC = () => {
         ...postRefsIn(plan?.content.text ?? '', ready.refs).mentions,
       ]);
       await huddleApi.createPost({
-        teamId: gateTeamId,
+        teamId,
         content: {
           text,
           mentions: ready.mentionUserIds.filter((id) => !mentionedInPlan.has(id)),
@@ -966,16 +977,17 @@ export const ClockPage: React.FC = () => {
     !isClockedIn ? 'clockedOut' : isPaused ? 'onBreak' : 'clockedIn',
   );
 
-  // A wrap-up always posts to the session's own team (gateTeamId), which can
+  // A wrap-up always posts to the session's own team (wrapUpTeamId), which can
   // differ from whatever team is currently selected if the user switched
   // teams mid-shift — name it so the destination isn't a surprise. Split
   // around the link's token so a translation can put the link anywhere.
+  const destinationTeamId = composerMode === 'wrapup' ? wrapUpTeamId : gateTeamId;
   const [destinationBefore, destinationAfter] = composerMode
     ? clockText
         .destination(
           composerMode,
-          composerMode === 'wrapup' && teamName && gateTeamId !== selectedTeamId
-            ? teamName
+          composerMode === 'wrapup' && wrapUpTeamId && wrapUpTeamId !== selectedTeamId
+            ? (allTeams.find((t) => t.id === wrapUpTeamId)?.name ?? teamName ?? undefined)
             : undefined,
         )
         .split(HUDDLE_LINK_TOKEN)
@@ -1171,7 +1183,9 @@ export const ClockPage: React.FC = () => {
                   // The session's own team, which a mid-shift team switch can
                   // make differ from the selected one — where this post lands.
                   onClick={() =>
-                    navigate(gateTeamId ? `/app/huddle?team=${gateTeamId}` : '/app/huddle')
+                    navigate(
+                      destinationTeamId ? `/app/huddle?team=${destinationTeamId}` : '/app/huddle',
+                    )
                   }
                   className="underline underline-offset-2"
                 >

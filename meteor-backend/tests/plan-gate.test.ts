@@ -345,6 +345,16 @@ describe('plan-first clock flow (wormhole)', () => {
 
       const cleared = await wormhole<null>('clock.pendingWrapUp', { teamId }, memberJwt);
       expect(cleared.result).toBeNull();
+      // The admins' clock-out notice waited for the wrap-up, and links it.
+      const db = await getDb();
+      const clockOutNotice = () =>
+        db.collection('notifications').findOne({
+          userId: adminUserId,
+          'data.type': 'clock-out',
+          'data.clockEventId': sessionId,
+        });
+      for (let i = 0; i < 20 && !(await clockOutNotice()); i++) await sleep(100);
+      expect((await clockOutNotice())?.data.url).toContain(wrapUp.id);
       const again = await wormhole('clock.start', { teamId }, memberJwt);
       expect(again.ok).toBe(true);
     });
@@ -435,6 +445,21 @@ describe('plan-first clock flow (wormhole)', () => {
     expect(start.ok).toBe(true);
     const stop = await wormhole<{ id: string }>('clock.stop', { teamId }, memberJwt);
     expect(stop.ok).toBe(true);
+  });
+
+  it('gate off: a wrap-up still owed does not hold the next clock-in (#959)', async () => {
+    const start = await wormhole<{ id: string }>('clock.start', { teamId }, memberJwt);
+    expect(start.ok).toBe(true);
+    const stop = await wormhole<{ wrapUpPending: boolean }>(
+      'clock.stop',
+      { teamId, wrapUpComing: true },
+      memberJwt,
+    );
+    expect(stop.result.wrapUpPending).toBe(true);
+    // Only a team that requires a wrap-up waits for it.
+    const again = await wormhole<{ id: string }>('clock.start', { teamId }, memberJwt);
+    expect(again.ok).toBe(true);
+    expect((await wormhole('clock.stop', { teamId }, memberJwt)).ok).toBe(true);
   });
 });
 

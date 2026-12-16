@@ -38,7 +38,11 @@ vi.mock('../tickets/startTicketTimer', async (importOriginal) => ({
 vi.mock('../tickets/sources', () => ({ invalidateRedmineCache: vi.fn() }));
 vi.mock('../../lib/useClockToggle', () => ({ useClockToggle: vi.fn() }));
 vi.mock('../../lib/useRunningTicket', () => ({ useRunningTicket: vi.fn() }));
-vi.mock('../../lib/TeamContext', () => ({ useTeam: () => ({ memberTeamId: 'team1' }) }));
+// The active session, as far as a waiting start cares: whether its plan has landed (#959).
+const team = { activeClockEvent: null as { planPending: boolean } | null };
+vi.mock('../../lib/TeamContext', () => ({
+  useTeam: () => ({ memberTeamId: 'team1', activeClockEvent: team.activeClockEvent }),
+}));
 
 const navigate = vi.fn();
 vi.mock('../../ui/router', () => ({
@@ -429,7 +433,7 @@ describe('TicketStartProvider', () => {
       );
     });
 
-    it('a waiting start holds while the clock-in’s plan is still being posted (#959)', async () => {
+    it('a waiting start holds while the session still waits for its plan (#959)', async () => {
       clock.isClockedIn = false;
       applyMocks();
       const { result, rerender } = renderProvider();
@@ -439,14 +443,17 @@ describe('TicketStartProvider', () => {
       });
 
       // The Clock page clocks in first, then posts the plan.
-      act(() => result.current.holdPending(true));
+      team.activeClockEvent = { planPending: true };
       clockInNow(rerender);
       expect(mockStart).not.toHaveBeenCalled();
       expect(navigate).toHaveBeenLastCalledWith('/app/clock');
 
-      act(() => result.current.holdPending(false));
+      // The plan lands, from this page or any other.
+      team.activeClockEvent = { planPending: false };
+      rerender();
       await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
       expect(mockStart).toHaveBeenCalledWith(pins[0], expect.anything());
+      team.activeClockEvent = null;
     });
   });
 

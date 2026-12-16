@@ -11,7 +11,8 @@
  * `clock.liveForTeams` / `timers.liveForUser` / `notifications.liveForUser`
  * publications fan out automatically — no WebSocket/SSE broadcast needed.
  */
-import { clockStartTime, clockStopTime } from './clock-time-core.js';
+import { clockStartTime, clockStopTime, pendingPostTime } from './clock-time-core.js';
+import { settleSessionPost } from './session-post-settle';
 import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
 import { ClockEvents, ClockBreaks, Teams, isValidId, rawDb } from './collections';
@@ -48,6 +49,7 @@ import {
   notifyClockAdmins,
   notifyClockIn,
   notifyClockOut,
+  notifyClockOutClaimed,
   userDisplayName,
 } from './notify-core';
 import { carryOverPins } from './carry-over';
@@ -60,6 +62,7 @@ import { requiresApproval, findTeamById, submitChangeRequest } from './timesheet
 import {
   scheduleClockJobs,
   scheduleClockInNotice,
+  scheduleClockOutNotice,
   rescheduleClockJobs,
   scheduleAutoClockout,
   cancelClockJobs,
@@ -857,6 +860,22 @@ Meteor.publish('clock.liveForUser', async function (targetUserId) {
 });
 
 /**
+ * Give plan post `postId` the time `at` (ms) of the clock-in it belongs to
+ * (#959); nothing when `at` is null. `updatedAt` moves with it only while the
+ * post is unedited, so it still doesn't read as edited.
+ */
+async function sharePlanTime(postId, at) {
+  if (at === null) return;
+  const posts = rawDb().collection('huddlePosts');
+  const when = new Date(at);
+  const { modifiedCount } = await posts.updateOne(
+    { _id: postId, $expr: { $eq: ['$createdAt', '$updatedAt'] } },
+    { $set: { createdAt: when, updatedAt: when } }
+  );
+  if (modifiedCount === 0) await posts.updateOne({ _id: postId }, { $set: { createdAt: when } });
+}
+
+/**
  * Clock `userId` in to `teamId`: close any dangling open events, open a new
  * one, link the just-posted plan (plan-first flow), fire side-effects. Shared
  * by the `clock.start` method and server-side callers (a Pulse plan video).
@@ -873,12 +892,12 @@ export async function clockStart(
   if (!team) throw new Meteor.Error('forbidden', 'Not a member of this team');
 
   // Clocking out before the wrap-up had landed was allowed on the promise of
-  // it (#959), so it comes before the next shift.
+  // it (#959), so where the team requires one it comes before the next shift.
   const owed = await ClockEvents.findOneAsync(
     { userId, teamId, wrapUpPending: true },
     { fields: { _id: 1 } }
   );
-  if (owed) {
+  if (owed && (await resolveSettings(team)).requirePlanForClock.value) {
     throw new Meteor.Error(
       'wrap-up-pending',
       'Post the wrap-up for your last session before clocking in again',
@@ -933,6 +952,12 @@ export async function clockStart(
             // A plan, never an update (SESSION_POST_FILTER).
             { $set: { clockEventId: shift._id.toHexString() }, $unset: { sessionUpdate: '' } }
           );
+      }
+      if (planPost && shift.planPending) {
+        // The plan this shift has waited for (#959): it takes the clock-in's
+        // time, as one posted for it would, and the shift stops waiting.
+        await sharePlanTime(planPost._id, pendingPostTime(shift, {}, Date.now()));
+        await settleSessionPost({ sessionId: shift._id, userId, teamId, postId: planPostId });
       }
       return toPublicClockEvent(shift, await findBreaksForEvent(shift._id.toHexString()));
     }
@@ -1056,6 +1081,8 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
   if (!interrupted && requiresPlan && wrapUpOwed && wrapUpComing !== true) {
     throw new Meteor.Error('plan-required', "Add a wrap-up to this session's post first");
   }
+  // Ending before the wrap-up it promises (#959).
+  const deferred = !interrupted && wrapUpComing === true && wrapUpOwed;
 
   const eventId = event._id.toHexString();
   const breaks = await findBreaksForEvent(eventId);
@@ -1107,15 +1134,16 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
           manualClockoutPending: true,
           closeLeaseUntil: Date.now() + CLOSE_LEASE_MS,
           closeLeaseToken: token,
-          // Until the wrap-up lands (#959): it takes this time.
-          ...(wrapUpComing === true && wrapUpOwed ? { wrapUpPending: true } : {}),
+          // Until the wrap-up lands (#959): it takes this time, and the
+          // clock-out notices wait to link it.
+          ...(deferred ? { wrapUpPending: true, clockOutNotifyPending: true } : {}),
         },
       }
     );
     if (claimed === 0) throw new Meteor.Error('not-found', 'No active clock event');
     // A wrap-up that landed since the session post was read (Pulse, another
     // device) found no flag to clear; the session doesn't wait for it then.
-    if (wrapUpComing === true && wrapUpOwed) {
+    if (deferred) {
       const landed = await findSessionPost(teamId, userId, eventId);
       if (landed?.wrapUpAt) {
         await ClockEvents.updateAsync({ _id: event._id }, { $unset: { wrapUpPending: '' } });
@@ -1128,7 +1156,8 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
   const stillOwned = () => renewCloseLease(event._id, token);
   try {
     await stillOwned();
-    cancelClockJobs(eventId).catch((err) =>
+    // Awaited: a clock-out notice job is scheduled below, after this.
+    await cancelClockJobs(eventId).catch((err) =>
       console.error('[agenda] cancelClockJobs failed:', err)
     );
 
@@ -1154,7 +1183,7 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
     await stillOwned();
     await carryOverPins(userId, updated);
 
-    if (team) {
+    if (team && !deferred) {
       await stillOwned();
       await notifyClockOut({
         userId,
@@ -1164,6 +1193,24 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
         accumulatedTime: pub.accumulatedTime,
         sessionPost,
       });
+    } else if (team) {
+      // Held for the wrap-up (#959). One that landed meanwhile sends them now,
+      // linked to it, unless its own landing already did; otherwise the job
+      // sends them if it doesn't land in time.
+      await stillOwned();
+      if (updated.wrapUpPending) {
+        await scheduleClockOutNotice(eventId, userId, teamId).catch((err) =>
+          console.error('[agenda] scheduleClockOutNotice failed:', err)
+        );
+      } else {
+        const landed = await findSessionPost(teamId, userId, eventId);
+        await notifyClockOutClaimed({
+          userId,
+          teamId,
+          clockEventId: eventId,
+          postId: landed?._id.toHexString(),
+        });
+      }
     }
 
     await completeClose(event._id, token, 'manualClockoutPending');

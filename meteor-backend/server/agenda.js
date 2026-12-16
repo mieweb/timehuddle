@@ -28,7 +28,13 @@ import {
   renewCloseLease,
   settleClosedClock,
 } from './clock-core';
-import { createNotification, findTeam, notifyClockIn, notifyClockOut } from './notify-core';
+import {
+  createNotification,
+  findTeam,
+  notifyClockIn,
+  notifyClockOut,
+  notifyClockOutClaimed,
+} from './notify-core';
 import { huddleUrl } from './huddle-url-core';
 import { syncAllLinks } from './repo-sync';
 import {
@@ -48,8 +54,10 @@ const REPO_SYNC_JOB = 'repo-links-sync'; // #939: linked GitHub repositories →
 const POST_SWEEP_GRACE_MS = 60_000; // leave on-time delivery to the post's own job
 const POST_SWEEP_BATCH = 100; // posts per tick; any remainder waits for the next one
 const CLOCK_IN_NOTICE_JOB = 'clock-in-notice';
-// How long a clock-in waits for its plan before telling admins without it (#959).
-const CLOCK_IN_NOTICE_WAIT_MS = 2 * 60_000;
+const CLOCK_OUT_NOTICE_JOB = 'clock-out-notice';
+// How long a clock action waits for its plan or wrap-up before its notices go
+// out without it (#959).
+const POST_NOTICE_WAIT_MS = 2 * 60_000;
 
 const FOUR_HOURS_MS = 4 * 3600_000;
 const SHIFT_END_MS = 27_900_000; // 7h 45m
@@ -333,6 +341,13 @@ export async function initAgenda() {
     await notifyClockIn({ userId, teamId, clockEventId, claimed: true });
     await job.remove();
   });
+  // The same for a clock-out's notices and its wrap-up: linking the plan instead.
+  _agenda.define(CLOCK_OUT_NOTICE_JOB, async (job) => {
+    const { clockEventId, userId, teamId } = job.attrs.data;
+    const sessionPost = await findSessionPost(teamId, userId, clockEventId);
+    await notifyClockOutClaimed({ userId, teamId, clockEventId, postId: sessionPost?._id.toHexString() });
+    await job.remove();
+  });
 
   // ── Job: deliver a scheduled Huddle post (#596) ──────────────────────────
   _agenda.define(POST_DELIVERY_JOB, async (job) => {
@@ -409,7 +424,7 @@ export async function initAgenda() {
     await _agenda.every('1 minute', POST_SWEEP_JOB);
     await _agenda.every('10 minutes', REPO_SYNC_JOB);
     console.log(
-      '[agenda] processor started — jobs: shift-4h-reminder, shift-end-reminder, shift-auto-clockout, shift-missed-clockout, clock-in-notice, huddle-post-deliver, huddle-mention-retry, huddle-post-sweep, repo-links-sync',
+      '[agenda] processor started — jobs: shift-4h-reminder, shift-end-reminder, shift-auto-clockout, shift-missed-clockout, clock-in-notice, clock-out-notice, huddle-post-deliver, huddle-mention-retry, huddle-post-sweep, repo-links-sync',
     );
   } else {
     console.log(
@@ -491,14 +506,22 @@ export async function scheduleMissedClockout(clockEventId, userId, teamId, start
     .save();
 }
 
-/** Send a clock-in's admin notice without its plan if the plan hasn't landed by then (#959). */
-export async function scheduleClockInNotice(clockEventId, userId, teamId) {
+/** Send a clock action's notices without its post if the post hasn't landed by then (#959). */
+async function schedulePostNotice(name, clockEventId, userId, teamId) {
   await _agenda
-    .create(CLOCK_IN_NOTICE_JOB, { clockEventId, userId, teamId })
-    .unique({ 'data.clockEventId': clockEventId, name: CLOCK_IN_NOTICE_JOB })
-    .schedule(new Date(Date.now() + CLOCK_IN_NOTICE_WAIT_MS))
+    .create(name, { clockEventId, userId, teamId })
+    .unique({ 'data.clockEventId': clockEventId, name })
+    .schedule(new Date(Date.now() + POST_NOTICE_WAIT_MS))
     .save();
 }
+
+/** A clock-in's admin notice, if its plan hasn't landed in time (#959). */
+export const scheduleClockInNotice = (clockEventId, userId, teamId) =>
+  schedulePostNotice(CLOCK_IN_NOTICE_JOB, clockEventId, userId, teamId);
+
+/** A clock-out's notices, if its wrap-up hasn't landed in time (#959). */
+export const scheduleClockOutNotice = (clockEventId, userId, teamId) =>
+  schedulePostNotice(CLOCK_OUT_NOTICE_JOB, clockEventId, userId, teamId);
 
 /** Cancel all pending jobs for a clock event (manual clock-out or delete). */
 export async function cancelClockJobs(clockEventId) {

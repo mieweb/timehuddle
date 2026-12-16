@@ -303,6 +303,34 @@ export async function notifyClockIn({ userId, teamId, clockEventId, planPostId, 
   );
 }
 
+/**
+ * The clock-out notices of a session that clocked out before its wrap-up
+ * (#959), held so they link the wrap-up: sent once, by the wrap-up when it
+ * lands (`postId`) or by the fallback job without it. Only the call that
+ * clears the session's `clockOutNotifyPending` sends them.
+ */
+export async function notifyClockOutClaimed({ userId, teamId, clockEventId, postId }) {
+  const sessions = rawDb().collection('clockevents');
+  const { modifiedCount } = await sessions.updateOne(
+    { _id: new ObjectId(clockEventId), clockOutNotifyPending: true },
+    { $unset: { clockOutNotifyPending: '' } },
+  );
+  if (modifiedCount !== 1) return;
+  const [team, event] = await Promise.all([
+    findTeam(teamId),
+    sessions.findOne({ _id: new ObjectId(clockEventId) }, { projection: { accumulatedTime: 1 } }),
+  ]);
+  if (!team) return;
+  await notifyClockOut({
+    userId,
+    teamId,
+    clockEventId,
+    team,
+    accumulatedTime: event?.accumulatedTime,
+    sessionPost: postId ? { _id: new ObjectId(postId) } : null,
+  });
+}
+
 /** Resolve a user's display name (better-auth `user` collection). */
 export async function userDisplayName(userId) {
   const user = await findUserById(userId);
