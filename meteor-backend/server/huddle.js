@@ -43,6 +43,8 @@ import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './convers
 // Where a clock session's post is found lives with the clock (clock-core), so
 // the Agenda jobs can use it without importing this module.
 import { SESSION_POST_FILTER, SESSION_POST_SORT } from './clock-core';
+import { pendingPostTime } from './clock-time-core.js';
+import { settleSessionPost } from './session-post-settle';
 
 const METEOR_BASE_URL = process.env.ROOT_URL?.replace(/\/$/, '') ?? 'http://localhost:3100';
 
@@ -922,20 +924,25 @@ export async function createHuddlePost(
   // Validate clockEventId if provided — must be the caller's own session in
   // this team, so a spoofed id can't later surface someone else's clock-in/
   // out times through the feed (enrichPost scopes its lookup the same way).
+  let session = null;
   if (clockEventId) {
     if (typeof clockEventId !== 'string' || !isValidId(clockEventId)) {
       throw new Meteor.Error('bad-request', 'Invalid clockEventId');
     }
-    const event = await rawDb()
+    session = await rawDb()
       .collection('clockevents')
       .findOne(
         { _id: toId(clockEventId), userId, teamId },
-        { projection: { _id: 1 } },
+        { projection: { startTime: 1, endTime: 1, planPending: 1, wrapUpPending: 1 } },
       );
-    if (!event) {
+    if (!session) {
       throw new Meteor.Error('forbidden', 'Clock event does not belong to you in this team');
     }
   }
+  // One server time for the whole post (#959). The plan or wrap-up a session
+  // waits for takes its clock action's time: the two are one press.
+  const now = Date.now();
+  const at = new Date(pendingPostTime(session, { wrapUp: wrapUp === true }, now) ?? now);
   // The shift this post belongs to, if any: the one it names, or (for a post
   // typed in Huddle) the author's open one. Its posts go to the standup open
   // when they are posted, like every post (#957).
@@ -993,15 +1000,16 @@ export async function createHuddlePost(
     // session somehow has no plan post.
     ...(sessionId ? { clockEventId: sessionId } : {}),
     ...(updateSessionId ? { sessionUpdate: true } : {}),
-    ...(wrapUp === true ? { wrapUpAt: new Date() } : {}),
+    ...(wrapUp === true ? { wrapUpAt: at } : {}),
     ...(schedule ?? {}),
     // Bumped on every write that changes deliverAt/deliveredAt/postDate, so a
     // client merging a cached REST snapshot against a live DDP copy can tell
     // which is actually newer — unlike updatedAt, which delivery and
     // reschedule deliberately leave alone (neither reads as an edit).
     ...(schedule ? { scheduleVersion: 1 } : {}),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    // The same instant, so a new post never reads as edited.
+    createdAt: at,
+    updatedAt: at,
   };
   
   try {
@@ -1031,6 +1039,9 @@ export async function createHuddlePost(
         }
       })
       .catch((err) => console.error('[huddle] post notifications failed:', err));
+    if (session) {
+      await settleSessionPost({ sessionId: session._id, userId, teamId, postId: doc._id.toHexString(), wrapUp });
+    }
   }
 
   return {
@@ -1431,6 +1442,8 @@ Meteor.methods({
     // An upload or image a post dropped, waiting to be deleted, stays for this text.
     await keepReferencedUploads([text]);
     let replacedPost;
+    // One server time for the edit (#959).
+    const editedAt = new Date();
     try {
       replacedPost = await rawDb().collection('huddlePosts').findOneAndUpdate(
         { _id: toId(postId) },
@@ -1445,8 +1458,8 @@ Meteor.methods({
             // plan-first clock flow (which omits them) leaves them untouched.
             ...(postAttachments !== undefined ? { attachments: postAttachments } : {}),
             ...(postTicketIds !== undefined ? { ticketIds: postTicketIds } : {}),
-            ...(wrapUp === true ? { wrapUpAt: new Date() } : {}),
-            updatedAt: new Date(),
+            ...(wrapUp === true ? { wrapUpAt: editedAt } : {}),
+            updatedAt: editedAt,
           },
         },
         { returnDocument: 'before' },
@@ -1649,14 +1662,16 @@ Meteor.methods({
       throw new Meteor.Error('forbidden', 'This post is still scheduled and cannot be commented on yet');
     }
 
+    // One server time for the comment (#959), so it never reads as edited.
+    const commentedAt = new Date();
     const commentDoc = {
       _id: new ObjectId(),
       postId,
       userId: this.userId,
       content: text,
       mentions: mentions ?? [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: commentedAt,
+      updatedAt: commentedAt,
     };
     
     await rawDb().collection('huddleComments').insertOne(commentDoc);
@@ -1664,7 +1679,7 @@ Meteor.methods({
     // Increment comment count on post
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(postId) },
-      { $inc: { commentCount: 1 }, $set: { updatedAt: new Date() } }
+      { $inc: { commentCount: 1 }, $set: { updatedAt: commentedAt } }
     );
     
     // Send notifications

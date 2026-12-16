@@ -234,6 +234,9 @@ export function toPublicClockEvent(event, breaks) {
     // Today's plan's revision, to say it changed; its items are read through
     // `clock.plan`, which checks the reader may see them (session-plan.js).
     planRev: event.planRev ?? null,
+    // Waiting for the plan or wrap-up posted right after this clock action (#959).
+    planPending: event.planPending === true,
+    wrapUpPending: event.wrapUpPending === true,
   };
 }
 

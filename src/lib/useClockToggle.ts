@@ -9,7 +9,7 @@
  */
 import { useCallback, useState } from 'react';
 
-import { ApiError, clockApi } from './api';
+import { ApiError, clockApi, type ClockEvent } from './api';
 import { toDateString } from './timeUtils';
 import { useClockBreak } from './useClockBreak';
 import { useSessionPost } from './useSessionPost';
@@ -29,9 +29,10 @@ export function useClockToggle() {
   const [clockOutLoading, setClockOutLoading] = useState(false);
   // Break handling lives in its own hook so lighter surfaces can use it alone.
   const { pauseClock, resumeClock, clockPauseLoading } = useClockBreak();
-  // Set when clock-out is refused by the plan-first gate ('plan-required');
-  // pages render it inline with a link to Huddle instead of an alert.
-  const [clockOutBlockedReason, setClockOutBlockedReason] = useState<string | null>(null);
+  // Set when the plan-first gate refuses a clock action: clock-out without a
+  // wrap-up ('plan-required'), or clock-in while the last session's wrap-up
+  // hasn't landed ('wrap-up-pending', #959). Pages render it inline.
+  const [clockBlockedReason, setClockBlockedReason] = useState<string | null>(null);
 
   const isClockedIn = !!activeClockEvent;
 
@@ -56,19 +57,33 @@ export function useClockToggle() {
   const wrapUpMissing =
     !!activeClockEvent && requirePlan && (!sessionPost || !sessionPost.wrapUpAt);
 
+  /**
+   * Clock in; the new session, or null when refused. `planComing`: the plan is
+   * posted right after, with the session's id (#959) — which is what lets a
+   * team that requires a plan clock in first.
+   */
   const clockIn = useCallback(
-    async (opts?: { planJustPosted?: boolean; planPostId?: string; at?: number }) => {
+    async (opts?: { planComing?: boolean }): Promise<ClockEvent | null> => {
       // planMissing: the per-session gate refuses a bare clock-in until a plan
-      // is posted for this session. The combined "post plan and clock in" flow
-      // passes planJustPosted (+ planPostId to link the plan to the session).
-      if (!selectedTeamId || !isSelectedTeamMember || (planMissing && !opts?.planJustPosted)) {
-        return false;
+      // is posted for this session.
+      if (!selectedTeamId || !isSelectedTeamMember || (planMissing && !opts?.planComing)) {
+        return null;
       }
       setClockInLoading(true);
+      setClockBlockedReason(null);
       try {
-        await clockApi.start(selectedTeamId, opts?.planPostId, opts?.at, toDateString(new Date()));
+        const event = await clockApi.start(selectedTeamId, {
+          planComing: opts?.planComing,
+          dateKey: toDateString(new Date()),
+        });
         await refetchClock();
-        return true;
+        return event;
+      } catch (err) {
+        if (err instanceof ApiError && err.code === 'wrap-up-pending') {
+          setClockBlockedReason(err.message);
+          return null;
+        }
+        throw err;
       } finally {
         setClockInLoading(false);
       }
@@ -76,15 +91,16 @@ export function useClockToggle() {
     [selectedTeamId, isSelectedTeamMember, planMissing, refetchClock],
   );
 
-  // `at`: when Clock out was pressed, when finishing an upload came first.
+  // `wrapUpComing`: the wrap-up is posted right after and takes this
+  // clock-out's time (#959), so a team that requires one lets it go first.
   const clockOut = useCallback(
-    async (opts?: { at?: number }) => {
+    async (opts?: { wrapUpComing?: boolean }) => {
       const teamId = activeClockEvent?.teamId ?? selectedTeamId;
       if (!teamId) return false;
       setClockOutLoading(true);
-      setClockOutBlockedReason(null);
+      setClockBlockedReason(null);
       try {
-        await clockApi.stop(teamId, opts?.at);
+        await clockApi.stop(teamId, { wrapUpComing: opts?.wrapUpComing });
         await refetchClock();
         // Notify all timer-displaying pages to refetch immediately
         window.dispatchEvent(new CustomEvent('work:refetch'));
@@ -92,7 +108,7 @@ export function useClockToggle() {
         return true;
       } catch (err) {
         if (err instanceof ApiError && err.code === 'plan-required') {
-          setClockOutBlockedReason(err.message);
+          setClockBlockedReason(err.message);
         } else {
           window.alert(
             err instanceof Error ? err.message : 'Failed to clock out. Please try again.',
@@ -115,7 +131,7 @@ export function useClockToggle() {
     clockInLoading,
     clockOutLoading,
     clockPauseLoading,
-    clockOutBlockedReason,
+    clockBlockedReason,
     /** Plan-first gate state for the team the next clock action targets. */
     planGate: {
       teamId: gateTeamId,

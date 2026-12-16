@@ -268,6 +268,69 @@ export async function notifyClockOut({
   return userName;
 }
 
+/**
+ * Tell a team's admins that `userId` clocked in, linking the plan post when
+ * there is one, else the team's Huddle. A clock-in waiting for its plan
+ * (#959) has this sent once: by the plan when it lands, or by the fallback
+ * job when it doesn't. With `claimed`, it goes out only if this call is the
+ * one that clears the session's `clockInNotifyPending`.
+ */
+export async function notifyClockIn({ userId, teamId, clockEventId, planPostId, claimed = false }) {
+  if (claimed) {
+    const { modifiedCount } = await rawDb()
+      .collection('clockevents')
+      .updateOne(
+        { _id: new ObjectId(clockEventId), clockInNotifyPending: true },
+        { $unset: { clockInNotifyPending: '' } },
+      );
+    if (modifiedCount !== 1) return;
+  }
+  const team = await findTeam(teamId);
+  if (!team) return;
+  const userName = await userDisplayName(userId);
+  const url = huddleUrl({ teamId, postId: planPostId });
+  await Promise.all(
+    (team.admins ?? [])
+      .filter((id) => id !== userId)
+      .map((adminId) =>
+        createNotification({
+          userId: adminId,
+          title: 'Huddle',
+          body: `${userName} clocked in to ${team.name}`,
+          data: { type: 'clock-in', userId, userName, teamName: team.name, teamId, url },
+        }).catch(() => {}),
+      ),
+  );
+}
+
+/**
+ * The clock-out notices of a session that clocked out before its wrap-up
+ * (#959), held so they link the wrap-up: sent once, by the wrap-up when it
+ * lands (`postId`) or by the fallback job without it. Only the call that
+ * clears the session's `clockOutNotifyPending` sends them.
+ */
+export async function notifyClockOutClaimed({ userId, teamId, clockEventId, postId }) {
+  const sessions = rawDb().collection('clockevents');
+  const { modifiedCount } = await sessions.updateOne(
+    { _id: new ObjectId(clockEventId), clockOutNotifyPending: true },
+    { $unset: { clockOutNotifyPending: '' } },
+  );
+  if (modifiedCount !== 1) return;
+  const [team, event] = await Promise.all([
+    findTeam(teamId),
+    sessions.findOne({ _id: new ObjectId(clockEventId) }, { projection: { accumulatedTime: 1 } }),
+  ]);
+  if (!team) return;
+  await notifyClockOut({
+    userId,
+    teamId,
+    clockEventId,
+    team,
+    accumulatedTime: event?.accumulatedTime,
+    sessionPost: postId ? { _id: new ObjectId(postId) } : null,
+  });
+}
+
 /** Resolve a user's display name (better-auth `user` collection). */
 export async function userDisplayName(userId) {
   const user = await findUserById(userId);

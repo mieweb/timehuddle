@@ -144,7 +144,7 @@ function refreshTimerViews() {
 export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const toast = useToast();
   const { pathname, navigate } = useRouter();
-  const { memberTeamId } = useTeam();
+  const { memberTeamId, activeClockEvent } = useTeam();
   const { isClockedIn, clockIn, clockInLoading, planGate } = useClockToggle();
   const runningTicket = useRunningTicket(isClockedIn);
 
@@ -254,11 +254,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
             // A carried issue's ticket is new to the Redmine list's linked issues.
             if (request.ticket.sourceId === 'redmine') invalidateRedmineCache();
           } else {
-            const started = await timerApi.startSession(
-              request.entryId,
-              Date.now(),
-              discardSessionId,
-            );
+            const started = await timerApi.startSession(request.entryId, discardSessionId);
             update = started?.update;
             unsentRedmine = started?.unsentRedmine;
             outcome = 'started';
@@ -305,7 +301,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return exclusive(ticketKey, async () => {
         let stopped: Awaited<ReturnType<typeof timerApi.stopSession>> | undefined;
         try {
-          stopped = await timerApi.stopSession(sessionId, Date.now(), discardUpdate);
+          stopped = await timerApi.stopSession(sessionId, discardUpdate);
         } catch {
           toast.error(text.errorStop);
           return 'failed';
@@ -333,7 +329,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setPromptError(null);
     let clockedIn = false;
     try {
-      clockedIn = await clockIn();
+      clockedIn = !!(await clockIn());
     } catch {
       clockedIn = false;
     }
@@ -357,13 +353,17 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // A pending start runs the moment the user is clocked in, however they got
   // there (the Clock page's "Post plan and clock in", or any other clock-in).
   // Start session has none to run, and just goes back.
+  // Not while the session still waits for its plan (#959): the Clock page
+  // clocks in first and posts the plan after, so the start (and its trip
+  // back) waits until the plan has landed, wherever the user is meanwhile.
+  const planPending = !!activeClockEvent?.planPending;
   useEffect(() => {
     const waiting = pendingRef.current;
-    if (!isClockedIn || !waiting) return;
+    if (!isClockedIn || !waiting || planPending) return;
     setPendingStart(null);
     const started = waiting.request ? runStart(waiting.request) : Promise.resolve();
     void started.then(() => navigate(waiting.returnTo));
-  }, [isClockedIn, runStart, navigate, setPendingStart]);
+  }, [isClockedIn, planPending, runStart, navigate, setPendingStart]);
 
   const cancelPending = useCallback(() => setPendingStart(null), [setPendingStart]);
 
@@ -391,7 +391,15 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   return (
     <TicketStartContext.Provider
-      value={{ start, stop, startSession, startOnClockIn, busyKey, pending, cancelPending }}
+      value={{
+        start,
+        stop,
+        startSession,
+        startOnClockIn,
+        busyKey,
+        pending,
+        cancelPending,
+      }}
     >
       {children}
 

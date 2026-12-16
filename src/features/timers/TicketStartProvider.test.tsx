@@ -38,7 +38,11 @@ vi.mock('../tickets/startTicketTimer', async (importOriginal) => ({
 vi.mock('../tickets/sources', () => ({ invalidateRedmineCache: vi.fn() }));
 vi.mock('../../lib/useClockToggle', () => ({ useClockToggle: vi.fn() }));
 vi.mock('../../lib/useRunningTicket', () => ({ useRunningTicket: vi.fn() }));
-vi.mock('../../lib/TeamContext', () => ({ useTeam: () => ({ memberTeamId: 'team1' }) }));
+// The active session, as far as a waiting start cares: whether its plan has landed (#959).
+const team = { activeClockEvent: null as { planPending: boolean } | null };
+vi.mock('../../lib/TeamContext', () => ({
+  useTeam: () => ({ memberTeamId: 'team1', activeClockEvent: team.activeClockEvent }),
+}));
 
 const navigate = vi.fn();
 vi.mock('../../ui/router', () => ({
@@ -228,7 +232,7 @@ describe('TicketStartProvider', () => {
       await stopped;
     });
 
-    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', expect.any(Number), true);
+    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', true);
     expect(toast.info).toHaveBeenCalledWith('Stopped Fix login', expect.anything());
   });
 
@@ -241,7 +245,7 @@ describe('TicketStartProvider', () => {
       await result.current.stop({ sessionId: 's0', ticketKey: 'huddle:abc', label: 'Fix login' });
     });
 
-    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', expect.any(Number), false);
+    expect(timerApi.stopSession).toHaveBeenCalledWith('s0', false);
   });
 
   it('starts a Work page entry by its session', async () => {
@@ -256,7 +260,7 @@ describe('TicketStartProvider', () => {
       });
     });
 
-    expect(timerApi.startSession).toHaveBeenCalledWith('w1', expect.any(Number), undefined);
+    expect(timerApi.startSession).toHaveBeenCalledWith('w1', undefined);
     expect(toast.success).toHaveBeenCalledWith('Started Fix login', expect.anything());
   });
 
@@ -427,6 +431,29 @@ describe('TicketStartProvider', () => {
       expect(result.current.pending).toEqual(
         expect.objectContaining({ request: null, alsoPlanned: pins }),
       );
+    });
+
+    it('a waiting start holds while the session still waits for its plan (#959)', async () => {
+      clock.isClockedIn = false;
+      applyMocks();
+      const { result, rerender } = renderProvider();
+      act(() => result.current.startSession(pins));
+      act(() => {
+        result.current.startOnClockIn(firstPin);
+      });
+
+      // The Clock page clocks in first, then posts the plan.
+      team.activeClockEvent = { planPending: true };
+      clockInNow(rerender);
+      expect(mockStart).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenLastCalledWith('/app/clock');
+
+      // The plan lands, from this page or any other.
+      team.activeClockEvent = { planPending: false };
+      rerender();
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith('/app/tickets'));
+      expect(mockStart).toHaveBeenCalledWith(pins[0], expect.anything());
+      team.activeClockEvent = null;
     });
   });
 

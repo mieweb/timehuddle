@@ -806,6 +806,8 @@ export function ddpDocToClockEvent(doc: DdpDoc): import('./api').ClockEvent {
       ? { shiftReminderResponse: doc.shiftReminderResponse }
       : { shiftReminderResponse: null }),
     autoClockoutAgreed: doc.autoClockoutAgreed === true,
+    planPending: doc.planPending === true,
+    wrapUpPending: doc.wrapUpPending === true,
   };
 }
 

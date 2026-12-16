@@ -1886,6 +1886,10 @@ export interface ClockEvent {
   endTime: number | null;
   /** The member's answer to the shift-end reminder; null until they answer it. */
   shiftReminderResponse?: 'agreed' | 'disagreed' | null;
+  /** Clocked in with its plan to follow, which hasn't landed yet (#959). */
+  planPending?: boolean;
+  /** Clocked out with its wrap-up to follow, which hasn't landed yet (#959). */
+  wrapUpPending?: boolean;
   /** Set by "Agree to Clock Out"; older sessions carry only this, not the response above. */
   autoClockoutAgreed?: boolean | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
@@ -2005,16 +2009,25 @@ export const timesheetApprovalApi = {
 
 export const clockApi = {
   /**
-   * Clock in to a team. Returns the new clock event. `at`: when Clock in was
-   * pressed (ms since the epoch), recorded when it's at most 30 minutes old.
-   * `dateKey`: the local date (YYYY-MM-DD), which dates the team's first
-   * standup when this clock-in opens it (#957).
+   * Clock in to a team. Returns the new clock event; its time is the server's
+   * (#959). `planComing`: the plan is posted right after (with this event's
+   * id) and takes its time. `dateKey`: the local date (YYYY-MM-DD), which
+   * dates the team's first standup when this clock-in opens it (#957).
    */
-  start: (teamId: string, planPostId?: string, at?: number, dateKey?: string) =>
-    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at, dateKey }),
+  start: (teamId: string, opts: { planComing?: boolean; dateKey?: string } = {}) =>
+    wormholeCall<ClockEvent>('clock.start', { teamId, ...opts }),
 
-  /** Clock out of a team. `at`: when Clock out was pressed, as for `start`. */
-  stop: (teamId: string, at?: number) => wormholeCall<ClockEvent>('clock.stop', { teamId, at }),
+  /**
+   * Clock out of a team; the time is the server's (#959). `wrapUpComing`: the
+   * wrap-up is posted right after and takes its time, so a team that requires
+   * one lets the clock-out go first.
+   */
+  stop: (teamId: string, opts: { wrapUpComing?: boolean } = {}) =>
+    wormholeCall<ClockEvent>('clock.stop', { teamId, ...opts }),
+
+  /** The caller's ended session in a team still waiting for its wrap-up, or null (#959). */
+  pendingWrapUp: (teamId: string) =>
+    wormholeCall<ClockEvent | null>('clock.pendingWrapUp', { teamId }),
 
   /** Pause an active clock session (break start). */
   pause: (teamId: string) => wormholeCall<ClockEvent>('clock.pause', { teamId }),
@@ -2487,8 +2500,11 @@ export const timerApi = {
       unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.createEntry', { ...data, tz: clientTz() }),
 
-  /** Start a timer for a WorkItem. Closes any open timer first. `discardSessionId` as in `createEntry`. */
-  startSession: (entryId: string, now?: number, discardSessionId?: string) =>
+  /**
+   * Start a timer for a WorkItem, at the server's time (#959). Closes any open
+   * timer first. `discardSessionId` as in `createEntry`.
+   */
+  startSession: (entryId: string, discardSessionId?: string) =>
     wormholeCall<{
       session: Timer;
       closedSessionId?: string | null;
@@ -2496,23 +2512,22 @@ export const timerApi = {
       unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.startSession', {
       entryId,
-      now: now ?? Date.now(),
       tz: clientTz(),
       discardSessionId,
     }),
 
   /**
-   * Stop a running timer, which posts an update to Huddle. `discardUpdate`
-   * removes the session's own "Started" update instead and posts nothing.
+   * Stop a running timer at the server's time (#959), which posts an update to
+   * Huddle. `discardUpdate` removes the session's own "Started" update instead
+   * and posts nothing.
    */
-  stopSession: (sessionId: string, now?: number, discardUpdate = false) =>
+  stopSession: (sessionId: string, discardUpdate = false) =>
     wormholeCall<{
       session: Timer;
       update?: TimerUpdateRef | null;
       unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.stopSession', {
       sessionId,
-      now: now ?? Date.now(),
       discardUpdate,
     }),
 

@@ -136,7 +136,7 @@ async function announceStart(userId, session, previous, discardSessionId) {
   // before the one for what's started.
   const checkedOff = await planTouchAndGo(userId, previous, session, { discardPrevious });
   if (checkedOff) await postCheckedOff(userId, checkedOff, { at: session.startTime - 1 });
-  return action ? await postTimerUpdate(action, session, { remember: true }) : null;
+  return action ? await postTimerUpdate(action, session, { remember: true, at: session.startTime }) : null;
 }
 
 /**
@@ -801,15 +801,17 @@ Meteor.methods({
     if (startNow) {
       if (isPreviousDate(date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
       const clockEventId = await requireActiveShift(userId);
-      const previous = await closeRunningSession(userId, Date.now());
+      // One time for the session closed, the one started and their updates (#959).
+      const now = Date.now();
+      const previous = await closeRunningSession(userId, now);
       const sessionId = await Timers.insertAsync({
         workItemId: entry._id.toHexString(),
         userId,
         clockEventId,
         date,
-        startTime: Date.now(),
+        startTime: now,
         endTime: null,
-        createdAt: new Date(),
+        createdAt: new Date(now),
         ...(await redmineStampFor(entry)),
       });
       const started = await Timers.findOneAsync(sessionId);
@@ -826,8 +828,13 @@ Meteor.methods({
     return { entry: toPublicEntry(entry, display), session, update, unsentRedmine };
   },
 
-  /** Start a timer for a WorkItem. Closes any open timer first. */
-  async 'timers.startSession'({ entryId, now = Date.now(), tz, discardSessionId } = {}) {
+  /**
+   * Start a timer for a WorkItem. Closes any open timer first. The time is the
+   * server's (#959), one for the session closed, the one started and their
+   * updates; a `now` older apps still send is ignored.
+   */
+  async 'timers.startSession'({ entryId, tz, discardSessionId } = {}) {
+    const now = Date.now();
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(entryId)) throw new Meteor.Error('not-found', 'WorkItem not found');
@@ -845,7 +852,7 @@ Meteor.methods({
       date: entry.date,
       startTime: now,
       endTime: null,
-      createdAt: new Date(),
+      createdAt: new Date(now),
       ...(await redmineStampFor(entry)),
     });
     const session = await Timers.findOneAsync(sessionId);
@@ -862,9 +869,12 @@ Meteor.methods({
    * Stop a running timer session, and say so in Huddle. `discardUpdate` is for
    * a stint its owner chose not to keep: the session's own "Started" update is
    * removed instead, and nothing is posted. `unsentRedmine` is what the session
-   * left to send to Redmine, if anything (see `unsentRedmineFor`).
+   * left to send to Redmine, if anything (see `unsentRedmineFor`). The time is
+   * the server's (#959), shared with the update; a `now` older apps still send
+   * is ignored.
    */
-  async 'timers.stopSession'({ sessionId, now = Date.now(), discardUpdate = false } = {}) {
+  async 'timers.stopSession'({ sessionId, discardUpdate = false } = {}) {
+    const now = Date.now();
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(sessionId)) throw new Meteor.Error('not-found', 'Session not found');
@@ -882,7 +892,7 @@ Meteor.methods({
     const updated = await Timers.findOneAsync(session._id);
     let update = null;
     if (discardUpdate === true) await discardTimerUpdate(userId, session);
-    else update = await postTimerUpdate(TimerUpdate.STOPPED, session);
+    else update = await postTimerUpdate(TimerUpdate.STOPPED, session, { at: now });
     return {
       session: toPublicSession(updated),
       update,
