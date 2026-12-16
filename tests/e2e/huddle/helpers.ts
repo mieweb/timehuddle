@@ -168,7 +168,7 @@ export async function openPostInInbox(
 /** Pick how the inbox groups posts into conversations. */
 export async function groupInboxBy(
   page: Page,
-  option: 'All' | 'Standup' | 'Session' | 'Author' | 'Ticket',
+  option: 'All' | 'Standup' | 'Day' | 'Session' | 'Author' | 'Ticket',
 ): Promise<void> {
   await page.getByRole('button', { name: /^Group by:/ }).click();
   await page.getByRole('menuitem', { name: option }).click();

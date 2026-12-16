@@ -101,6 +101,7 @@ test.describe('Huddle inbox filters', () => {
     const descriptions = {
       All: 'Every update in one thread, oldest first',
       Standup: 'Stand-up to stand-up threads, team conversations and direct messages',
+      Day: "Everyone's updates, one thread per date",
       Session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
       Author: 'Posts written by one teammate, visible to the whole team',
       Ticket: 'Updates grouped by the work item they link to',

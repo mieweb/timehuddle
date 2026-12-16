@@ -1137,6 +1137,25 @@ describe('starterConversation', () => {
     expect(conversation.thread[0].text).toMatch(/no shifts yet/i);
     expect(conversation.thread[0].text).toMatch(/share an update below/i);
   });
+
+  it("is Today's own thread in Day grouping, so a link to today opens it", () => {
+    const conversation = starterConversation(viewer, 'team', NOW, 'day');
+    expect(conversation.id).toBe('day:2026-09-29');
+    expect(conversation.title).toBe(
+      withTodayConversation(
+        postsToConversations(
+          [makePost({ id: 'old', createdAt: new Date(SEP_28_0900).toISOString() })],
+          'day',
+          VIEWER_MEMBER,
+          NOW,
+        ),
+        'day',
+        viewer,
+        'team',
+        NOW,
+      )[0].title,
+    );
+  });
 });
 
 describe('Today as the default conversation', () => {

@@ -59,6 +59,7 @@ import {
 import { UPLOAD_TEXT } from '../features/huddle/uploadText';
 import {
   conversationThreadId,
+  dayConversationId,
   conversationThreadIdForPost,
   defaultConversation,
   keptAttachments,
@@ -80,6 +81,7 @@ import {
   topicAcceptsPosts,
   topicIdOfThread,
   topicTitle,
+  withTodayConversation,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
 import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
@@ -171,14 +173,8 @@ const COMPOSER_MAX_FILES = 10;
 /** The send button's "Send later…" option id. */
 const SEND_LATER = 'schedule';
 const HUDDLE_PATH = '/app/huddle';
-/**
- * The groupings the inbox offers. Day is gone (#866): a workday conversation
- * replaces the calendar-day thread, and an old `day:` link opens the workday
- * for that date.
- */
-type InboxGrouping = Exclude<ThreadBy, 'day'>;
 // All comes first and sits apart: it is the one option that doesn't group.
-const THREAD_BY_OPTIONS: InboxGrouping[] = ['all', 'conversation', 'session', 'person', 'ticket'];
+const THREAD_BY_OPTIONS: ThreadBy[] = ['all', 'conversation', 'day', 'session', 'person', 'ticket'];
 /** The "won't show here" warning before sending (#866). */
 const SEND_ELSEWHERE_TEXT = {
   title: "This post won't show in the thread you're reading",
@@ -195,22 +191,24 @@ const POST_LINK_TEXT = {
   openInbox: 'Open Huddle',
 } as const;
 
-/** The grouping for someone who hasn't picked one (or had picked the retired Day). */
-const DEFAULT_THREAD_BY: InboxGrouping = 'conversation';
+/** The grouping for someone who hasn't picked one. */
+const DEFAULT_THREAD_BY: ThreadBy = 'conversation';
 /** Kept stable so the inbox's rows don't re-render for it. */
 const EDIT_MEDIA_LABELS = { removeAttachment: UPLOAD_TEXT.remove };
 
-const THREAD_BY_LABELS: Record<InboxGrouping, string> = {
+const THREAD_BY_LABELS: Record<ThreadBy, string> = {
   all: 'All',
   conversation: 'Standup',
+  day: 'Day',
   session: 'Session',
   person: 'Author',
   ticket: 'Ticket',
 };
 // Must not contain another option's label: e2e picks menu items by name.
-const THREAD_BY_DESCRIPTIONS: Record<InboxGrouping, string> = {
+const THREAD_BY_DESCRIPTIONS: Record<ThreadBy, string> = {
   all: 'Every update in one thread, oldest first',
   conversation: 'Stand-up to stand-up threads, team conversations and direct messages',
+  day: "Everyone's updates, one thread per date",
   session: 'Each clock-in to clock-out with its plan, updates and wrap-up',
   person: 'Posts written by one teammate, visible to the whole team',
   ticket: 'Updates grouped by the work item they link to',
@@ -235,11 +233,11 @@ function SelectedCheck({ selected }: { selected: boolean }) {
   return <FontAwesomeIcon icon={faCheck} className={selected ? undefined : 'invisible'} />;
 }
 
-function loadStoredThreadBy(): InboxGrouping {
+function loadStoredThreadBy(): ThreadBy {
   try {
     const stored = localStorage.getItem(THREAD_BY_KEY);
     return (THREAD_BY_OPTIONS as string[]).includes(stored ?? '')
-      ? (stored as InboxGrouping)
+      ? (stored as ThreadBy)
       : DEFAULT_THREAD_BY;
   } catch {
     return DEFAULT_THREAD_BY;
@@ -247,9 +245,9 @@ function loadStoredThreadBy(): InboxGrouping {
 }
 
 /** The grouping a conversation id belongs to — ids are `${threadBy}:${key}`. */
-function threadByOf(conversationId: string | null): InboxGrouping | null {
+function threadByOf(conversationId: string | null): ThreadBy | null {
   const prefix = conversationId?.split(':')[0] ?? '';
-  return (THREAD_BY_OPTIONS as string[]).includes(prefix) ? (prefix as InboxGrouping) : null;
+  return (THREAD_BY_OPTIONS as string[]).includes(prefix) ? (prefix as ThreadBy) : null;
 }
 
 /** Local midnight (epoch ms) of a `day:YYYY-MM-DD` conversation id; null for any other id. */
@@ -346,14 +344,14 @@ export default function Huddle() {
   // function below, it never refetches. A linked conversation or post brings
   // its own grouping without overwriting the saved one (posts are found by
   // session).
-  const [storedThreadBy, _setThreadBy] = useState<InboxGrouping>(loadStoredThreadBy);
+  const [storedThreadBy, _setThreadBy] = useState<ThreadBy>(loadStoredThreadBy);
   // A post link opens the post's session, even when All is the saved grouping:
   // SuperChatInbox can't scroll to a message yet, and a session's short thread
   // keeps the post in view (see docs/superchat-inbox-gaps.md).
   const threadBy =
     threadByOf(conversationParam) ?? (postParam ? 'session' : null) ?? storedThreadBy;
   const setThreadBy = useCallback(
-    (next: InboxGrouping) => {
+    (next: ThreadBy) => {
       _setThreadBy(next);
       // The open conversation belongs to the old grouping.
       setParams({ conversation: null, post: null, postId: null });
@@ -875,7 +873,14 @@ export default function Huddle() {
     );
     if (!user) return grouped;
     const me = { userId: user.id, name: user.name };
-    return withTopicConversations(grouped, threadBy, topics, me, nowMinute, conversationParam);
+    return withTopicConversations(
+      withTodayConversation(grouped, threadBy, me, scope, nowMinute),
+      threadBy,
+      topics,
+      me,
+      nowMinute,
+      conversationParam,
+    );
   }, [
     activePosts,
     threadBy,
@@ -1288,16 +1293,6 @@ export default function Huddle() {
   // The topic behind the open thread, when it is one (Conversation grouping).
   const activeTopicId = topicIdOfThread(activeConversation?.id);
   const activeTopic = activeTopicId ? (topics.byId.get(activeTopicId) ?? null) : null;
-  // An old `day:YYYY-MM-DD` link (the Day grouping, retired in #866) opens the
-  // workday for that date once the topics are in.
-  useEffect(() => {
-    const day = /^day:(\d{4}-\d{2}-\d{2})$/.exec(conversationParam ?? '')?.[1];
-    if (!day) return;
-    const workday = [...topics.byId.values()].find(
-      (t) => t.kind === 'workday' && t.dateKey === day,
-    );
-    if (workday) setParams({ conversation: conversationThreadId(workday.id) });
-  }, [conversationParam, topics, setParams]);
   // Under Author grouping, another teammate's thread holds their posts for the
   // whole team; a direct message is the way to write to them alone.
   const authorId = /^person:(.+)$/.exec(activeConversation?.id ?? '')?.[1];
@@ -1635,7 +1630,7 @@ export default function Huddle() {
     // Where the post landed, opened only once it is in the loaded feed (else
     // it opens on not-found) so a failed send restores its draft where it was
     // written. Conversation grouping: its conversation (the open workday when
-    // it was sent from a closed one). Session: the live shift, or with none
+    // it was sent from a closed one). Day: its date's thread. Session: the live shift, or with none
     // its conversation. Person and Ticket: its author's or first ticket's
     // thread, but only when the reader agreed to a send that wouldn't show
     // where they were.
@@ -1643,15 +1638,17 @@ export default function Huddle() {
     const landing =
       threadBy === 'conversation'
         ? landedThread
-        : threadBy === 'session'
-          ? clockEventId
-            ? sessionConversationId(clockEventId)
-            : landedThread
-          : confirmedElsewhere && threadBy === 'person'
-            ? `person:${user?.id}`
-            : confirmedElsewhere && threadBy === 'ticket'
-              ? `ticket:${postedTicketIds[0] ?? 'none'}`
-              : null;
+        : threadBy === 'day'
+          ? dayConversationId(postDate)
+          : threadBy === 'session'
+            ? clockEventId
+              ? sessionConversationId(clockEventId)
+              : landedThread
+            : confirmedElsewhere && threadBy === 'person'
+              ? `person:${user?.id}`
+              : confirmedElsewhere && threadBy === 'ticket'
+                ? `ticket:${postedTicketIds[0] ?? 'none'}`
+                : null;
     // The picked destination was for this post only.
     setChosenDestinationId(null);
 
