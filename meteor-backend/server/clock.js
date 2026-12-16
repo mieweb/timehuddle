@@ -1113,6 +1113,14 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
       }
     );
     if (claimed === 0) throw new Meteor.Error('not-found', 'No active clock event');
+    // A wrap-up that landed since the session post was read (Pulse, another
+    // device) found no flag to clear; the session doesn't wait for it then.
+    if (wrapUpComing === true && wrapUpOwed) {
+      const landed = await findSessionPost(teamId, userId, eventId);
+      if (landed?.wrapUpAt) {
+        await ClockEvents.updateAsync({ _id: event._id }, { $unset: { wrapUpPending: '' } });
+      }
+    }
   }
 
   // From here this stop owns finishing the session, and checks it still does

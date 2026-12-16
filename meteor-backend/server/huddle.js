@@ -871,17 +871,22 @@ async function openSessionId(userId, teamId) {
 
 /**
  * A plan or wrap-up for `session` has landed: the session no longer waits for
- * it (#959). The plan also sends the admins' clock-in notice it held back,
- * linked to it, unless the fallback job already has.
+ * it (#959). Cleared as stored now, not as `session` was read: a clock-out can
+ * set its flag in between. The plan also starts today's plan and sends the
+ * admins' clock-in notice it held back, linked to it, unless the fallback job
+ * already has.
  */
 async function settleSessionPost(session, { userId, teamId, postId, wrapUp }) {
   const sessions = rawDb().collection('clockevents');
   if (wrapUp === true) {
-    if (session.wrapUpPending) await sessions.updateOne({ _id: session._id }, { $unset: { wrapUpPending: '' } });
+    await sessions.updateOne({ _id: session._id, wrapUpPending: true }, { $unset: { wrapUpPending: '' } });
     return;
   }
-  if (!session.planPending) return;
-  await sessions.updateOne({ _id: session._id }, { $unset: { planPending: '' } });
+  const { modifiedCount } = await sessions.updateOne(
+    { _id: session._id, planPending: true },
+    { $unset: { planPending: '' } },
+  );
+  if (modifiedCount !== 1) return;
   // Today's plan starts from it now, which the Clock page is waiting to read.
   await startSessionPlan(session._id.toHexString()).catch((err) =>
     console.error('[huddle] starting the session plan failed:', err),

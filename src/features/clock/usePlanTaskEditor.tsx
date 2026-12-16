@@ -70,6 +70,15 @@ export function planItemsFor(
 const checkedOfItems = (found: SessionPlanItem[]) =>
   found.length ? found.every((item) => item.checked) : undefined;
 
+/** A plan line's check in `items`, as `withChecks` asks for it when the text is saved. */
+export const planLineChecked = (
+  items: SessionPlanItem[],
+  identity: { ticketId: string } | { text: string },
+) =>
+  checkedOfItems(
+    planItemsFor(items, 'ticketId' in identity ? { ticketIds: [identity.ticketId] } : identity),
+  );
+
 export function usePlanTaskEditor(
   sessionPlan: SessionPlanState,
   runningTicket: RunningTicket | null,
@@ -178,9 +187,7 @@ export function usePlanTaskEditor(
 
   /** A plan line's check, as `withChecks` asks for it when the text is saved. */
   const checkedOf = (identity: { ticketId: string } | { text: string }) =>
-    checkedOfItems(
-      planItemsFor(items, 'ticketId' in identity ? { ticketIds: [identity.ticketId] } : identity),
-    );
+    planLineChecked(items, identity);
 
   // A plan that can't be read says why: its boxes don't act until it is.
   const shownFailure =
