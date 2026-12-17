@@ -139,6 +139,7 @@ import {
   usePersonTrigger,
   useTicketTrigger,
 } from '../features/huddle/referenceTriggers';
+import { useIssueLinkTickets } from '../features/huddle/useIssueLinkTickets';
 import { editedTicketIds } from '../features/huddle/planItems';
 import { fetchTeamRefs, postRefsIn, refsNeeded } from '../features/huddle/postRefs';
 import { fetchTicketVideos } from '../features/huddle/ticketVideos';
@@ -424,10 +425,10 @@ export default function Huddle() {
   const personTrigger = usePersonTrigger(mentions);
   // `#` searches the team's tickets; a pick goes in as a link to it. The
   // Ticket button types the `#` (TicketButton).
-  const ticketTrigger = useTicketTrigger(
-    postingTeamId,
-    allTeams.find((t) => t.id === postingTeamId),
-  );
+  const postingTeam = allTeams.find((t) => t.id === postingTeamId);
+  const ticketTrigger = useTicketTrigger(postingTeamId, postingTeam);
+  // A GitHub or Redmine issue address in a post goes out as its ticket's chip (#971).
+  const withIssueTickets = useIssueLinkTickets(postingTeam);
   // The conversations with a send in flight: guards re-entry in each, as
   // SuperChat's busy Send does (see handleMessageSent).
   const sendingInRef = useRef(new Set<string>());
@@ -1583,12 +1584,14 @@ export default function Huddle() {
       // Every file was uploaded as it was attached (composerProps.uploadAttachment),
       // and the composer waited for the rest before calling this.
       const media = composerAttachments.map(uploadedMedia);
+      // Issue addresses become links to their tickets, found or created.
+      const postText = await withIssueTickets(text);
       // Mentions and linked tickets checked against the team's, read fresh;
       // each lookup skipped when the text has nothing for it. A teammate's
       // profile link names exactly them, and its label isn't read as typed.
       const { mentions: mentionedIds, ticketIds: linkedTicketIds } = postRefsIn(
-        text,
-        await fetchTeamRefs(postingTeamId, refsNeeded(text)),
+        postText,
+        await fetchTeamRefs(postingTeamId, refsNeeded(postText)),
       );
       // Tickets linked with # bring their Pulse videos along.
       const videos = linkedTicketIds.length ? await fetchTicketVideos(linkedTicketIds) : [];
@@ -1600,12 +1603,12 @@ export default function Huddle() {
       } = await huddleApi.createPost({
         teamId: postingTeamId,
         content: {
-          text,
+          text: postText,
           // From the team's roster, not SuperChat's thread-only match, which
           // reads a profile link's label as a typed name.
           mentions: mentionedIds,
           // @team / @here only mean something in a team's Huddle, not Personal.
-          groupMentions: scope === 'team' ? detectGroupMentions(text) : [],
+          groupMentions: scope === 'team' ? detectGroupMentions(postText) : [],
         },
         // Linked in the text with # (typed, or by the Ticket button).
         ticketIds: linkedTicketIds,

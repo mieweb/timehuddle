@@ -31,6 +31,28 @@ export function carryLockId(teamId, issueId) {
   return `${teamId}:${issueId}`;
 }
 
+/**
+ * The issue number in `url` when it names an issue on the Redmine server at
+ * `baseUrl` (`<baseUrl>/issues/<n>`, any query or fragment ignored), else null.
+ * A pasted address on any other server, or with no server set up, is refused,
+ * so a number from one Redmine never lands on another's issue.
+ */
+export function redmineIssueIdFromUrl(url, baseUrl) {
+  if (typeof url !== 'string' || !baseUrl) return null;
+  let parsed;
+  let base;
+  try {
+    parsed = new URL(url.trim());
+    base = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.origin.toLowerCase() !== base.origin.toLowerCase()) return null;
+  const root = base.pathname.replace(/\/+$/, '');
+  const match = parsed.pathname.match(/^(.*)\/issues\/(\d+)\/?$/);
+  return match && match[1] === root ? match[2] : null;
+}
+
 /** The new ticket's title: the issue's subject, or its number when it has none. */
 export function carriedTitle(issue, issueId) {
   const subject = typeof issue?.subject === 'string' ? issue.subject.trim() : '';
