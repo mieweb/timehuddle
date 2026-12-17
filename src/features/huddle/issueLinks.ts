@@ -21,10 +21,13 @@ const REDMINE_ISSUE_PATH = /\/issues\/[1-9]\d*\/?$/;
 
 /**
  * Bare addresses: `https://…`, or `github.com/…` typed without a scheme. Not
- * one that is already a link's target or label (`](`, `[`), an autolink (`<`),
- * or the tail of a longer word.
+ * one that is already a link's target or label (`](`, `[`) or an autolink
+ * (`<`), and a bare `github.com/` only as a word of its own (not
+ * `notgithub.com/`). One ends where another begins, so links run
+ * together (`…/issues/1,https://…/issues/2`) are each found.
  */
-const BARE_URL = /(?<![\w/([<])(?:https?:\/\/|(?:www\.)?github\.com\/)[^\s<>()[\]]+/gi;
+const BARE_URL =
+  /(?:(?<![/([<])https?:\/\/|(?<![\w./([<])(?:www\.)?github\.com\/)(?:(?!https?:\/\/)[^\s<>()[\]])+/gi;
 
 /** Code spans and fenced blocks: their text is shown as typed, so it is left alone. */
 const CODE = /```[\s\S]*?```|`[^`\n]*`/g;

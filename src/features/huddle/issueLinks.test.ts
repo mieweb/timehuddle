@@ -41,6 +41,17 @@ describe('issueLinksIn (#971)', () => {
     ]);
   });
 
+  it('finds each of several links run together, keeping what is between them', () => {
+    const second = 'https://github.com/mieweb/timehuddle/issues/2';
+    expect(urls(`${GH},${second}`)).toEqual([GH, second]);
+    expect(urls(`${GH}${RM}`)).toEqual([GH, RM]);
+    const text = `${GH},${second}`;
+    const out = replaceIssueLinks(text, issueLinksIn(text, servers), (link) =>
+      link.url === GH ? '[A](/app/tickets/1)' : '[B](/app/tickets/2)',
+    );
+    expect(out).toBe('[A](/app/tickets/1),[B](/app/tickets/2)');
+  });
+
   it('leaves links, autolinks and code as they are', () => {
     expect(urls(`[the bug](${GH})`)).toEqual([]);
     expect(urls(`[${GH}](${GH})`)).toEqual([]);
@@ -50,6 +61,7 @@ describe('issueLinksIn (#971)', () => {
   });
 
   it('skips addresses that name no issue', () => {
+    expect(urls('notgithub.com/mieweb/timehuddle/issues/1')).toEqual([]);
     expect(urls('https://example.com/page https://github.com/mieweb')).toEqual([]);
   });
 });
