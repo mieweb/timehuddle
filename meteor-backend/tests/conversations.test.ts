@@ -725,6 +725,20 @@ describe('undoing a standup just started (#967)', () => {
     expect(await openWorkdays()).toHaveLength(1);
   });
 
+  it('reopens the standup another start had just closed when this one opens the replacement', async () => {
+    const previous = await startedYesterday();
+    const db = await getDb();
+    // Another start closed it and has not yet opened its own.
+    await db
+      .collection('huddleConversations')
+      .updateOne({ _id: new ObjectId(previous.result.id) }, { $set: { closedAt: new Date() }, $unset: { open: '' } });
+    const started = await startWorkday();
+    expect(await standup(started.result.id)).toMatchObject({ replacesId: new ObjectId(previous.result.id) });
+
+    expect((await undo(started.result.id)).ok).toBe(true);
+    expect(await standup(previous.result.id)).toMatchObject({ open: true, closedAt: null });
+  });
+
   it('undoes the first standup of a team, leaving none open', async () => {
     const started = await startWorkday();
     expect((await undo(started.result.id)).ok).toBe(true);

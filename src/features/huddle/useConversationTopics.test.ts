@@ -9,7 +9,7 @@ vi.mock('@lib/api', () => ({
 }));
 
 const inbox = vi.hoisted(() => ({ notifications: [] as unknown[] }));
-const live = vi.hoisted(() => ({ openId: null as string | null }));
+const live = vi.hoisted(() => ({ openId: undefined as string | null | undefined }));
 vi.mock('@lib/ddp', () => ({ useLiveOpenStandupId: () => live.openId }));
 vi.mock('../notifications/NotificationInboxContext', () => ({
   useNotificationInbox: () => inbox,
@@ -79,7 +79,7 @@ describe('useConversationTopics', () => {
     live.openId = started.id;
     rerender();
     await waitFor(() => expect(result.current.topics.byId.has(started.id)).toBe(true));
-    live.openId = null;
+    live.openId = undefined;
   });
 
   it('asks again when the live open standup is one it has listed as closed, once (an adopted day)', async () => {
@@ -94,7 +94,21 @@ describe('useConversationTopics', () => {
     await waitFor(() => expect(result.current.topics.byId.get(closed.id)?.closedAt).toBeFalsy());
     rerender();
     expect(listConversations).toHaveBeenCalledTimes(2);
+    live.openId = undefined;
+  });
+
+  it('asks again when the live open standup goes away, once: the first standup was undone (#967)', async () => {
+    listConversations.mockResolvedValueOnce({ conversations: [workday] });
+    listConversations.mockResolvedValue({ conversations: [] });
+    live.openId = workday.id;
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', []));
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(1));
     live.openId = null;
+    rerender();
+    await waitFor(() => expect(result.current.topics.byId.size).toBe(0));
+    rerender();
+    expect(listConversations).toHaveBeenCalledTimes(2);
+    live.openId = undefined;
   });
 
   it('ignores an older list that arrives after a newer one', async () => {

@@ -190,11 +190,11 @@ async function closeWorkday(workday, now = new Date()) {
 }
 
 /**
- * When the standup another start closed a moment ago ended, if its replacement
- * isn't open yet (that start is between its close and its open), else `now`:
- * this start then opens the new one at the same instant, leaving no gap.
+ * The standup another start closed a moment ago, if its replacement isn't open
+ * yet (that start is between its close and its open), else null: this start
+ * then opens the new one at that close's instant, leaving no gap.
  */
-async function justClosedAt(teamId, now) {
+async function justClosed(teamId, now) {
   const closed = await conversationsCollection().findOne(
     {
       teamId,
@@ -204,7 +204,7 @@ async function justClosedAt(teamId, now) {
     },
     { sort: { closedAt: -1 }, projection: { closedAt: 1 } },
   );
-  return closed?.closedAt instanceof Date ? closed.closedAt : now;
+  return closed?.closedAt instanceof Date ? closed : null;
 }
 
 /** Remember the standup this start closed, so Undo can reopen it as it was (#967). */
@@ -237,7 +237,14 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
   // One instant ends the old standup and starts the new one, so a clock line
   // in between falls in one of them, not neither nor both (#957 D9). Two starts
   // at once both start the new one when the close that took effect ended the old.
-  const boundary = current ? await closeWorkday(current, now) : await justClosedAt(teamId, now);
+  // The standup this start ends, whether it closed it or another start just did.
+  let replaced = current;
+  let boundary;
+  if (current) boundary = await closeWorkday(current, now);
+  else {
+    replaced = await justClosed(teamId, now);
+    boundary = replaced?.closedAt ?? now;
+  }
   if (boundary === null) {
     // Someone claimed or started the open one since we read it: starting over,
     // the guard returns it as the fresh start it now is.
@@ -262,9 +269,9 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
       return { workday: (await findOpenWorkday(teamId)) ?? workday, started: false };
     }
     const claimedWorkday = { ...workday, startedBy: userId, startedAt, dateKey };
-    return { workday: await recordReplaced(claimedWorkday, current), started: true };
+    return { workday: await recordReplaced(claimedWorkday, replaced), started: true };
   }
-  if (opened) await recordReplaced(workday, current);
+  if (opened) await recordReplaced(workday, replaced);
   return { workday, started: opened };
 }
 
@@ -483,6 +490,33 @@ const SUPERSEDED = () =>
   new Meteor.Error('undo-superseded', "Can't undo: a newer standup has started since.");
 const ALREADY_UNDONE = () => new Meteor.Error('not-found', 'Already undone.');
 
+/**
+ * Put back a conversation undo removed but a post got into. A standup returns
+ * open, or closed if another workday has opened since; a direct conversation
+ * the pair has already started again stays gone.
+ */
+async function restoreConversation(row) {
+  const conversations = conversationsCollection();
+  try {
+    await conversations.insertOne(row);
+  } catch (err) {
+    if (!isDuplicateKey(err)) throw err;
+    if (row.kind !== 'workday') return;
+    const { open, ...closed } = row;
+    await conversations.insertOne({ ...closed, closedAt: new Date() }).catch((e) => {
+      if (!isDuplicateKey(e)) throw e;
+    });
+  }
+}
+
+/** Whether a conversation still exists: a post checks after it is stored, so undo and a racing post can't both win (#967). */
+export async function conversationExists(conversationId) {
+  return !!(await conversationsCollection().findOne(
+    { _id: new ObjectId(conversationId) },
+    { projection: { _id: 1 } },
+  ));
+}
+
 /** Put a closed standup back as open; leaves it closed if another workday has opened meanwhile. */
 async function reopenWorkday(filter) {
   try {
@@ -495,8 +529,10 @@ async function reopenWorkday(filter) {
 /**
  * Undo a standup, team conversation or direct conversation its starter just
  * started, if nobody has posted in it (#967). Each kind acts first and checks
- * afterwards, putting it back if a post got in, so a post racing the undo is
- * never lost.
+ * afterwards, putting it back if a post got in. A post checks the other way
+ * (createPost): once stored, it looks for its conversation and withdraws itself
+ * if it is gone. Whichever comes second sees the other, so a post racing the
+ * undo is never left in a deleted conversation.
  *
  * - standup: closes it (posts go to the open standup, so none can land here),
  *   deletes it, and reopens the standup its start closed, as it was.
@@ -529,15 +565,17 @@ export async function undoStart(userId, conversationId) {
       throw POSTED();
     }
     await conversations.deleteOne({ _id: row._id });
+    if (await hasPosts(id)) {
+      await restoreConversation(row);
+      throw POSTED();
+    }
     if (row.replacesId) await reopenWorkday({ _id: row.replacesId, kind: 'workday', open: { $ne: true } });
   } else {
     if (await hasPosts(id)) throw POSTED();
     await conversations.deleteOne({ _id: row._id, createdBy: userId });
     if (await hasPosts(id)) {
       // A post got in before the delete took effect: the start stands.
-      await conversations.insertOne(row).catch((err) => {
-        if (!isDuplicateKey(err)) throw err;
-      });
+      await restoreConversation(row);
       throw POSTED();
     }
     await conversationLabelsCollection().deleteMany({ conversationId: id });

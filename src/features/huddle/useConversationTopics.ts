@@ -111,6 +111,17 @@ export function useConversationTopics(
       !!liveOpenId &&
       !asked.current.has(`open:${liveOpenId}`) &&
       conversations.some((c) => c.id === liveOpenId && !!c.closedAt);
+    // An undone first standup leaves none open: the list still has it live.
+    const openGone =
+      liveOpenId === null &&
+      !asked.current.has('open:none') &&
+      conversations.some((c) => c.kind === 'workday' && !c.closedAt);
+    if (typeof liveOpenId === 'string' && liveOpenId) asked.current.delete('open:none');
+    if (openGone) {
+      asked.current.add('open:none');
+      void refresh();
+      return;
+    }
     const isUnknown = (id: unknown): id is string =>
       typeof id === 'string' && !!id && !known.has(id) && !asked.current.has(id);
     if (openStale) {
