@@ -32,16 +32,18 @@ async function carry(teamId: string, issue: IssueLink): Promise<Ticket> {
 
 /**
  * Resolves `text` with its issue addresses as links to `team`'s tickets.
+ * The team is the one the post goes to, passed at send time, so a team
+ * switched while a send waits on a dialog can't take its tickets elsewhere.
  * Text with none comes back as it is, with no request made.
  */
-export function useIssueLinkTickets(team: Team | undefined) {
+export function useIssueLinkTickets() {
   const toast = useToast();
   const { add: addToBoard } = useBoardActions();
-  const latest = useRef({ team, toast, addToBoard });
-  latest.current = { team, toast, addToBoard };
+  const latest = useRef({ toast, addToBoard });
+  latest.current = { toast, addToBoard };
 
-  return useCallback(async (text: string): Promise<string> => {
-    const { team: current, toast: notify, addToBoard: putOnBoard } = latest.current;
+  return useCallback(async (text: string, current: Team | undefined): Promise<string> => {
+    const { toast: notify, addToBoard: putOnBoard } = latest.current;
     if (!current) return text;
     const links = issueLinksIn(text, current.sourcePrefixes);
     if (links.length === 0) return text;

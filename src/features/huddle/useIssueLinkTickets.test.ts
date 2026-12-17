@@ -38,8 +38,10 @@ const rmTicket = {
   linkedIssue: { source: 'redmine', id: '223', host: 'redmine.example.com' },
 };
 
-const sendWith = (withTeam = true) =>
-  renderHook(() => useIssueLinkTickets(withTeam ? team : undefined)).result.current;
+const sendWith =
+  (withTeam = true) =>
+  (text: string) =>
+    renderHook(() => useIssueLinkTickets()).result.current(text, withTeam ? team : undefined);
 
 afterEach(() => vi.clearAllMocks());
 

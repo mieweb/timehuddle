@@ -428,7 +428,7 @@ export default function Huddle() {
   const postingTeam = allTeams.find((t) => t.id === postingTeamId);
   const ticketTrigger = useTicketTrigger(postingTeamId, postingTeam);
   // A GitHub or Redmine issue address in a post goes out as its ticket's chip (#971).
-  const withIssueTickets = useIssueLinkTickets(postingTeam);
+  const withIssueTickets = useIssueLinkTickets();
   // The conversations with a send in flight: guards re-entry in each, as
   // SuperChat's busy Send does (see handleMessageSent).
   const sendingInRef = useRef(new Set<string>());
@@ -1585,7 +1585,8 @@ export default function Huddle() {
       // and the composer waited for the rest before calling this.
       const media = composerAttachments.map(uploadedMedia);
       // Issue addresses become links to their tickets, found or created.
-      const postText = await withIssueTickets(text);
+      // The team this send started with, as `postingTeamId` below.
+      const postText = await withIssueTickets(text, postingTeam);
       // Mentions and linked tickets checked against the team's, read fresh;
       // each lookup skipped when the text has nothing for it. A teammate's
       // profile link names exactly them, and its label isn't read as typed.
