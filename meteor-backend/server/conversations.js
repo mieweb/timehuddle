@@ -501,7 +501,19 @@ async function restoreConversation(row) {
     await conversations.insertOne(row);
   } catch (err) {
     if (!isDuplicateKey(err)) throw err;
-    if (row.kind !== 'workday') return;
+    if (row.kind === 'direct') {
+      // The pair started another in the meantime: the post moves into it.
+      const survivor = await conversations.findOne({ kind: 'direct', directKey: row.directKey });
+      if (survivor) {
+        await rawDb()
+          .collection('huddlePosts')
+          .updateMany(
+            { conversationId: row._id.toHexString() },
+            { $set: { conversationId: survivor._id.toHexString() } },
+          );
+      }
+      return;
+    }
     const { open, ...closed } = row;
     await conversations.insertOne({ ...closed, closedAt: new Date() }).catch((e) => {
       if (!isDuplicateKey(e)) throw e;
