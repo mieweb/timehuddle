@@ -86,6 +86,25 @@ export function shownBody(post: Pick<HuddlePost, 'content' | 'attachments'>): st
     .trim();
 }
 
+/**
+ * A post's earlier wording and its author's confirmation, as SuperChat's
+ * revision history reads them. Each earlier version is shown as its text was
+ * (shownBody), so images the post still carries don't repeat in it.
+ */
+export function postRevisions(
+  post: Pick<HuddlePost, 'content' | 'attachments' | 'revisions' | 'reconfirmation'>,
+): Pick<SuperChatMessage, 'revisions' | 'reconfirmation'> {
+  return {
+    ...(post.revisions?.length && {
+      revisions: post.revisions.map((revision) => ({
+        text: shownBody({ ...post, content: { ...post.content, text: revision.text } }),
+        time: revision.time,
+      })),
+    }),
+    ...(post.reconfirmation && { reconfirmation: post.reconfirmation }),
+  };
+}
+
 /** A post's Pulse video in the message's media, or null (any other attachment). */
 export function pulseVideoOfMedia(attachment: SuperChatMediaAttachment): string | null {
   return attachment.kind === 'video' ? pulseArtifactId(attachment.src) : null;
@@ -942,6 +961,7 @@ export function postsToConversations(
       files: postFiles(post),
       time: postAt(post),
       editedAt: post.updatedAt !== post.createdAt ? post.updatedAt : undefined,
+      ...postRevisions(post),
       ...(isAwaitingDelivery(post) && { scheduledFor: post.deliverAt }),
     }));
 

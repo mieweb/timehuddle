@@ -150,7 +150,13 @@ import { useSession } from '@lib/useSession';
 import { useTeam } from '@lib/TeamContext';
 import { isTeamMember } from '@lib/organizationAccess';
 import { TEAMS_STRINGS } from '../features/teams/teamsStrings';
-import { ApiError, huddleApi, resolveMediaUrl, type HuddlePost } from '@lib/api';
+import {
+  ApiError,
+  huddleApi,
+  resolveMediaUrl,
+  type HuddlePost,
+  type HuddleReviewedEdit,
+} from '@lib/api';
 import { getDdpClient, useLiveClockEvents } from '@lib/ddp';
 import { useRefresh } from '@lib/RefreshContext';
 import { useHuddleRefreshRequests } from '@lib/huddleRefresh';
@@ -597,6 +603,19 @@ export default function Huddle() {
             merged.timer.startTime === restPost.timer.startTime))
       ) {
         byId.set(id, { ...merged, timer: restPost.timer });
+      }
+      // Reconfirming doesn't touch the post's updatedAt either (its wording is
+      // unchanged): keep whichever confirmation of this same version is the
+      // later one. An edit since clears it, and must not get it back.
+      const current = byId.get(id)!;
+      if (
+        restPost.reconfirmation &&
+        restPost.updatedAt === current.updatedAt &&
+        (!current.reconfirmation ||
+          new Date(restPost.reconfirmation.time).getTime() >
+            new Date(current.reconfirmation.time).getTime())
+      ) {
+        byId.set(id, { ...current, reconfirmation: restPost.reconfirmation });
       }
     }
     const teamPosts = [...byId.values()].sort(
@@ -1731,7 +1750,11 @@ export default function Huddle() {
   async function handleMessageEdited(
     messageId: string,
     text: string,
-    edits: { removedMedia: string[]; removedFiles: string[] },
+    edits: {
+      removedMedia: string[];
+      removedFiles: string[];
+      reconfirmEdits?: HuddleReviewedEdit[];
+    },
   ) {
     const post = activePosts.find((p) => p.id === messageId);
     if (!post) return;
@@ -1764,8 +1787,13 @@ export default function Huddle() {
       await huddleApi.updatePost(
         messageId,
         { text: body, mentions: editedMentions, groupMentions: detectGroupMentions(body) },
-        attachments || ticketsChanged
-          ? { ...(attachments && { attachments }), ...(ticketsChanged && { ticketIds }) }
+        attachments || ticketsChanged || edits.reconfirmEdits?.length
+          ? {
+              ...(attachments && { attachments }),
+              ...(ticketsChanged && { ticketIds }),
+              // Earlier posts' edits in view when the author began: saving confirms against them.
+              ...(edits.reconfirmEdits?.length && { reconfirmEdits: edits.reconfirmEdits }),
+            }
           : undefined,
       );
       // REST refresh too: with the DDP socket down (mobile, backgrounded) the
@@ -1775,6 +1803,16 @@ export default function Huddle() {
       console.error('[Huddle] Failed to save edit:', err);
       setInboxError(composerErrorMessage(err, 'Failed to save the edit. Please try again.'));
     }
+  }
+
+  // "Reconfirm" on one of my posts flagged after an earlier post was edited.
+  // Rejects on failure, so SuperChat shows the reconfirm as failed and offers a retry.
+  async function handleMessageReconfirmed(
+    messageId: string,
+    review: { replyVersion: string | Date; edits: HuddleReviewedEdit[] },
+  ) {
+    await huddleApi.reconfirmPost(messageId, review);
+    await refreshActiveScope();
   }
 
   return (
@@ -2004,9 +2042,10 @@ export default function Huddle() {
                         onMessageSent={(text, { conversation, attachments, sendOption }) =>
                           handleMessageSent(text, attachments, conversation.id, sendOption)
                         }
-                        onMessageEdited={(messageId, text, { removedMedia, removedFiles }) =>
-                          void handleMessageEdited(messageId, text, { removedMedia, removedFiles })
+                        onMessageEdited={(messageId, text, edits) =>
+                          void handleMessageEdited(messageId, text, edits)
                         }
+                        onMessageReconfirmed={handleMessageReconfirmed}
                         composerProps={{
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',

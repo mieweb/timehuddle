@@ -176,6 +176,61 @@ describe('huddle post authoring over REST', () => {
     expect(post!.content.text).toBe('After edit');
   });
 
+  it('keeps the earlier wording of an edited post, and lets its author reconfirm a later one', async () => {
+    const create = (text: string) =>
+      wormhole<{ id: string }>(
+        'huddle.createPost',
+        { teamId, content: { text, mentions: [] }, postDate: todayString() },
+        authorJwt,
+      );
+    const question = (await create('Coffee at 3?')).result.id;
+    const reply = (await create('Yes!')).result.id;
+
+    const edited = await wormhole(
+      'huddle.updatePost',
+      { postId: question, content: { text: 'Cheeseburger at 3?', mentions: [] } },
+      authorJwt,
+    );
+    expect(edited.ok).toBe(true);
+
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const after = await posts.findOne({ _id: new ObjectId(question) });
+    expect(after!.revisions).toEqual([{ text: 'Coffee at 3?', time: after!.createdAt }]);
+    const edits = [{ messageId: question, editedAt: after!.updatedAt.toISOString() }];
+
+    // Only the reply's author can reconfirm it.
+    const outsider = await wormhole(
+      'huddle.reconfirmPost',
+      { postId: reply, replyVersion: new Date().toISOString(), edits },
+      outsiderJwt,
+    );
+    expect(outsider.ok).toBe(false);
+
+    const before = await posts.findOne({ _id: new ObjectId(reply) });
+    const confirmed = await wormhole(
+      'huddle.reconfirmPost',
+      { postId: reply, replyVersion: before!.createdAt.toISOString(), edits },
+      authorJwt,
+    );
+    expect(confirmed.ok).toBe(true);
+    const reconfirmed = await posts.findOne({ _id: new ObjectId(reply) });
+    expect(reconfirmed!.reconfirmation).toMatchObject({
+      replyVersion: before!.createdAt,
+      edits: [{ messageId: question, editedAt: after!.updatedAt }],
+    });
+    // Its wording didn't change, so it must not read as edited.
+    expect(reconfirmed!.updatedAt).toEqual(before!.updatedAt);
+
+    // Editing the reply makes that confirmation stale: it goes.
+    await wormhole(
+      'huddle.updatePost',
+      { postId: reply, content: { text: 'Yes, still!', mentions: [] } },
+      authorJwt,
+    );
+    expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
+  });
+
   it('stores a pasted inline image as media instead of base64 in the post', async () => {
     const res = await wormhole<{ id: string }>(
       'huddle.createPost',
@@ -210,6 +265,9 @@ describe('huddle post authoring over REST', () => {
       authorJwt,
     );
     expect(updated.ok).toBe(true);
+    // The post's history still shows it, so the edit keeps it.
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeUndefined();
+    await deletePostViaDdp(res.result.id);
     // Marked for the sweep, which deletes it once the grace period is over.
     expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
   });
@@ -255,8 +313,11 @@ describe('huddle post authoring over REST', () => {
     };
     await db.collection('inlineImageBackups').insertOne(backup);
     await deletePostViaDdp(reference.result.id);
-    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
     expect(await db.collection('inlineImageBackups').findOne({ _id: backup._id })).toBeNull();
+    // The edited post's history still shows it, until that post goes too.
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeUndefined();
+    await deletePostViaDdp(created.result.id);
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
   });
 
   it('stores each supported format, keeps the text around it, and leaves the rest inline', async () => {

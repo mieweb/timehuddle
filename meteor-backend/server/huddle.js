@@ -17,6 +17,7 @@ import {
 } from './uploads';
 import { removeVideoArtifacts } from './pulsevault';
 import { discardUnreferencedInlineImages, externalizeInlineImages } from './inline-images';
+import { editUpdate, parseReviewedEdits, reconfirmationOut, revisionsOut } from './post-revisions-core';
 import { createNotification } from './notify-core';
 import { GROUP_MENTIONS, deliverScheduledPost, huddlePostUrl, notifyPostRecipients } from './huddle-delivery';
 import {
@@ -370,6 +371,9 @@ async function enrichPost(post) {
     deliverAt: post.deliverAt ? new Date(post.deliverAt).toISOString() : undefined,
     deliveredAt: post.deliveredAt ? new Date(post.deliveredAt).toISOString() : undefined,
     scheduleVersion: post.scheduleVersion ?? 0,
+    // Earlier wording and the author's confirmations after others' edits.
+    revisions: revisionsOut(post),
+    reconfirmation: reconfirmationOut(post),
     createdAt: post.createdAt instanceof Date ? post.createdAt.toISOString() : String(post.createdAt),
     updatedAt: post.updatedAt instanceof Date ? post.updatedAt.toISOString() : String(post.updatedAt ?? post.createdAt),
   };
@@ -1391,7 +1395,7 @@ Meteor.methods({
     return { id: postId };
   },
   
-  async 'huddle.updatePost'({ postId, content, wrapUp, attachments, ticketIds, ticketId }) {
+  async 'huddle.updatePost'({ postId, content, wrapUp, attachments, ticketIds, ticketId, reconfirmEdits }) {
     // requireIdentity: reachable via wormhole REST (bearer) and DDP alike.
     const identity = await requireIdentity(this);
     if (!postId || !isValidId(postId)) {
@@ -1428,6 +1432,15 @@ Meteor.methods({
 
     const groupMentions = validGroupMentions(content.groupMentions);
 
+    // Versions of earlier posts the author had in view when they began this
+    // edit: saving the reply confirms it against them. Only the author can
+    // confirm their own reply; an admin's edit just clears a stale one.
+    const reviewedEdits =
+      reconfirmEdits === undefined ? [] : parseReviewedEdits(reconfirmEdits, isValidId);
+    if (!reviewedEdits) {
+      throw new Meteor.Error('bad-request', 'Invalid reconfirmEdits');
+    }
+
     // Omitted keeps the post's tickets; `[]` (or a legacy `ticketId: null`) clears them.
     const postTicketIds = resolveTicketIds({ ticketIds, ticketId });
     await requireTeamTickets(postTicketIds, post.teamId);
@@ -1447,8 +1460,10 @@ Meteor.methods({
     try {
       replacedPost = await rawDb().collection('huddlePosts').findOneAndUpdate(
         { _id: toId(postId) },
-        {
-          $set: {
+        // The outgoing text joins the post's revisions in this same write.
+        editUpdate({
+          text,
+          set: {
             content: {
               text,
               mentions: content.mentions ?? [],
@@ -1461,7 +1476,11 @@ Meteor.methods({
             ...(wrapUp === true ? { wrapUpAt: editedAt } : {}),
             updatedAt: editedAt,
           },
-        },
+          reconfirmation:
+            reviewedEdits.length && post.userId === identity.userId
+              ? { replyVersion: editedAt, time: editedAt, edits: reviewedEdits }
+              : null,
+        }),
         { returnDocument: 'before' },
       );
     } catch (err) {
@@ -1482,6 +1501,51 @@ Meteor.methods({
       );
     }
 
+    return { id: postId };
+  },
+
+  /**
+   * The author confirms their post still stands after earlier posts in its
+   * conversation were edited. `replyVersion` is the version they confirm (the
+   * post's edit time, or its send time if unedited); `edits` are the versions
+   * of the earlier posts they reviewed. Doesn't touch `updatedAt`: the post's
+   * wording is unchanged, so it must not read as edited.
+   */
+  async 'huddle.reconfirmPost'({ postId, replyVersion, edits }) {
+    const identity = await requireIdentity(this);
+    if (!postId || !isValidId(postId)) {
+      throw new Meteor.Error('bad-request', 'Invalid postId');
+    }
+    const version = typeof replyVersion === 'string' ? new Date(replyVersion) : null;
+    const reviewed = parseReviewedEdits(edits, isValidId);
+    if (!version || Number.isNaN(version.getTime()) || !reviewed?.length) {
+      throw new Meteor.Error('bad-request', 'replyVersion and edits are required');
+    }
+
+    const post = await rawDb()
+      .collection('huddlePosts')
+      .findOne({ _id: toId(postId) }, { projection: { userId: 1, teamId: 1 } });
+    if (!post) {
+      throw new Meteor.Error('not-found', 'Post not found');
+    }
+    if (post.userId !== identity.userId) {
+      throw new Meteor.Error('forbidden', 'Only the author can reconfirm a post');
+    }
+    // Only posts of the reply's own team can be the ones it was reviewed against.
+    const reviewedIds = [...new Set(reviewed.map((edit) => edit.messageId))];
+    const sameTeam = await rawDb()
+      .collection('huddlePosts')
+      .countDocuments({ _id: { $in: reviewedIds.map(toId) }, teamId: post.teamId });
+    if (sameTeam !== reviewedIds.length) {
+      throw new Meteor.Error('bad-request', 'Reviewed posts must be in the same team');
+    }
+
+    await rawDb()
+      .collection('huddlePosts')
+      .updateOne(
+        { _id: post._id },
+        { $set: { reconfirmation: { replyVersion: version, time: new Date(), edits: reviewed } } },
+      );
     return { id: postId };
   },
 
@@ -1564,7 +1628,10 @@ Meteor.methods({
       .findOneAndDelete({ _id: toId(postId) });
     if (deletedPost) {
       await rawDb().collection('inlineImageBackups').deleteOne({ _id: deletedPost._id });
-      await discardUnreferencedInlineImages(deletedPost.content?.text);
+      // Its earlier versions go with it, and the images only they still showed.
+      await discardUnreferencedInlineImages(
+        [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
+      );
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
       if (isAwaitingDelivery(deletedPost)) {
         // Best-effort: the post is already gone either way — a stale job

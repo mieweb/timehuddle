@@ -10,6 +10,7 @@ import {
   searchPosts,
   starterConversation,
   shownBody,
+  postRevisions,
   keptAttachments,
   withTodayConversation,
   conversationThreadId,
@@ -1662,5 +1663,42 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     expect(reasonsFor({ threadBy: 'day', openThreadId: 'day:2026-11-11' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'session', openThreadId: 'session:s1' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'all', openThreadId: 'all:feed' })).toEqual([]);
+  });
+});
+
+describe('postRevisions', () => {
+  const photo = {
+    type: 'image' as const,
+    url: 'http://localhost:3100/uploads/a.png',
+    name: 'a.png',
+  } as HuddlePost['attachments'][number];
+
+  it('adds nothing for a post never edited or reconfirmed', () => {
+    expect(postRevisions(makePost({ id: 'p1' }))).toEqual({});
+    expect(postRevisions(makePost({ id: 'p1', revisions: [], reconfirmation: null }))).toEqual({});
+  });
+
+  it('shows earlier versions as their text was, without the photos the post carries', () => {
+    const post = makePost({
+      id: 'p1',
+      attachments: [photo],
+      revisions: [
+        { text: 'First take\n\n![a.png](/uploads/a.png)', time: '2026-12-18T10:00:00.000Z' },
+      ],
+    });
+    expect(postRevisions(post).revisions).toEqual([
+      { text: 'First take', time: '2026-12-18T10:00:00.000Z' },
+    ]);
+  });
+
+  it("passes the author's confirmation through", () => {
+    const reconfirmation = {
+      replyVersion: '2026-12-18T10:05:00.000Z',
+      time: '2026-12-18T11:00:00.000Z',
+      edits: [{ messageId: 'p0', editedAt: '2026-12-18T10:30:00.000Z' }],
+    };
+    expect(postRevisions(makePost({ id: 'p1', reconfirmation })).reconfirmation).toBe(
+      reconfirmation,
+    );
   });
 });
