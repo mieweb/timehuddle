@@ -378,6 +378,54 @@ describe('huddle post authoring over REST', () => {
     expect(res.ok).toBe(true);
   });
 
+  it('reconfirms a plan post finished with an in-place wrap-up at its send time', async () => {
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const asked = new Date(Date.now() - 4 * 60_000);
+    const sent = new Date(Date.now() - 3 * 60_000);
+    const questionEdited = new Date(Date.now() - 2 * 60_000);
+    const wrappedUp = new Date(Date.now() - 60_000);
+    const question = new ObjectId();
+    const plan = new ObjectId();
+    await posts.insertMany([
+      {
+        _id: question,
+        teamId,
+        userId: authorUserId,
+        content: { text: 'Question, edited', mentions: [] },
+        createdAt: asked,
+        updatedAt: questionEdited,
+      },
+      // Before #957 the wrap-up was written into the plan post: the feed shows
+      // it unedited, so SuperChat submits its send time as the reply version.
+      {
+        _id: plan,
+        teamId,
+        userId: authorUserId,
+        content: { text: 'Plan, then wrap-up', mentions: [] },
+        createdAt: sent,
+        updatedAt: wrappedUp,
+        wrapUpAt: wrappedUp,
+      },
+    ]);
+    const reconfirm = (replyVersion: Date) =>
+      wormhole(
+        'huddle.reconfirmPost',
+        {
+          postId: plan.toHexString(),
+          replyVersion: replyVersion.toISOString(),
+          edits: [{ messageId: question.toHexString(), editedAt: questionEdited.toISOString() }],
+        },
+        authorJwt,
+      );
+
+    expect((await reconfirm(wrappedUp)).ok).toBe(false);
+    expect((await reconfirm(sent)).ok).toBe(true);
+    const saved = await posts.findOne({ _id: plan });
+    expect(saved!.reconfirmation.replyVersion).toEqual(sent);
+    expect(saved!.updatedAt).toEqual(wrappedUp);
+  });
+
   it('records the version an attachment-only edit replaces, and leaves a save that changes nothing alone', async () => {
     const created = await wormhole<{ id: string }>(
       'huddle.createPost',
