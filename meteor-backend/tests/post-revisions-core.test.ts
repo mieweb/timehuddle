@@ -8,6 +8,7 @@ import {
   MAX_REVIEWED_EDITS,
   editUpdate,
   parseReviewedEdits,
+  postVersion,
   reconfirmationOut,
   revisionsOut,
 } from '../server/post-revisions-core';
@@ -17,43 +18,59 @@ const ID = '6b2562d67ccc292c882a7daa';
 const AT = new Date('2026-12-18T17:04:13.000Z');
 
 describe('editUpdate', () => {
-  it('adds the outgoing text to revisions only when the text changes', () => {
-    const [revisions] = editUpdate({ set: {}, text: 'new', reconfirmation: null });
-    const cond = revisions.$set.revisions.$cond;
-    expect(cond[0].$or[0]).toEqual({
-      $eq: [{ $ifNull: ['$content.text', ''] }, { $literal: 'new' }],
+  const base = { set: {}, text: 'new', editedAt: AT, metadataChanged: false, reconfirmEdits: [] };
+  const textChanged = { $ne: [{ $ifNull: ['$content.text', ''] }, { $literal: 'new' }] };
+
+  it('records the replaced version and moves updatedAt only when something changes', () => {
+    const [first] = editUpdate(base);
+    // Changed: the text differs, or the caller changed attachments/tickets.
+    expect(first.$set._editChanged).toEqual({ $or: [textChanged, false] });
+    expect(editUpdate({ ...base, metadataChanged: true })[0].$set._editChanged).toEqual({
+      $or: [textChanged, true],
     });
-    // Unchanged text (or a scheduled post not yet delivered) keeps the list as it was.
-    expect(cond[1]).toBe('$revisions');
-    // Changed text appends the version being replaced, stamped when it was first seen.
-    expect(cond[2].$concatArrays[1]).toEqual([
+    const [when, append, keep] = first.$set.revisions.$cond;
+    // Not while a scheduled post is still undelivered.
+    expect(when.$and[0]).toEqual(first.$set._editChanged);
+    expect(keep).toBe('$revisions');
+    // Stamped when that version was first seen.
+    expect(append.$concatArrays[1]).toEqual([
       {
         text: { $ifNull: ['$content.text', ''] },
         time: { $max: ['$updatedAt', '$deliveredAt', '$createdAt'] },
       },
     ]);
+    // A save that changes nothing leaves updatedAt, so no version time drifts.
+    expect(first.$set.updatedAt).toEqual({
+      $cond: [first.$set._editChanged, { $literal: AT }, '$updatedAt'],
+    });
   });
 
   it('writes every field as a literal, so text like "$x" is not a field path', () => {
-    const [, fields] = editUpdate({
-      set: { content: { text: '$price' }, updatedAt: AT },
-      text: '$price',
-      reconfirmation: null,
-    });
-    expect(fields.$set).toEqual({
-      content: { $literal: { text: '$price' } },
-      updatedAt: { $literal: AT },
-    });
+    const [, fields] = editUpdate({ ...base, set: { content: { text: '$price' } }, text: '$price' });
+    expect(fields.$set).toEqual({ content: { $literal: { text: '$price' } } });
   });
 
-  it('sets a new confirmation, or clears one the edit made stale', () => {
-    const review = { replyVersion: AT, time: AT, edits: [{ messageId: ID, editedAt: AT }] };
-    expect(editUpdate({ set: {}, text: 'x', reconfirmation: review })[2]).toEqual({
-      $set: { reconfirmation: { $literal: review } },
+  it('confirms the new version with reviewed edits, else clears a confirmation a change made stale', () => {
+    const edits = [{ messageId: ID, editedAt: AT }];
+    const confirmed = editUpdate({ ...base, reconfirmEdits: edits })[2].$set.reconfirmation;
+    expect(confirmed.time).toEqual({ $literal: AT });
+    expect(confirmed.edits).toEqual({ $literal: edits });
+    expect(confirmed.replyVersion.$cond[1]).toBe('$updatedAt');
+    expect(editUpdate(base)[2].$set.reconfirmation).toEqual({
+      $cond: ['$_editChanged', '$$REMOVE', '$reconfirmation'],
     });
-    expect(editUpdate({ set: {}, text: 'x', reconfirmation: null })[2]).toEqual({
-      $unset: 'reconfirmation',
-    });
+    expect(editUpdate(base).at(-1)).toEqual({ $unset: '_editChanged' });
+  });
+});
+
+describe('postVersion', () => {
+  const sent = new Date('2026-12-18T10:00:00.000Z');
+  it('is the last edit, or when the post went out', () => {
+    expect(postVersion({ createdAt: sent, updatedAt: sent })).toEqual(sent);
+    expect(postVersion({ createdAt: sent, updatedAt: AT })).toEqual(AT);
+    expect(postVersion({ createdAt: sent })).toEqual(sent);
+    // A scheduled post goes out when it is delivered.
+    expect(postVersion({ createdAt: sent, updatedAt: sent, deliverAt: AT, deliveredAt: AT })).toEqual(AT);
   });
 });
 

@@ -1820,12 +1820,17 @@ export default function Huddle() {
 
   // "Reconfirm" on one of my posts flagged after an earlier post was edited.
   // Rejects on failure, so SuperChat shows the reconfirm as failed and offers a retry.
+  // Refreshes either way: a refusal usually means the post changed elsewhere,
+  // and the retry should start from what it says now.
   async function handleMessageReconfirmed(
     messageId: string,
     review: { replyVersion: string | Date; edits: HuddleReviewedEdit[] },
   ) {
-    await huddleApi.reconfirmPost(messageId, review);
-    await refreshActiveScope();
+    try {
+      await huddleApi.reconfirmPost(messageId, review);
+    } finally {
+      await refreshActiveScope();
+    }
   }
 
   return (

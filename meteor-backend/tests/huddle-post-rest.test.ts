@@ -229,6 +229,78 @@ describe('huddle post authoring over REST', () => {
       authorJwt,
     );
     expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
+
+    // A late request for the version before that edit is refused, not written.
+    const stale = await wormhole(
+      'huddle.reconfirmPost',
+      { postId: reply, replyVersion: before!.createdAt.toISOString(), edits },
+      authorJwt,
+    );
+    expect(stale.ok).toBe(false);
+    expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
+  });
+
+  it('reconfirms against a legacy post whose teamId is stored as an ObjectId', async () => {
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const sent = new Date(Date.now() - 60_000);
+    const edited = new Date(Date.now() - 30_000);
+    const legacy = new ObjectId();
+    await posts.insertOne({
+      _id: legacy,
+      teamId: new ObjectId(teamId),
+      userId: authorUserId,
+      content: { text: 'Legacy question', mentions: [] },
+      createdAt: sent,
+      updatedAt: edited,
+    });
+    const reply = (
+      await wormhole<{ id: string }>(
+        'huddle.createPost',
+        { teamId, content: { text: 'Answer', mentions: [] }, postDate: todayString() },
+        authorJwt,
+      )
+    ).result.id;
+    const created = await posts.findOne({ _id: new ObjectId(reply) });
+    const res = await wormhole(
+      'huddle.reconfirmPost',
+      {
+        postId: reply,
+        replyVersion: created!.createdAt.toISOString(),
+        edits: [{ messageId: legacy.toHexString(), editedAt: edited.toISOString() }],
+      },
+      authorJwt,
+    );
+    expect(res.ok).toBe(true);
+  });
+
+  it('records the version an attachment-only edit replaces, and leaves a save that changes nothing alone', async () => {
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      { teamId, content: { text: 'Same words', mentions: [] }, postDate: todayString() },
+      authorJwt,
+    );
+    const postId = created.result.id;
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const sent = await posts.findOne({ _id: new ObjectId(postId) });
+
+    await wormhole(
+      'huddle.updatePost',
+      { postId, content: { text: 'Same words', mentions: [] } },
+      authorJwt,
+    );
+    const unchanged = await posts.findOne({ _id: new ObjectId(postId) });
+    expect(unchanged!.updatedAt).toEqual(sent!.updatedAt);
+    expect(unchanged!.revisions).toBeUndefined();
+
+    await wormhole(
+      'huddle.updatePost',
+      { postId, content: { text: 'Same words', mentions: [] }, ticketIds: [] },
+      authorJwt,
+    );
+    const retagged = await posts.findOne({ _id: new ObjectId(postId) });
+    expect(retagged!.revisions).toEqual([{ text: 'Same words', time: sent!.createdAt }]);
   });
 
   it('stores a pasted inline image as media instead of base64 in the post', async () => {

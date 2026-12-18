@@ -17,7 +17,13 @@ import {
 } from './uploads';
 import { removeVideoArtifacts } from './pulsevault';
 import { discardUnreferencedInlineImages, externalizeInlineImages } from './inline-images';
-import { editUpdate, parseReviewedEdits, reconfirmationOut, revisionsOut } from './post-revisions-core';
+import {
+  editUpdate,
+  parseReviewedEdits,
+  postVersion,
+  reconfirmationOut,
+  revisionsOut,
+} from './post-revisions-core';
 import { createNotification } from './notify-core';
 import { GROUP_MENTIONS, deliverScheduledPost, huddlePostUrl, notifyPostRecipients } from './huddle-delivery';
 import {
@@ -1482,12 +1488,14 @@ Meteor.methods({
             ...(postAttachments !== undefined ? { attachments: postAttachments } : {}),
             ...(postTicketIds !== undefined ? { ticketIds: postTicketIds } : {}),
             ...(wrapUp === true ? { wrapUpAt: editedAt } : {}),
-            updatedAt: editedAt,
           },
-          reconfirmation:
-            reviewedEdits.length && post.userId === identity.userId
-              ? { replyVersion: editedAt, time: editedAt, edits: reviewedEdits }
-              : null,
+          editedAt,
+          // The editor sends attachments and tickets only when they change.
+          metadataChanged:
+            postAttachments !== undefined || postTicketIds !== undefined || wrapUp === true,
+          // Only the author can confirm their own post; an admin's edit just
+          // clears a confirmation it made stale.
+          reconfirmEdits: post.userId === identity.userId ? reviewedEdits : [],
         }),
         { returnDocument: 'before' },
       );
@@ -1530,30 +1538,40 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'replyVersion and edits are required');
     }
 
-    const post = await rawDb()
-      .collection('huddlePosts')
-      .findOne({ _id: toId(postId) }, { projection: { userId: 1, teamId: 1 } });
+    const posts = rawDb().collection('huddlePosts');
+    const post = await posts.findOne(
+      { _id: toId(postId) },
+      { projection: { userId: 1, teamId: 1, createdAt: 1, updatedAt: 1, deliverAt: 1, deliveredAt: 1 } },
+    );
     if (!post) {
       throw new Meteor.Error('not-found', 'Post not found');
     }
     if (post.userId !== identity.userId) {
       throw new Meteor.Error('forbidden', 'Only the author can reconfirm a post');
     }
-    // Only posts of the reply's own team can be the ones it was reviewed against.
+    // A request for a version the post has since moved past (an edit from
+    // another tab) must not replace that version's own confirmation.
+    const stale = () =>
+      new Meteor.Error('conflict', 'This post changed since you reviewed it. Review it again.');
+    if (postVersion(post).getTime() !== version.getTime()) throw stale();
+    // Only posts of the reply's own team can be the ones it was reviewed
+    // against. Legacy posts store teamId as an ObjectId: match both forms.
+    const teamId = String(post.teamId);
     const reviewedIds = [...new Set(reviewed.map((edit) => edit.messageId))];
-    const sameTeam = await rawDb()
-      .collection('huddlePosts')
-      .countDocuments({ _id: { $in: reviewedIds.map(toId) }, teamId: post.teamId });
+    const sameTeam = await posts.countDocuments({
+      _id: { $in: reviewedIds.map(toId) },
+      teamId: { $in: [teamId, toId(teamId)] },
+    });
     if (sameTeam !== reviewedIds.length) {
       throw new Meteor.Error('bad-request', 'Reviewed posts must be in the same team');
     }
 
-    await rawDb()
-      .collection('huddlePosts')
-      .updateOne(
-        { _id: post._id },
-        { $set: { reconfirmation: { replyVersion: version, time: new Date(), edits: reviewed } } },
-      );
+    // Written only if the post is still at the version just checked.
+    const { matchedCount } = await posts.updateOne(
+      { _id: post._id, updatedAt: post.updatedAt ?? null, deliveredAt: post.deliveredAt ?? null },
+      { $set: { reconfirmation: { replyVersion: version, time: new Date(), edits: reviewed } } },
+    );
+    if (matchedCount === 0) throw stale();
     return { id: postId };
   },
 

@@ -21,48 +21,88 @@ const toDate = (value) => {
 const iso = (value) => (value instanceof Date ? value.toISOString() : String(value));
 
 /**
- * The update an edit runs, as a pipeline so the outgoing text joins
- * `revisions` in the same write that replaces it: a concurrent edit can't
- * slip between the read and the write and lose a version. `set` is the
- * fields to write; every value goes in as a literal, so text such as `$x`
- * is never read as a field path. An edit that keeps the text (tickets or
- * attachments only) adds no version. `reconfirmation` is the reply's new
- * confirmation, or null to clear one the edit made stale.
+ * A post's current version, as SuperChat reads it: its last edit, or when it
+ * went out if never edited (a scheduled post's delivery, else its creation).
+ * A reconfirmation names this version; the client derives the same value
+ * (superChatFeed: `editedAt ?? time`).
  */
-export function editUpdate({ set, text, reconfirmation }) {
+export function postVersion(post) {
+  const time = (value) => new Date(value).getTime();
+  if (post.updatedAt && time(post.updatedAt) !== time(post.createdAt)) {
+    return new Date(post.updatedAt);
+  }
+  return new Date(post.deliveredAt ?? post.deliverAt ?? post.createdAt);
+}
+
+/** postVersion as an aggregation expression, read after the edit's writes. */
+const VERSION_EXPR = {
+  $cond: [
+    { $ne: ['$updatedAt', '$createdAt'] },
+    '$updatedAt',
+    { $ifNull: ['$deliveredAt', { $ifNull: ['$deliverAt', '$createdAt'] }] },
+  ],
+};
+
+/**
+ * The update an edit runs, as a pipeline so the outgoing version joins
+ * `revisions` in the same write that replaces it: a concurrent edit can't
+ * slip between the read and the write and lose a version.
+ *
+ * Every save that changes the post, its text or only its attachments,
+ * tickets or wrap-up (`metadataChanged`), records the version it replaces,
+ * as SuperChat's own `applyMessageEdit` does, and moves `updatedAt` to
+ * `editedAt`. A save that changes nothing touches neither. So each
+ * version's time stays the time it appeared: no save moves `updatedAt`
+ * without leaving the version before it in the history.
+ *
+ * `set` is the fields to write (not `updatedAt`); every value goes in as a
+ * literal, so text such as `$x` is never read as a field path.
+ * `reconfirmEdits` are the earlier posts' versions the author reviewed, which
+ * confirm this post's new version; without them, a change clears any
+ * confirmation it made stale.
+ */
+export function editUpdate({ set, text, editedAt, metadataChanged, reconfirmEdits }) {
   const currentText = { $ifNull: ['$content.text', ''] };
-  const literals = Object.fromEntries(
-    Object.entries(set).map(([key, value]) => [key, { $literal: value }]),
-  );
+  const changed = { $or: [{ $ne: [currentText, { $literal: text }] }, metadataChanged === true] };
   // A scheduled post nobody has received yet has no version anyone saw.
   const undelivered = {
     $and: [{ $gt: ['$deliverAt', null] }, { $not: [{ $gt: ['$deliveredAt', null] }] }],
   };
+  const literals = Object.fromEntries(
+    Object.entries(set).map(([key, value]) => [key, { $literal: value }]),
+  );
   return [
     {
       $set: {
+        _editChanged: changed,
         revisions: {
           $cond: [
-            { $or: [{ $eq: [currentText, { $literal: text }] }, undelivered] },
-            '$revisions',
+            { $and: [changed, { $not: [undelivered] }] },
             {
               $concatArrays: [
                 { $ifNull: ['$revisions', []] },
-                // When this wording was first seen: its last edit, or when the
+                // When this version was first seen: its last edit, or when the
                 // post went out (a scheduled post's delivery, else its creation),
                 // whichever is later. The original's time is the post's send
                 // time, which is how the history tells it apart.
                 [{ text: currentText, time: { $max: ['$updatedAt', '$deliveredAt', '$createdAt'] } }],
               ],
             },
+            '$revisions',
           ],
         },
+        updatedAt: { $cond: [changed, { $literal: editedAt }, '$updatedAt'] },
       },
     },
     { $set: literals },
-    reconfirmation
-      ? { $set: { reconfirmation: { $literal: reconfirmation } } }
-      : { $unset: 'reconfirmation' },
+    {
+      $set: {
+        reconfirmation: reconfirmEdits?.length
+          ? { replyVersion: VERSION_EXPR, time: { $literal: editedAt }, edits: { $literal: reconfirmEdits } }
+          : { $cond: ['$_editChanged', '$$REMOVE', '$reconfirmation'] },
+      },
+    },
+    { $unset: '_editChanged' },
   ];
 }
 
