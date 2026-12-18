@@ -18,6 +18,23 @@ export function uploadUrlsIn(text) {
   return [...new Set(text.match(MEDIA_URL) ?? [])];
 }
 
+/** How many upload paths one pattern of uploadPathPatterns names. */
+const PATHS_PER_PATTERN = 200;
+
+/**
+ * Regular expressions that together match text naming any of `paths` (upload
+ * paths, as uploadUrlsIn gives them), in groups, so a user with many uploads
+ * never builds one huge pattern.
+ */
+export function uploadPathPatterns(paths) {
+  const literal = (path) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [];
+  for (let i = 0; i < paths.length; i += PATHS_PER_PATTERN) {
+    patterns.push(paths.slice(i, i + PATHS_PER_PATTERN).map(literal).join('|'));
+  }
+  return patterns;
+}
+
 /**
  * The ids someone else's post may take a user's media items (`items`) from
  * them by: each item's own `_id` (an upload an admin's edit added to the

@@ -2090,6 +2090,16 @@ Meteor.startup(async () => {
     },
   };
 
+  // Versions of earlier posts a reply's author reviewed (post-revisions-core).
+  const reviewedEditsSchema = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: { messageId: { type: 'string' }, editedAt: { type: 'string' } },
+      required: ['messageId', 'editedAt'],
+    },
+  };
+
   const huddlePostContentSchema = {
     type: 'object',
     properties: {
@@ -2263,8 +2273,28 @@ Meteor.startup(async () => {
         ticketIds: { type: 'array', items: { type: 'string' } },
         // Deprecated: an older client's single ticket; `null` clears them.
         ticketId: { type: ['string', 'null'] },
+        // Versions of earlier posts the author reviewed: saving confirms the post against them.
+        reconfirmEdits: reviewedEditsSchema,
       },
       required: ['postId', 'content'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' } },
+    },
+  });
+
+  Wormhole.expose('huddle.reconfirmPost', {
+    description: "Confirm one's own post still stands after earlier posts were edited",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        postId: { type: 'string' },
+        // The post's version being confirmed: its edit time, or its send time.
+        replyVersion: { type: 'string' },
+        edits: reviewedEditsSchema,
+      },
+      required: ['postId', 'replyVersion', 'edits'],
     },
     outputSchema: {
       type: 'object',

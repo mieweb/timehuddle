@@ -176,6 +176,353 @@ describe('huddle post authoring over REST', () => {
     expect(post!.content.text).toBe('After edit');
   });
 
+  it('keeps the earlier wording of an edited post, and lets its author reconfirm a later one', async () => {
+    const create = (text: string) =>
+      wormhole<{ id: string }>(
+        'huddle.createPost',
+        { teamId, content: { text, mentions: [] }, postDate: todayString() },
+        authorJwt,
+      );
+    const question = (await create('Coffee at 3?')).result.id;
+    const reply = (await create('Yes!')).result.id;
+
+    const edited = await wormhole(
+      'huddle.updatePost',
+      { postId: question, content: { text: 'Cheeseburger at 3?', mentions: [] } },
+      authorJwt,
+    );
+    expect(edited.ok).toBe(true);
+
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const after = await posts.findOne({ _id: new ObjectId(question) });
+    expect(after!.revisions).toEqual([{ text: 'Coffee at 3?', time: after!.createdAt }]);
+    const edits = [{ messageId: question, editedAt: after!.updatedAt.toISOString() }];
+
+    // Only the reply's author can reconfirm it.
+    const outsider = await wormhole(
+      'huddle.reconfirmPost',
+      { postId: reply, replyVersion: new Date().toISOString(), edits },
+      outsiderJwt,
+    );
+    expect(outsider.ok).toBe(false);
+
+    const before = await posts.findOne({ _id: new ObjectId(reply) });
+    const confirmed = await wormhole(
+      'huddle.reconfirmPost',
+      { postId: reply, replyVersion: before!.createdAt.toISOString(), edits },
+      authorJwt,
+    );
+    expect(confirmed.ok).toBe(true);
+    const reconfirmed = await posts.findOne({ _id: new ObjectId(reply) });
+    expect(reconfirmed!.reconfirmation).toMatchObject({
+      replyVersion: before!.createdAt,
+      edits: [{ messageId: question, editedAt: after!.updatedAt }],
+    });
+    // Its wording didn't change, so it must not read as edited.
+    expect(reconfirmed!.updatedAt).toEqual(before!.updatedAt);
+
+    // Editing the reply makes that confirmation stale: it goes.
+    await wormhole(
+      'huddle.updatePost',
+      { postId: reply, content: { text: 'Yes, still!', mentions: [] } },
+      authorJwt,
+    );
+    expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
+
+    // Saving it with the edits the author reviewed confirms its new version,
+    // stamped no earlier than that version.
+    await wormhole(
+      'huddle.updatePost',
+      { postId: reply, content: { text: 'Yes, really!', mentions: [] }, reconfirmEdits: edits },
+      authorJwt,
+    );
+    const saved = await posts.findOne({ _id: new ObjectId(reply) });
+    expect(saved!.reconfirmation.replyVersion).toEqual(saved!.updatedAt);
+    expect(saved!.reconfirmation.time.getTime()).toBeGreaterThanOrEqual(saved!.updatedAt.getTime());
+    await wormhole(
+      'huddle.updatePost',
+      { postId: reply, content: { text: 'Yes, still!', mentions: [] } },
+      authorJwt,
+    );
+
+    // A late request for the version before that edit is refused, not written.
+    const stale = await wormhole(
+      'huddle.reconfirmPost',
+      { postId: reply, replyVersion: before!.createdAt.toISOString(), edits },
+      authorJwt,
+    );
+    expect(stale.ok).toBe(false);
+    expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
+  });
+
+  it("leaves a post's edit version alone when it is liked or commented on", async () => {
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      { teamId, content: { text: 'Like me', mentions: [] }, postDate: todayString() },
+      authorJwt,
+    );
+    const postId = created.result.id;
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const before = await posts.findOne({ _id: new ObjectId(postId) });
+
+    const ddp = new DDPConnection(METEOR_URL.replace(/^http/, 'ws') + '/websocket');
+    try {
+      await ddp.connect();
+      await ddp.login(AUTHOR.email, AUTHOR.password);
+      await ddp.call('huddle.toggleLike', [{ postId }]);
+      const comment = (await ddp.call('huddle.addComment', [
+        { postId, content: 'Nice', mentions: [] },
+      ])) as { id?: string; _id?: string };
+      const commentId = comment?.id ?? comment?._id;
+      if (commentId) await ddp.call('huddle.deleteComment', [{ commentId }]);
+    } finally {
+      ddp.close();
+    }
+
+    const after = await posts.findOne({ _id: new ObjectId(postId) });
+    expect(after!.likes).toEqual([authorUserId]);
+    expect(after!.updatedAt).toEqual(before!.updatedAt);
+  });
+
+  it('merges confirmations of the same reply version instead of replacing them', async () => {
+    const create = (text: string) =>
+      wormhole<{ id: string }>(
+        'huddle.createPost',
+        { teamId, content: { text, mentions: [] }, postDate: todayString() },
+        authorJwt,
+      );
+    const first = (await create('First question')).result.id;
+    const second = (await create('Second question')).result.id;
+    const reply = (await create('One answer')).result.id;
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const sent = (await posts.findOne({ _id: new ObjectId(reply) }))!.createdAt.toISOString();
+    const older = new Date(Date.now() - 60_000);
+    const newer = new Date(Date.now() - 30_000);
+    const reconfirm = (edits: { messageId: string; editedAt: Date }[]) =>
+      wormhole(
+        'huddle.reconfirmPost',
+        {
+          postId: reply,
+          replyVersion: sent,
+          edits: edits.map((edit) => ({ ...edit, editedAt: edit.editedAt.toISOString() })),
+        },
+        authorJwt,
+      );
+
+    expect((await reconfirm([{ messageId: first, editedAt: newer }])).ok).toBe(true);
+    // As if that write had been stamped later than the next request's clock
+    // read (requests landing out of order).
+    const ahead = new Date(Date.now() + 60_000);
+    await posts.updateOne({ _id: new ObjectId(reply) }, { $set: { 'reconfirmation.time': ahead } });
+    // A delayed request from another grouping: an older review of the first
+    // post, and the second post, which the stored confirmation doesn't name.
+    expect(
+      (
+        await reconfirm([
+          { messageId: first, editedAt: older },
+          { messageId: second, editedAt: older },
+        ])
+      ).ok,
+    ).toBe(true);
+    const merged = await posts.findOne({ _id: new ObjectId(reply) });
+    expect(merged!.reconfirmation.replyVersion.toISOString()).toBe(sent);
+    // Never earlier than the confirmation it merged with.
+    expect(merged!.reconfirmation.time).toEqual(new Date(ahead.getTime() + 1));
+    expect(merged!.reconfirmation.edits).toEqual([
+      { messageId: first, editedAt: newer },
+      { messageId: second, editedAt: older },
+    ]);
+
+    // A newer review of a post it names takes that post's place.
+    expect((await reconfirm([{ messageId: second, editedAt: newer }])).ok).toBe(true);
+    expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation.edits).toEqual([
+      { messageId: first, editedAt: newer },
+      { messageId: second, editedAt: newer },
+    ]);
+  });
+
+  it('reconfirms against a legacy post whose teamId is stored as an ObjectId', async () => {
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const sent = new Date(Date.now() - 60_000);
+    const edited = new Date(Date.now() - 30_000);
+    const legacy = new ObjectId();
+    await posts.insertOne({
+      _id: legacy,
+      teamId: new ObjectId(teamId),
+      userId: authorUserId,
+      content: { text: 'Legacy question', mentions: [] },
+      createdAt: sent,
+      updatedAt: edited,
+    });
+    const reply = (
+      await wormhole<{ id: string }>(
+        'huddle.createPost',
+        { teamId, content: { text: 'Answer', mentions: [] }, postDate: todayString() },
+        authorJwt,
+      )
+    ).result.id;
+    const created = await posts.findOne({ _id: new ObjectId(reply) });
+    const res = await wormhole(
+      'huddle.reconfirmPost',
+      {
+        postId: reply,
+        replyVersion: created!.createdAt.toISOString(),
+        edits: [{ messageId: legacy.toHexString(), editedAt: edited.toISOString() }],
+      },
+      authorJwt,
+    );
+    expect(res.ok).toBe(true);
+  });
+
+  it('records the version an attachment-only edit replaces, and leaves a save that changes nothing alone', async () => {
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      { teamId, content: { text: 'Same words', mentions: [] }, postDate: todayString() },
+      authorJwt,
+    );
+    const postId = created.result.id;
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const sent = await posts.findOne({ _id: new ObjectId(postId) });
+
+    await wormhole(
+      'huddle.updatePost',
+      { postId, content: { text: 'Same words', mentions: [] } },
+      authorJwt,
+    );
+    const unchanged = await posts.findOne({ _id: new ObjectId(postId) });
+    expect(unchanged!.updatedAt).toEqual(sent!.updatedAt);
+    expect(unchanged!.revisions).toBeUndefined();
+
+    await wormhole(
+      'huddle.updatePost',
+      { postId, content: { text: 'Same words', mentions: [] }, ticketIds: [] },
+      authorJwt,
+    );
+    const retagged = await posts.findOne({ _id: new ObjectId(postId) });
+    expect(retagged!.revisions).toEqual([{ text: 'Same words', time: sent!.createdAt }]);
+  });
+
+  it("keeps an upload an edit took off for the post's history, and marks it to go when the post is deleted", async () => {
+    const db = await getDb();
+    const mediaId = new ObjectId();
+    const url = `/uploads/media/${mediaId.toHexString()}.png`;
+    await db.collection('mediaitems').insertOne({
+      _id: mediaId,
+      userId: authorUserId,
+      url,
+      mimeType: 'image/png',
+      size: 70,
+      createdAt: new Date(),
+    });
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      {
+        teamId,
+        content: { text: `Before: ![shot](${url})`, mentions: [] },
+        attachments: [{ mediaId: mediaId.toHexString(), type: 'image', url }],
+        postDate: todayString(),
+      },
+      authorJwt,
+    );
+    expect(created.ok).toBe(true);
+
+    const edited = await wormhole(
+      'huddle.updatePost',
+      { postId: created.result.id, content: { text: 'After: no picture', mentions: [] }, attachments: [] },
+      authorJwt,
+    );
+    expect(edited.ok).toBe(true);
+    // Its earlier version still shows it.
+    expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeUndefined();
+    // ...to the post's audience only: it stays out of the author's media library.
+    const library = await wormhole<{ items: { id: string }[] }>('media.list', {}, authorJwt);
+    expect(library.ok).toBe(true);
+    expect(library.result.items.map((item) => item.id)).not.toContain(mediaId.toHexString());
+
+    await deletePostViaDdp(created.result.id);
+    expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeInstanceOf(Date);
+  });
+
+  it("keeps another user's upload in a post's history out of that user's library", async () => {
+    // An admin's upload to the author's post, which an edit has since taken
+    // off: only the post's history shows it now.
+    const db = await getDb();
+    const outsiderUserId = String(
+      (await db.collection('users').findOne({ 'emails.address': OUTSIDER.email }))!._id,
+    );
+    const mediaId = new ObjectId();
+    const url = `/uploads/media/${mediaId.toHexString()}.png`;
+    await db.collection('mediaitems').insertOne({
+      _id: mediaId,
+      userId: outsiderUserId,
+      url,
+      type: 'image',
+      mimeType: 'image/png',
+      size: 70,
+      createdAt: new Date(),
+      uploadedAt: new Date(),
+    });
+    const listed = async () => {
+      const library = await wormhole<{ items: { id: string }[] }>('media.list', {}, outsiderJwt);
+      expect(library.ok).toBe(true);
+      return library.result.items.map((item) => item.id);
+    };
+    expect(await listed()).toContain(mediaId.toHexString());
+
+    const postId = new ObjectId();
+    const sent = new Date(Date.now() - 60_000);
+    await db.collection('huddlePosts').insertOne({
+      _id: postId,
+      teamId,
+      userId: authorUserId,
+      content: { text: 'Picture removed', mentions: [] },
+      revisions: [{ text: `Admin added: ![shot](${url})`, time: sent }],
+      createdAt: sent,
+      updatedAt: new Date(),
+    });
+    try {
+      expect(await listed()).not.toContain(mediaId.toHexString());
+    } finally {
+      await db.collection('huddlePosts').deleteOne({ _id: postId });
+      await db.collection('mediaitems').deleteOne({ _id: mediaId });
+    }
+  });
+
+  it("marks an image pasted in an edit, then edited out, to go with the post's delete", async () => {
+    const db = await getDb();
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      { teamId, content: { text: 'No picture yet', mentions: [] }, postDate: todayString() },
+      authorJwt,
+    );
+    const postId = created.result.id;
+    await wormhole(
+      'huddle.updatePost',
+      {
+        postId,
+        content: { text: `Pasted: ![p](data:image/png;base64,${TINY_PNG_BASE64})`, mentions: [] },
+      },
+      authorJwt,
+    );
+    const withImage = await db.collection('huddlePosts').findOne({ _id: new ObjectId(postId) });
+    const [, url] = withImage!.content.text.match(/!\[p\]\((\/uploads\/media\/[^)]+)\)/)!;
+    // Stored as the editor's, who need not be the author (an admin's edit).
+    await db.collection('mediaitems').updateOne({ url }, { $set: { userId: 'some-admin' } });
+    await wormhole(
+      'huddle.updatePost',
+      { postId, content: { text: 'Picture removed', mentions: [] } },
+      authorJwt,
+    );
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeUndefined();
+    await deletePostViaDdp(postId);
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
+  });
+
   it('stores a pasted inline image as media instead of base64 in the post', async () => {
     const res = await wormhole<{ id: string }>(
       'huddle.createPost',
@@ -210,6 +557,9 @@ describe('huddle post authoring over REST', () => {
       authorJwt,
     );
     expect(updated.ok).toBe(true);
+    // The post's history still shows it, so the edit keeps it.
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeUndefined();
+    await deletePostViaDdp(res.result.id);
     // Marked for the sweep, which deletes it once the grace period is over.
     expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
   });
@@ -255,8 +605,11 @@ describe('huddle post authoring over REST', () => {
     };
     await db.collection('inlineImageBackups').insertOne(backup);
     await deletePostViaDdp(reference.result.id);
-    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
     expect(await db.collection('inlineImageBackups').findOne({ _id: backup._id })).toBeNull();
+    // The edited post's history still shows it, until that post goes too.
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeUndefined();
+    await deletePostViaDdp(created.result.id);
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
   });
 
   it('stores each supported format, keeps the text around it, and leaves the rest inline', async () => {

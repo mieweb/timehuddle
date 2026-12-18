@@ -156,6 +156,7 @@ import {
   resolveMediaUrl,
   type HuddleConversation,
   type HuddlePost,
+  type HuddleReviewedEdit,
 } from '@lib/api';
 import { getDdpClient, useLiveClockEvents } from '@lib/ddp';
 import { useRefresh } from '@lib/RefreshContext';
@@ -543,6 +544,8 @@ export default function Huddle() {
   // merged) so an edit or delete that happened while DDP was disconnected is
   // reflected, and a post absent from a later snapshot doesn't linger forever.
   const restPostsRef = useRef<Map<string, HuddlePost>>(new Map());
+  // Reconfirms still in flight (handleMessageReconfirmed).
+  const pendingReconfirmsRef = useRef(0);
 
   // Build the feed from the DDP cache plus any pending overlay posts. Lifted to
   // component scope so posting and pull-to-refresh can trigger an immediate
@@ -603,6 +606,19 @@ export default function Huddle() {
             merged.timer.startTime === restPost.timer.startTime))
       ) {
         byId.set(id, { ...merged, timer: restPost.timer });
+      }
+      // Reconfirming doesn't touch the post's updatedAt either (its wording is
+      // unchanged): keep whichever confirmation of this same version is the
+      // later one. An edit since clears it, and must not get it back.
+      const current = byId.get(id)!;
+      if (
+        restPost.reconfirmation &&
+        restPost.updatedAt === current.updatedAt &&
+        (!current.reconfirmation ||
+          new Date(restPost.reconfirmation.time).getTime() >
+            new Date(current.reconfirmation.time).getTime())
+      ) {
+        byId.set(id, { ...current, reconfirmation: restPost.reconfirmation });
       }
     }
     const teamPosts = [...byId.values()].sort(
@@ -1749,7 +1765,11 @@ export default function Huddle() {
   async function handleMessageEdited(
     messageId: string,
     text: string,
-    edits: { removedMedia: string[]; removedFiles: string[] },
+    edits: {
+      removedMedia: string[];
+      removedFiles: string[];
+      reconfirmEdits?: HuddleReviewedEdit[];
+    },
   ) {
     const post = activePosts.find((p) => p.id === messageId);
     if (!post) return;
@@ -1782,8 +1802,13 @@ export default function Huddle() {
       await huddleApi.updatePost(
         messageId,
         { text: body, mentions: editedMentions, groupMentions: detectGroupMentions(body) },
-        attachments || ticketsChanged
-          ? { ...(attachments && { attachments }), ...(ticketsChanged && { ticketIds }) }
+        attachments || ticketsChanged || edits.reconfirmEdits?.length
+          ? {
+              ...(attachments && { attachments }),
+              ...(ticketsChanged && { ticketIds }),
+              // Earlier posts' edits in view when the author began: saving confirms against them.
+              ...(edits.reconfirmEdits?.length && { reconfirmEdits: edits.reconfirmEdits }),
+            }
           : undefined,
       );
       // REST refresh too: with the DDP socket down (mobile, backgrounded) the
@@ -1792,6 +1817,25 @@ export default function Huddle() {
     } catch (err) {
       console.error('[Huddle] Failed to save edit:', err);
       setInboxError(composerErrorMessage(err, 'Failed to save the edit. Please try again.'));
+    }
+  }
+
+  // "Reconfirm" on one of my posts flagged after an earlier post was edited.
+  // Rejects on failure, so SuperChat shows the reconfirm as failed and offers a retry.
+  // Refreshes either way: a refusal usually means the post changed elsewhere,
+  // and the retry should start from what it says now. "Reconfirm all" calls
+  // this for every flagged post at once, so only the last to settle refreshes:
+  // one feed read for the batch, not one per post.
+  async function handleMessageReconfirmed(
+    messageId: string,
+    review: { replyVersion: string | Date; edits: HuddleReviewedEdit[] },
+  ) {
+    pendingReconfirmsRef.current += 1;
+    try {
+      await huddleApi.reconfirmPost(messageId, review);
+    } finally {
+      pendingReconfirmsRef.current -= 1;
+      if (pendingReconfirmsRef.current === 0) await refreshActiveScope();
     }
   }
 
@@ -2022,9 +2066,10 @@ export default function Huddle() {
                         onMessageSent={(text, { conversation, attachments, sendOption }) =>
                           handleMessageSent(text, attachments, conversation.id, sendOption)
                         }
-                        onMessageEdited={(messageId, text, { removedMedia, removedFiles }) =>
-                          void handleMessageEdited(messageId, text, { removedMedia, removedFiles })
+                        onMessageEdited={(messageId, text, edits) =>
+                          void handleMessageEdited(messageId, text, edits)
                         }
+                        onMessageReconfirmed={handleMessageReconfirmed}
                         composerProps={{
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',

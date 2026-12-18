@@ -119,6 +119,8 @@ export function uploadUseQueries({ mediaId, url }) {
           ...(mediaId ? [{ 'attachments.mediaId': mediaId }] : []),
           { 'attachments.url': atUrl },
           { 'content.text': { $regex: literally(url) } },
+          // An earlier version of an edited post still shows it in its history.
+          { 'revisions.text': { $regex: literally(url) } },
         ],
       },
     },

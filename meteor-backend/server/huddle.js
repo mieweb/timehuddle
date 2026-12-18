@@ -16,7 +16,16 @@ import {
   removeMediaFile,
 } from './uploads';
 import { removeVideoArtifacts } from './pulsevault';
+import { uploadUrlsIn } from './media-library-core';
 import { discardUnreferencedInlineImages, externalizeInlineImages } from './inline-images';
+import {
+  editUpdate,
+  parseReviewedEdits,
+  postVersion,
+  reconfirmUpdate,
+  reconfirmationOut,
+  revisionsOut,
+} from './post-revisions-core';
 import { createNotification } from './notify-core';
 import { GROUP_MENTIONS, deliverScheduledPost, huddlePostUrl, notifyPostRecipients } from './huddle-delivery';
 import {
@@ -370,6 +379,9 @@ async function enrichPost(post) {
     deliverAt: post.deliverAt ? new Date(post.deliverAt).toISOString() : undefined,
     deliveredAt: post.deliveredAt ? new Date(post.deliveredAt).toISOString() : undefined,
     scheduleVersion: post.scheduleVersion ?? 0,
+    // Earlier wording and the author's confirmations after others' edits.
+    revisions: revisionsOut(post),
+    reconfirmation: reconfirmationOut(post),
     createdAt: post.createdAt instanceof Date ? post.createdAt.toISOString() : String(post.createdAt),
     updatedAt: post.updatedAt instanceof Date ? post.updatedAt.toISOString() : String(post.updatedAt ?? post.createdAt),
   };
@@ -794,6 +806,27 @@ async function discardUnusedUploads(attachments, authorId) {
     await discardUnusedMedia(items);
   } catch (err) {
     console.error('[huddle] failed to clean up a post\'s unused uploads:', err);
+  }
+}
+
+/**
+ * The author's uploads a deleted post's earlier versions still showed, pasted
+ * or uploaded: an edit that took one off kept it for the history
+ * (uploadUseQueries reads `revisions.text`), so the post's delete is when it
+ * goes. Same rules as discardUnusedUploads: only the author's, only when
+ * nothing else uses them, and best-effort.
+ */
+async function discardRevisionUploads(post) {
+  try {
+    const urls = [...new Set((post.revisions ?? []).flatMap((revision) => uploadUrlsIn(revision.text)))];
+    if (urls.length === 0) return;
+    const items = await rawDb()
+      .collection('mediaitems')
+      .find({ url: { $in: urls }, userId: post.userId }, { projection: { url: 1 } })
+      .toArray();
+    await discardUnusedMedia(items);
+  } catch (err) {
+    console.error("[huddle] failed to clean up a deleted post's earlier uploads:", err);
   }
 }
 
@@ -1399,7 +1432,7 @@ Meteor.methods({
     return { id: postId };
   },
   
-  async 'huddle.updatePost'({ postId, content, wrapUp, attachments, ticketIds, ticketId }) {
+  async 'huddle.updatePost'({ postId, content, wrapUp, attachments, ticketIds, ticketId, reconfirmEdits }) {
     // requireIdentity: reachable via wormhole REST (bearer) and DDP alike.
     const identity = await requireIdentity(this);
     if (!postId || !isValidId(postId)) {
@@ -1436,6 +1469,15 @@ Meteor.methods({
 
     const groupMentions = validGroupMentions(content.groupMentions);
 
+    // Versions of earlier posts the author had in view when they began this
+    // edit: saving the reply confirms it against them. Only the author can
+    // confirm their own reply; an admin's edit just clears a stale one.
+    const reviewedEdits =
+      reconfirmEdits === undefined ? [] : parseReviewedEdits(reconfirmEdits, isValidId);
+    if (!reviewedEdits) {
+      throw new Meteor.Error('bad-request', 'Invalid reconfirmEdits');
+    }
+
     // Omitted keeps the post's tickets; `[]` (or a legacy `ticketId: null`) clears them.
     const postTicketIds = resolveTicketIds({ ticketIds, ticketId });
     await requireTeamTickets(postTicketIds, post.teamId);
@@ -1455,8 +1497,10 @@ Meteor.methods({
     try {
       replacedPost = await rawDb().collection('huddlePosts').findOneAndUpdate(
         { _id: toId(postId) },
-        {
-          $set: {
+        // The outgoing text joins the post's revisions in this same write.
+        editUpdate({
+          text,
+          set: {
             content: {
               text,
               mentions: content.mentions ?? [],
@@ -1467,9 +1511,15 @@ Meteor.methods({
             ...(postAttachments !== undefined ? { attachments: postAttachments } : {}),
             ...(postTicketIds !== undefined ? { ticketIds: postTicketIds } : {}),
             ...(wrapUp === true ? { wrapUpAt: editedAt } : {}),
-            updatedAt: editedAt,
           },
-        },
+          editedAt,
+          // The editor sends attachments and tickets only when they change.
+          metadataChanged:
+            postAttachments !== undefined || postTicketIds !== undefined || wrapUp === true,
+          // Only the author can confirm their own post; an admin's edit just
+          // clears a confirmation it made stale.
+          reconfirmEdits: post.userId === identity.userId ? reviewedEdits : [],
+        }),
         { returnDocument: 'before' },
       );
     } catch (err) {
@@ -1490,6 +1540,62 @@ Meteor.methods({
       );
     }
 
+    return { id: postId };
+  },
+
+  /**
+   * The author confirms their post still stands after earlier posts in its
+   * conversation were edited. `replyVersion` is the version they confirm (the
+   * post's edit time, or its send time if unedited); `edits` are the versions
+   * of the earlier posts they reviewed. Doesn't touch `updatedAt`: the post's
+   * wording is unchanged, so it must not read as edited.
+   */
+  async 'huddle.reconfirmPost'({ postId, replyVersion, edits }) {
+    const identity = await requireIdentity(this);
+    if (!postId || !isValidId(postId)) {
+      throw new Meteor.Error('bad-request', 'Invalid postId');
+    }
+    const version = typeof replyVersion === 'string' ? new Date(replyVersion) : null;
+    const reviewed = parseReviewedEdits(edits, isValidId);
+    if (!version || Number.isNaN(version.getTime()) || !reviewed?.length) {
+      throw new Meteor.Error('bad-request', 'replyVersion and edits are required');
+    }
+
+    const posts = rawDb().collection('huddlePosts');
+    const post = await posts.findOne(
+      { _id: toId(postId) },
+      { projection: { userId: 1, teamId: 1, createdAt: 1, updatedAt: 1, deliverAt: 1, deliveredAt: 1 } },
+    );
+    if (!post) {
+      throw new Meteor.Error('not-found', 'Post not found');
+    }
+    if (post.userId !== identity.userId) {
+      throw new Meteor.Error('forbidden', 'Only the author can reconfirm a post');
+    }
+    // A request for a version the post has since moved past (an edit from
+    // another tab) must not replace that version's own confirmation.
+    const stale = () =>
+      new Meteor.Error('conflict', 'This post changed since you reviewed it. Review it again.');
+    if (postVersion(post).getTime() !== version.getTime()) throw stale();
+    // Only posts of the reply's own team can be the ones it was reviewed
+    // against. Legacy posts store teamId as an ObjectId: match both forms.
+    const teamId = String(post.teamId);
+    const reviewedIds = [...new Set(reviewed.map((edit) => edit.messageId))];
+    const sameTeam = await posts.countDocuments({
+      _id: { $in: reviewedIds.map(toId) },
+      teamId: { $in: [teamId, toId(teamId)] },
+    });
+    if (sameTeam !== reviewedIds.length) {
+      throw new Meteor.Error('bad-request', 'Reviewed posts must be in the same team');
+    }
+
+    // Written only if the post is still at the version just checked, merged
+    // with any confirmation of the same version (reconfirmUpdate).
+    const { matchedCount } = await posts.updateOne(
+      { _id: post._id, updatedAt: post.updatedAt ?? null, deliveredAt: post.deliveredAt ?? null },
+      reconfirmUpdate({ replyVersion: version, time: new Date(), edits: reviewed }),
+    );
+    if (matchedCount === 0) throw stale();
     return { id: postId };
   },
 
@@ -1572,8 +1678,14 @@ Meteor.methods({
       .findOneAndDelete({ _id: toId(postId) });
     if (deletedPost) {
       await rawDb().collection('inlineImageBackups').deleteOne({ _id: deletedPost._id });
-      await discardUnreferencedInlineImages(deletedPost.content?.text);
+      // Pasted images in any version, whoever pasted them (an admin's edit
+      // stores its pastes as the admin's), then the author's other uploads
+      // only its earlier versions still showed.
+      await discardUnreferencedInlineImages(
+        [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
+      );
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
+      await discardRevisionUploads(deletedPost);
       if (isAwaitingDelivery(deletedPost)) {
         // Best-effort: the post is already gone either way — a stale job
         // will simply find no post to publish and no-op.
@@ -1614,16 +1726,18 @@ Meteor.methods({
     const likes = post.likes ?? [];
     const hasLiked = likes.includes(this.userId);
     
+    // Not updatedAt: it is the post's edit version (post-revisions-core), and a
+    // like changes no wording.
     let result;
     if (hasLiked) {
       result = await rawDb().collection('huddlePosts').updateOne(
         { _id: toId(postId) },
-        { $pull: { likes: this.userId }, $set: { updatedAt: new Date() } }
+        { $pull: { likes: this.userId } }
       );
     } else {
       result = await rawDb().collection('huddlePosts').updateOne(
         { _id: toId(postId) },
-        { $addToSet: { likes: this.userId }, $set: { updatedAt: new Date() } }
+        { $addToSet: { likes: this.userId } }
       );
     }
     
@@ -1684,10 +1798,11 @@ Meteor.methods({
     
     await rawDb().collection('huddleComments').insertOne(commentDoc);
     
-    // Increment comment count on post
+    // Increment comment count on post. Not updatedAt: it is the post's edit
+    // version (post-revisions-core), and a comment changes no wording.
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(postId) },
-      { $inc: { commentCount: 1 }, $set: { updatedAt: commentedAt } }
+      { $inc: { commentCount: 1 } }
     );
     
     // Send notifications
@@ -1801,10 +1916,10 @@ Meteor.methods({
     // Delete the comment
     await rawDb().collection('huddleComments').deleteOne({ _id: toId(commentId) });
     
-    // Decrement comment count on post
+    // Decrement comment count on post (not updatedAt, as in addComment).
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(comment.postId) },
-      { $inc: { commentCount: -1 }, $set: { updatedAt: new Date() } }
+      { $inc: { commentCount: -1 } }
     );
     
     return 'ok';

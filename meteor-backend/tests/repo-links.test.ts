@@ -396,6 +396,31 @@ describe('unlinking', () => {
     expect(otherPost?.content.text).toContain('Billing stays');
   });
 
+  it('removing details also clears it from edited updates’ earlier versions', async () => {
+    const { linkId, ticketId } = await seedLink('acme/payroll', 'Fix payroll export');
+    const db = await getDb();
+    const linked = `*Worked 2h on [payroll-482: Fix payroll export](/app/tickets/${ticketId})*`;
+    const sent = new Date(Date.now() - 60_000);
+    // Its current text no longer names the ticket: only its history does.
+    const { insertedId } = await db.collection('huddlePosts').insertOne({
+      teamId,
+      userId: id.owner,
+      content: { text: 'Took the ticket off', mentions: [] },
+      revisions: [
+        { text: linked, time: sent },
+        { text: 'Unrelated wording', time: new Date(sent.getTime() + 1000) },
+      ],
+      createdAt: sent,
+      updatedAt: new Date(),
+    });
+    expect((await remove('owner', linkId, true)).ok).toBe(true);
+    const post = await db.collection('huddlePosts').findOne({ _id: insertedId });
+    expect(post?.revisions).toEqual([
+      { text: `*Worked 2h on [#482](/app/tickets/${ticketId})*`, time: sent },
+      { text: 'Unrelated wording', time: new Date(sent.getTime() + 1000) },
+    ]);
+  });
+
   it('removing details also clears a title GitHub renamed since it was copied', async () => {
     const { linkId, ticketId, entryId } = await seedLink('acme/payroll', 'Old payroll name');
     const db = await getDb();

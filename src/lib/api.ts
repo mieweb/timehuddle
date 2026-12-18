@@ -1388,6 +1388,19 @@ export interface HuddleConversation {
   undoWindowMs?: number;
 }
 
+/** A version of an earlier post, as a reply's author reviewed it. */
+export interface HuddleReviewedEdit {
+  messageId: string;
+  editedAt: string | Date;
+}
+
+/** The version of a post its author confirmed, and the edits they reviewed. */
+export interface HuddlePostReconfirmation {
+  replyVersion: string;
+  time: string;
+  edits: HuddleReviewedEdit[];
+}
+
 export interface HuddlePost {
   id: string;
   teamId: string;
@@ -1438,6 +1451,10 @@ export interface HuddlePost {
    *  merging a cached snapshot against a live one tell which is newer, since
    *  those writes deliberately don't touch updatedAt. */
   scheduleVersion?: number;
+  /** Earlier wording, oldest first, each with when it was written. */
+  revisions?: { text: string; time: string }[];
+  /** The author's word that this post still stands after earlier posts were edited. */
+  reconfirmation?: HuddlePostReconfirmation | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1622,8 +1639,24 @@ export const huddleApi = {
       wrapUp?: boolean;
       attachments?: HuddlePostAttachment[];
       ticketIds?: string[];
+      /** Earlier posts' versions the author reviewed: saving confirms the post against them. */
+      reconfirmEdits?: HuddleReviewedEdit[];
     },
   ) => wormholeCall<{ id: string }>('huddle.updatePost', { postId, content, ...options }),
+
+  /** Confirm my post still stands after the earlier posts in `edits` were edited. */
+  reconfirmPost: (
+    postId: string,
+    review: { replyVersion: string | Date; edits: HuddleReviewedEdit[] },
+  ) =>
+    wormholeCall<{ id: string }>('huddle.reconfirmPost', {
+      postId,
+      replyVersion: new Date(review.replyVersion).toISOString(),
+      edits: review.edits.map((edit) => ({
+        messageId: edit.messageId,
+        editedAt: new Date(edit.editedAt).toISOString(),
+      })),
+    }),
 
   /** Delete a huddle post. */
   deletePost: (postId: string) => getDdpClient().call('huddle.deletePost', { postId }),
