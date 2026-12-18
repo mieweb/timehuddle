@@ -23,12 +23,15 @@ const iso = (value) => (value instanceof Date ? value.toISOString() : String(val
 /**
  * A post's current version, as SuperChat reads it: its last edit, or when it
  * went out if never edited (a scheduled post's delivery, else its creation).
- * A reconfirmation names this version; the client derives the same value
- * (superChatFeed: `editedAt ?? time`).
+ * A plan post whose last change was its in-place wrap-up (before #957, and
+ * from older apps) counts as never edited. A reconfirmation names this
+ * version; the client derives the same value (superChatFeed: `postEditedAt`,
+ * then `editedAt ?? time`).
  */
 export function postVersion(post) {
-  const time = (value) => new Date(value).getTime();
-  if (post.updatedAt && time(post.updatedAt) !== time(post.createdAt)) {
+  const time = (value) => (value ? new Date(value).getTime() : NaN);
+  const updated = time(post.updatedAt);
+  if (post.updatedAt && updated !== time(post.createdAt) && updated !== time(post.wrapUpAt)) {
     return new Date(post.updatedAt);
   }
   return new Date(post.deliveredAt ?? post.deliverAt ?? post.createdAt);
@@ -37,7 +40,7 @@ export function postVersion(post) {
 /** postVersion as an aggregation expression, read after the edit's writes. */
 const VERSION_EXPR = {
   $cond: [
-    { $ne: ['$updatedAt', '$createdAt'] },
+    { $and: [{ $ne: ['$updatedAt', '$createdAt'] }, { $ne: ['$updatedAt', '$wrapUpAt'] }] },
     '$updatedAt',
     { $ifNull: ['$deliveredAt', { $ifNull: ['$deliverAt', '$createdAt'] }] },
   ],

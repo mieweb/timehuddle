@@ -10,6 +10,7 @@ import {
   searchPosts,
   starterConversation,
   shownBody,
+  postEditedAt,
   postRevisions,
   keptAttachments,
   withTodayConversation,
@@ -1663,6 +1664,32 @@ describe('where a post goes, and whether it shows here (#866 M5)', () => {
     expect(reasonsFor({ threadBy: 'day', openThreadId: 'day:2026-11-11' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'session', openThreadId: 'session:s1' })).toEqual([]);
     expect(reasonsFor({ threadBy: 'all', openThreadId: 'all:feed' })).toEqual([]);
+  });
+});
+
+describe('postEditedAt', () => {
+  const sent = '2026-12-15T14:40:35.304Z';
+  const wrapUp = '2026-12-15T21:52:34.264Z';
+
+  it('treats a plan post whose last change was its in-place wrap-up as unedited', () => {
+    expect(
+      postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: wrapUp, wrapUpAt: wrapUp })),
+    ).toBeUndefined();
+  });
+
+  it('still marks a wrap-up edited after it was posted', () => {
+    const edited = '2026-12-16T09:00:00.000Z';
+    expect(
+      postEditedAt(makePost({ id: 'p1', createdAt: wrapUp, updatedAt: edited, wrapUpAt: wrapUp })),
+    ).toBe(edited);
+    expect(
+      postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: edited, wrapUpAt: wrapUp })),
+    ).toBe(edited);
+  });
+
+  it('marks an ordinary edit and leaves an unedited post alone', () => {
+    expect(postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: wrapUp }))).toBe(wrapUp);
+    expect(postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: sent }))).toBeUndefined();
   });
 });
 
