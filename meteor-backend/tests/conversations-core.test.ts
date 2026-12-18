@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest';
 import {
   LABEL_MAX,
   RESTART_GUARD_MS,
+  UNDO_GRACE_MS,
+  UNDO_WINDOW_MS,
   acceptsPosts,
   audienceFilter,
   audienceOf,
@@ -20,9 +22,11 @@ import {
   isTeamMember,
   legacyDateKeyFor,
   runsTeam,
+  startedBy,
   teamForAudience,
   utcDateKey,
   visibleAtOf,
+  withinUndoWindow,
 } from '../server/conversations-core';
 
 const team = { _id: 'team1', members: ['cindy', 'bob'], admins: ['admin'] };
@@ -299,5 +303,30 @@ describe('isFreshStart (#957)', () => {
     expect(isFreshStart(startedAgo(1_000, null), now)).toBe(false);
     expect(isFreshStart({ startedBy: 'admin' }, now)).toBe(false);
     expect(isFreshStart(null, now)).toBe(false);
+  });
+});
+
+describe('undoing a start (#967)', () => {
+  const now = new Date('2026-12-14T09:30:30Z');
+  const ago = (ms: number) => new Date(now.getTime() - ms);
+
+  it("names who started it: a standup's starter, else the creator", () => {
+    expect(startedBy({ kind: 'workday', startedBy: 'admin', createdBy: 'other' })).toBe('admin');
+    expect(startedBy({ kind: 'group', createdBy: 'cindy' })).toBe('cindy');
+    expect(startedBy({ kind: 'workday', startedBy: null })).toBeNull();
+  });
+
+  it('allows the window plus a little grace, measured from the start', () => {
+    expect(withinUndoWindow({ kind: 'group', createdAt: ago(UNDO_WINDOW_MS) }, now)).toBe(true);
+    expect(
+      withinUndoWindow({ kind: 'workday', startedAt: ago(UNDO_WINDOW_MS + UNDO_GRACE_MS) }, now),
+    ).toBe(true);
+    expect(
+      withinUndoWindow({ kind: 'direct', createdAt: ago(UNDO_WINDOW_MS + UNDO_GRACE_MS + 1) }, now),
+    ).toBe(false);
+  });
+
+  it('never allows a start with no start time', () => {
+    expect(withinUndoWindow({ kind: 'workday', startedAt: null }, now)).toBe(false);
   });
 });

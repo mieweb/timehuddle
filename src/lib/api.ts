@@ -1384,6 +1384,8 @@ export interface HuddleConversation {
   startedBy?: string | null;
   /** Workday only: when the next huddle closed it; null while open. */
   closedAt?: string | null;
+  /** Only on a conversation I just started by hand: how long (ms) I can undo it (#967). */
+  undoWindowMs?: number;
 }
 
 /** A version of an earlier post, as a reply's author reviewed it. */
@@ -1607,6 +1609,10 @@ export const huddleApi = {
     label?: string;
     memberIds: string[];
   }) => wormholeCall<HuddleConversation>('huddle.conversations.create', params),
+
+  /** Undo a standup or conversation I just started, while nobody has posted in it (#967). */
+  undoStart: (conversationId: string) =>
+    wormholeCall<{ id: string; undone: boolean }>('huddle.undoStart', { conversationId }),
 
   /** Rename a team conversation for everyone. */
   renameConversation: (conversationId: string, label: string) =>

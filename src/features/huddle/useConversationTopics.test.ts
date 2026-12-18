@@ -97,6 +97,24 @@ describe('useConversationTopics', () => {
     live.openId = null;
   });
 
+  it('asks again each time a standup is returned to, not only the first (A, B, A)', async () => {
+    const a = { ...workday, closedAt: '2026-11-12T17:00:00.000Z' };
+    listConversations.mockResolvedValue({ conversations: [a] });
+    const { result, rerender } = renderHook(() => useConversationTopics('t1', []));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const steps: [string, number][] = [
+      [a.id, 2],
+      ['d'.repeat(24), 3],
+      [a.id, 4],
+    ];
+    for (const [openId, calls] of steps) {
+      live.openId = openId;
+      rerender();
+      await waitFor(() => expect(listConversations).toHaveBeenCalledTimes(calls));
+    }
+    live.openId = null;
+  });
+
   it('ignores an older list that arrives after a newer one', async () => {
     const started = { ...workday, id: 'c'.repeat(24) };
     let answerOld: (value: unknown) => void = () => {};

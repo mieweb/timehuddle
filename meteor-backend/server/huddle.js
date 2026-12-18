@@ -38,7 +38,7 @@ import {
   sweepDiscardedUploads,
 } from './post-attachments-core.js';
 import { BSON, ObjectId } from 'mongodb';
-import { resolvePostConversation } from './conversations';
+import { conversationExists, resolvePostConversation } from './conversations';
 import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './conversations-core';
 
 // Where a clock session's post is found lives with the clock (clock-core), so
@@ -1021,6 +1021,14 @@ export async function createHuddlePost(
   } catch (err) {
     await discardMedia(media);
     throw err;
+  }
+
+  // An undo of the conversation's start (#967) may have removed it while this
+  // post was being made: withdraw the post rather than leave it in nothing.
+  if (conversationId && !(await conversationExists(conversationId))) {
+    await rawDb().collection('huddlePosts').deleteOne({ _id: doc._id });
+    await discardMedia(media);
+    throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
   }
 
   if (schedule) {

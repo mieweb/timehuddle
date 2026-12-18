@@ -17,6 +17,7 @@ import {
   topicTitle,
   type ConversationTopics,
 } from './superChatFeed';
+import { UNDO_TEXT, useUndoOffer } from './useUndoOffer';
 
 /** The open standup's start time when it started today, else null. */
 export function startedToday(topics: ConversationTopics, now: number = Date.now()): number | null {
@@ -30,16 +31,19 @@ export function StartStandupButton({
   teamId,
   topics,
   onStarted,
+  onUndone,
   onError,
 }: {
   teamId: string;
   topics: ConversationTopics;
   onStarted: (standup: HuddleConversation) => void;
+  onUndone: (standup: HuddleConversation) => void | Promise<void>;
   onError: (error: unknown) => void;
 }) {
   const [confirmAt, setConfirmAt] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const offerUndo = useUndoOffer(onUndone);
 
   const start = async () => {
     if (busy) return;
@@ -47,6 +51,7 @@ export function StartStandupButton({
     try {
       const standup = await huddleApi.startStandup(teamId, localDateKey(Date.now()));
       setAnnouncement(STANDUP_TEXT.started(topicTitle(standup)));
+      offerUndo(standup, UNDO_TEXT.standupStarted);
       onStarted(standup);
     } catch (err) {
       onError(err);
