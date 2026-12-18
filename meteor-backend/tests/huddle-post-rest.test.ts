@@ -335,9 +335,43 @@ describe('huddle post authoring over REST', () => {
     expect(edited.ok).toBe(true);
     // Its earlier version still shows it.
     expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeUndefined();
+    // ...to the post's audience only: it stays out of the author's media library.
+    const library = await wormhole<{ items: { id: string }[] }>('media.list', {}, authorJwt);
+    expect(library.ok).toBe(true);
+    expect(library.result.items.map((item) => item.id)).not.toContain(mediaId.toHexString());
 
     await deletePostViaDdp(created.result.id);
     expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeInstanceOf(Date);
+  });
+
+  it("marks an image pasted in an edit, then edited out, to go with the post's delete", async () => {
+    const db = await getDb();
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      { teamId, content: { text: 'No picture yet', mentions: [] }, postDate: todayString() },
+      authorJwt,
+    );
+    const postId = created.result.id;
+    await wormhole(
+      'huddle.updatePost',
+      {
+        postId,
+        content: { text: `Pasted: ![p](data:image/png;base64,${TINY_PNG_BASE64})`, mentions: [] },
+      },
+      authorJwt,
+    );
+    const withImage = await db.collection('huddlePosts').findOne({ _id: new ObjectId(postId) });
+    const [, url] = withImage!.content.text.match(/!\[p\]\((\/uploads\/media\/[^)]+)\)/)!;
+    // Stored as the editor's, who need not be the author (an admin's edit).
+    await db.collection('mediaitems').updateOne({ url }, { $set: { userId: 'some-admin' } });
+    await wormhole(
+      'huddle.updatePost',
+      { postId, content: { text: 'Picture removed', mentions: [] } },
+      authorJwt,
+    );
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeUndefined();
+    await deletePostViaDdp(postId);
+    expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
   });
 
   it('stores a pasted inline image as media instead of base64 in the post', async () => {

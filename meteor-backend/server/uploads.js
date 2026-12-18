@@ -563,8 +563,20 @@ async function postMedia(userId) {
   const [mediaIds, urls, texts, onOthersPosts] = await Promise.all([
     posts.distinct('attachments.mediaId', { userId }),
     posts.distinct('attachments.url', { userId }),
+    // Earlier versions too: an upload an edit took off is still shown in the
+    // post's history, to the post's audience only, so it stays out of the
+    // library (which a wider audience can read).
     posts
-      .find({ userId, 'content.text': { $regex: '/uploads/media/' } }, { projection: { 'content.text': 1 } })
+      .find(
+        {
+          userId,
+          $or: [
+            { 'content.text': { $regex: '/uploads/media/' } },
+            { 'revisions.text': { $regex: '/uploads/media/' } },
+          ],
+        },
+        { projection: { 'content.text': 1, 'revisions.text': 1 } },
+      )
       .toArray(),
     own.length
       ? posts.distinct('attachments.mediaId', {
@@ -581,7 +593,8 @@ async function postMedia(userId) {
     const video = videoIdOf(url);
     if (video) ids.add(video);
   }
-  return { mediaIds: ids, urls: new Set(texts.flatMap((post) => uploadUrlsIn(post.content?.text))) };
+  const postTexts = (post) => [post.content?.text, ...(post.revisions ?? []).map((r) => r.text)];
+  return { mediaIds: ids, urls: new Set(texts.flatMap((post) => postTexts(post).flatMap(uploadUrlsIn))) };
 }
 
 /**

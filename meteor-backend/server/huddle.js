@@ -1676,7 +1676,12 @@ Meteor.methods({
       .findOneAndDelete({ _id: toId(postId) });
     if (deletedPost) {
       await rawDb().collection('inlineImageBackups').deleteOne({ _id: deletedPost._id });
-      await discardUnreferencedInlineImages(deletedPost.content?.text);
+      // Pasted images in any version, whoever pasted them (an admin's edit
+      // stores its pastes as the admin's), then the author's other uploads
+      // only its earlier versions still showed.
+      await discardUnreferencedInlineImages(
+        [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
+      );
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
       await discardRevisionUploads(deletedPost);
       if (isAwaitingDelivery(deletedPost)) {
