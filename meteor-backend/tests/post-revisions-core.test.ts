@@ -9,6 +9,7 @@ import {
   editUpdate,
   parseReviewedEdits,
   postVersion,
+  reconfirmUpdate,
   reconfirmationOut,
   revisionsOut,
 } from '../server/post-revisions-core';
@@ -89,6 +90,24 @@ describe('parseReviewedEdits', () => {
     expect(parseReviewedEdits([], isId)).toEqual([]);
   });
 
+  it('keeps the newest version reviewed of each post', () => {
+    const later = new Date(AT.getTime() + 1000);
+    const OTHER = '6b2562d67ccc292c882a7dab';
+    expect(
+      parseReviewedEdits(
+        [
+          { messageId: ID, editedAt: AT.toISOString() },
+          { messageId: OTHER, editedAt: AT.toISOString() },
+          { messageId: ID, editedAt: later.toISOString() },
+        ],
+        isId,
+      ),
+    ).toEqual([
+      { messageId: ID, editedAt: later },
+      { messageId: OTHER, editedAt: AT },
+    ]);
+  });
+
   it('rejects anything that is not a list of valid edits', () => {
     expect(parseReviewedEdits('nope', isId)).toBeNull();
     expect(parseReviewedEdits([{ messageId: 'bad', editedAt: AT.toISOString() }], isId)).toBeNull();
@@ -127,5 +146,33 @@ describe('reconfirmationOut', () => {
       time: AT.toISOString(),
       edits: [{ messageId: ID, editedAt: AT.toISOString() }],
     });
+  });
+});
+
+describe('reconfirmUpdate', () => {
+  const edits = [{ messageId: ID, editedAt: AT }];
+  const [stage] = reconfirmUpdate({ replyVersion: AT, time: AT, edits });
+  const { reconfirmation } = stage.$set;
+
+  it('stamps the version and time it is given', () => {
+    expect(reconfirmation.replyVersion).toEqual({ $literal: AT });
+    expect(reconfirmation.time).toEqual({ $literal: AT });
+  });
+
+  it('merges with a stored confirmation of the same version only, capped', () => {
+    const [merged, cap] = reconfirmation.edits.$slice;
+    expect(cap).toBe(-200);
+    const [kept, added] = merged.$concatArrays;
+    // Stored edits count only when they confirm the same reply version.
+    expect(kept.$filter.input.$cond[0]).toEqual({
+      $eq: ['$reconfirmation.replyVersion', { $literal: AT }],
+    });
+    expect(added.$filter.input).toEqual({ $literal: edits });
+    // A stored edit gives way to an incoming one at its version or newer; an
+    // incoming one gives way only to a strictly newer stored one.
+    const beats = (filter: { cond: { $not: [{ $gt: [{ $size: { $filter: { cond: { $and: object[] } } } }, number] }] } }) =>
+      Object.keys(filter.cond.$not[0].$gt[0].$size.$filter.cond.$and[1])[0];
+    expect(beats(kept.$filter)).toBe('$gte');
+    expect(beats(added.$filter)).toBe('$gt');
   });
 });

@@ -22,6 +22,7 @@ import {
   editUpdate,
   parseReviewedEdits,
   postVersion,
+  reconfirmUpdate,
   reconfirmationOut,
   revisionsOut,
 } from './post-revisions-core';
@@ -1588,10 +1589,11 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'Reviewed posts must be in the same team');
     }
 
-    // Written only if the post is still at the version just checked.
+    // Written only if the post is still at the version just checked, merged
+    // with any confirmation of the same version (reconfirmUpdate).
     const { matchedCount } = await posts.updateOne(
       { _id: post._id, updatedAt: post.updatedAt ?? null, deliveredAt: post.deliveredAt ?? null },
-      { $set: { reconfirmation: { replyVersion: version, time: new Date(), edits: reviewed } } },
+      reconfirmUpdate({ replyVersion: version, time: new Date(), edits: reviewed }),
     );
     if (matchedCount === 0) throw stale();
     return { id: postId };

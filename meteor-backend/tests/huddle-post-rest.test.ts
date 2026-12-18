@@ -286,6 +286,58 @@ describe('huddle post authoring over REST', () => {
     expect(after!.updatedAt).toEqual(before!.updatedAt);
   });
 
+  it('merges confirmations of the same reply version instead of replacing them', async () => {
+    const create = (text: string) =>
+      wormhole<{ id: string }>(
+        'huddle.createPost',
+        { teamId, content: { text, mentions: [] }, postDate: todayString() },
+        authorJwt,
+      );
+    const first = (await create('First question')).result.id;
+    const second = (await create('Second question')).result.id;
+    const reply = (await create('One answer')).result.id;
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const sent = (await posts.findOne({ _id: new ObjectId(reply) }))!.createdAt.toISOString();
+    const older = new Date(Date.now() - 60_000);
+    const newer = new Date(Date.now() - 30_000);
+    const reconfirm = (edits: { messageId: string; editedAt: Date }[]) =>
+      wormhole(
+        'huddle.reconfirmPost',
+        {
+          postId: reply,
+          replyVersion: sent,
+          edits: edits.map((edit) => ({ ...edit, editedAt: edit.editedAt.toISOString() })),
+        },
+        authorJwt,
+      );
+
+    expect((await reconfirm([{ messageId: first, editedAt: newer }])).ok).toBe(true);
+    // A delayed request from another grouping: an older review of the first
+    // post, and the second post, which the stored confirmation doesn't name.
+    expect(
+      (
+        await reconfirm([
+          { messageId: first, editedAt: older },
+          { messageId: second, editedAt: older },
+        ])
+      ).ok,
+    ).toBe(true);
+    const merged = await posts.findOne({ _id: new ObjectId(reply) });
+    expect(merged!.reconfirmation.replyVersion.toISOString()).toBe(sent);
+    expect(merged!.reconfirmation.edits).toEqual([
+      { messageId: first, editedAt: newer },
+      { messageId: second, editedAt: older },
+    ]);
+
+    // A newer review of a post it names takes that post's place.
+    expect((await reconfirm([{ messageId: second, editedAt: newer }])).ok).toBe(true);
+    expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation.edits).toEqual([
+      { messageId: first, editedAt: newer },
+      { messageId: second, editedAt: newer },
+    ]);
+  });
+
   it('reconfirms against a legacy post whose teamId is stored as an ObjectId', async () => {
     const db = await getDb();
     const posts = db.collection('huddlePosts');
@@ -388,6 +440,51 @@ describe('huddle post authoring over REST', () => {
 
     await deletePostViaDdp(created.result.id);
     expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeInstanceOf(Date);
+  });
+
+  it("keeps another user's upload in a post's history out of that user's library", async () => {
+    // An admin's upload to the author's post, which an edit has since taken
+    // off: only the post's history shows it now.
+    const db = await getDb();
+    const outsiderUserId = String(
+      (await db.collection('users').findOne({ 'emails.address': OUTSIDER.email }))!._id,
+    );
+    const mediaId = new ObjectId();
+    const url = `/uploads/media/${mediaId.toHexString()}.png`;
+    await db.collection('mediaitems').insertOne({
+      _id: mediaId,
+      userId: outsiderUserId,
+      url,
+      type: 'image',
+      mimeType: 'image/png',
+      size: 70,
+      createdAt: new Date(),
+      uploadedAt: new Date(),
+    });
+    const listed = async () => {
+      const library = await wormhole<{ items: { id: string }[] }>('media.list', {}, outsiderJwt);
+      expect(library.ok).toBe(true);
+      return library.result.items.map((item) => item.id);
+    };
+    expect(await listed()).toContain(mediaId.toHexString());
+
+    const postId = new ObjectId();
+    const sent = new Date(Date.now() - 60_000);
+    await db.collection('huddlePosts').insertOne({
+      _id: postId,
+      teamId,
+      userId: authorUserId,
+      content: { text: 'Picture removed', mentions: [] },
+      revisions: [{ text: `Admin added: ![shot](${url})`, time: sent }],
+      createdAt: sent,
+      updatedAt: new Date(),
+    });
+    try {
+      expect(await listed()).not.toContain(mediaId.toHexString());
+    } finally {
+      await db.collection('huddlePosts').deleteOne({ _id: postId });
+      await db.collection('mediaitems').deleteOne({ _id: mediaId });
+    }
   });
 
   it("marks an image pasted in an edit, then edited out, to go with the post's delete", async () => {

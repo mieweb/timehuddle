@@ -135,7 +135,86 @@ export function parseReviewedEdits(edits, isId) {
     if (!editedAt || typeof edit.messageId !== 'string' || !isId(edit.messageId)) return null;
     parsed.push({ messageId: edit.messageId, editedAt });
   }
-  return parsed;
+  return newestPerPost(parsed);
+}
+
+/** One edit per post: the newest version reviewed of each, in first-seen order. */
+function newestPerPost(edits) {
+  const newest = new Map();
+  for (const edit of edits) {
+    const seen = newest.get(edit.messageId);
+    if (!seen || edit.editedAt > seen.editedAt) newest.set(edit.messageId, edit);
+  }
+  return [...newest.values()];
+}
+
+/**
+ * The update a reconfirmation runs, as a pipeline so it merges with the one
+ * already stored in the same write. A confirmation of the same `replyVersion`
+ * keeps the posts the new one doesn't name (another Huddle grouping can show
+ * the reply against different posts) and, per post, the newer version
+ * reviewed: a delayed request can't undo a later one. A confirmation of
+ * another version is replaced. `edits` comes from parseReviewedEdits.
+ */
+export function reconfirmUpdate({ replyVersion, time, edits }) {
+  const incoming = { $literal: edits };
+  const sameVersion = { $eq: ['$reconfirmation.replyVersion', { $literal: replyVersion }] };
+  const stored = { $cond: [sameVersion, { $ifNull: ['$reconfirmation.edits', []] }, []] };
+  // Whether `list` names `edit`'s post at a version that `beats` it.
+  const named = (list, edit, beats) => ({
+    $gt: [
+      {
+        $size: {
+          $filter: {
+            input: list,
+            as: 'other',
+            cond: {
+              $and: [
+                { $eq: ['$$other.messageId', `${edit}.messageId`] },
+                { [beats]: ['$$other.editedAt', `${edit}.editedAt`] },
+              ],
+            },
+          },
+        },
+      },
+      0,
+    ],
+  });
+  return [
+    {
+      $set: {
+        reconfirmation: {
+          replyVersion: { $literal: replyVersion },
+          time: { $literal: time },
+          edits: {
+            $slice: [
+              {
+                $concatArrays: [
+                  // Stored edits no incoming one matches or passes...
+                  {
+                    $filter: {
+                      input: stored,
+                      as: 'kept',
+                      cond: { $not: [named(incoming, '$$kept', '$gte')] },
+                    },
+                  },
+                  // ...then incoming ones no stored edit passes.
+                  {
+                    $filter: {
+                      input: incoming,
+                      as: 'added',
+                      cond: { $not: [named(stored, '$$added', '$gt')] },
+                    },
+                  },
+                ],
+              },
+              -MAX_REVIEWED_EDITS,
+            ],
+          },
+        },
+      },
+    },
+  ];
 }
 
 /** A post's `revisions` for the client, oldest first: ISO times, always an array. */

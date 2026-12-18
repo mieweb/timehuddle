@@ -560,7 +560,8 @@ async function postMedia(userId) {
     .collection('mediaitems')
     .find({ userId, embedded: { $ne: true } }, { projection: { _id: 1 } })
     .toArray();
-  const [mediaIds, urls, texts, onOthersPosts] = await Promise.all([
+  const uploadText = { $regex: '/uploads/media/' };
+  const [mediaIds, urls, texts, othersHistory, onOthersPosts] = await Promise.all([
     posts.distinct('attachments.mediaId', { userId }),
     posts.distinct('attachments.url', { userId }),
     // Earlier versions too: an upload an edit took off is still shown in the
@@ -568,16 +569,21 @@ async function postMedia(userId) {
     // library (which a wider audience can read).
     posts
       .find(
-        {
-          userId,
-          $or: [
-            { 'content.text': { $regex: '/uploads/media/' } },
-            { 'revisions.text': { $regex: '/uploads/media/' } },
-          ],
-        },
+        { userId, $or: [{ 'content.text': uploadText }, { 'revisions.text': uploadText }] },
         { projection: { 'content.text': 1, 'revisions.text': 1 } },
       )
       .toArray(),
+    // ...including the history of other people's posts, where an admin's
+    // upload stays once an edit takes it off. The listing filters by owner,
+    // so other users' URLs collected here exclude nothing of theirs.
+    own.length
+      ? posts
+          .find(
+            { userId: { $ne: userId }, 'revisions.text': uploadText },
+            { projection: { 'revisions.text': 1 } },
+          )
+          .toArray()
+      : [],
     own.length
       ? posts.distinct('attachments.mediaId', {
           userId: { $ne: userId },
@@ -594,7 +600,8 @@ async function postMedia(userId) {
     if (video) ids.add(video);
   }
   const postTexts = (post) => [post.content?.text, ...(post.revisions ?? []).map((r) => r.text)];
-  return { mediaIds: ids, urls: new Set(texts.flatMap((post) => postTexts(post).flatMap(uploadUrlsIn))) };
+  const inText = [...texts, ...othersHistory].flatMap((post) => postTexts(post).flatMap(uploadUrlsIn));
+  return { mediaIds: ids, urls: new Set(inText) };
 }
 
 /**
