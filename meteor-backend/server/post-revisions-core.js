@@ -71,6 +71,11 @@ export function editUpdate({ set, text, editedAt, metadataChanged, reconfirmEdit
   const literals = Object.fromEntries(
     Object.entries(set).map(([key, value]) => [key, { $literal: value }]),
   );
+  // When the version being replaced was first seen: its last edit, or when the
+  // post went out (a scheduled post's delivery, else its creation), whichever
+  // is later. The original's time is the post's send time, which is how the
+  // history tells it apart.
+  const outgoingTime = { $max: ['$updatedAt', '$deliveredAt', '$createdAt'] };
   return [
     {
       $set: {
@@ -81,17 +86,22 @@ export function editUpdate({ set, text, editedAt, metadataChanged, reconfirmEdit
             {
               $concatArrays: [
                 { $ifNull: ['$revisions', []] },
-                // When this version was first seen: its last edit, or when the
-                // post went out (a scheduled post's delivery, else its creation),
-                // whichever is later. The original's time is the post's send
-                // time, which is how the history tells it apart.
-                [{ text: currentText, time: { $max: ['$updatedAt', '$deliveredAt', '$createdAt'] } }],
+                [{ text: currentText, time: outgoingTime }],
               ],
             },
             '$revisions',
           ],
         },
-        updatedAt: { $cond: [changed, { $literal: editedAt }, '$updatedAt'] },
+        // `editedAt` is read before the write, so an edit that started first
+        // can land second. Always later than the version it replaces, so
+        // version times only ever increase whatever order edits land in.
+        updatedAt: {
+          $cond: [
+            changed,
+            { $max: [{ $literal: editedAt }, { $add: [outgoingTime, 1] }] },
+            '$updatedAt',
+          ],
+        },
       },
     },
     { $set: literals },

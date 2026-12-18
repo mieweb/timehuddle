@@ -39,9 +39,15 @@ describe('editUpdate', () => {
         time: { $max: ['$updatedAt', '$deliveredAt', '$createdAt'] },
       },
     ]);
-    // A save that changes nothing leaves updatedAt, so no version time drifts.
+    // A save that changes nothing leaves updatedAt, so no version time drifts;
+    // a change moves it past the replaced version, even if it landed late.
+    const outgoing = { $max: ['$updatedAt', '$deliveredAt', '$createdAt'] };
     expect(first.$set.updatedAt).toEqual({
-      $cond: [first.$set._editChanged, { $literal: AT }, '$updatedAt'],
+      $cond: [
+        first.$set._editChanged,
+        { $max: [{ $literal: AT }, { $add: [outgoing, 1] }] },
+        '$updatedAt',
+      ],
     });
   });
 
