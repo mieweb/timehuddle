@@ -303,6 +303,43 @@ describe('huddle post authoring over REST', () => {
     expect(retagged!.revisions).toEqual([{ text: 'Same words', time: sent!.createdAt }]);
   });
 
+  it("keeps an upload an edit took off for the post's history, and marks it to go when the post is deleted", async () => {
+    const db = await getDb();
+    const mediaId = new ObjectId();
+    const url = `/uploads/media/${mediaId.toHexString()}.png`;
+    await db.collection('mediaitems').insertOne({
+      _id: mediaId,
+      userId: authorUserId,
+      url,
+      mimeType: 'image/png',
+      size: 70,
+      createdAt: new Date(),
+    });
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      {
+        teamId,
+        content: { text: `Before: ![shot](${url})`, mentions: [] },
+        attachments: [{ mediaId: mediaId.toHexString(), type: 'image', url }],
+        postDate: todayString(),
+      },
+      authorJwt,
+    );
+    expect(created.ok).toBe(true);
+
+    const edited = await wormhole(
+      'huddle.updatePost',
+      { postId: created.result.id, content: { text: 'After: no picture', mentions: [] }, attachments: [] },
+      authorJwt,
+    );
+    expect(edited.ok).toBe(true);
+    // Its earlier version still shows it.
+    expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeUndefined();
+
+    await deletePostViaDdp(created.result.id);
+    expect((await db.collection('mediaitems').findOne({ _id: mediaId }))?.discardAt).toBeInstanceOf(Date);
+  });
+
   it('stores a pasted inline image as media instead of base64 in the post', async () => {
     const res = await wormhole<{ id: string }>(
       'huddle.createPost',

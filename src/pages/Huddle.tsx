@@ -544,6 +544,8 @@ export default function Huddle() {
   // merged) so an edit or delete that happened while DDP was disconnected is
   // reflected, and a post absent from a later snapshot doesn't linger forever.
   const restPostsRef = useRef<Map<string, HuddlePost>>(new Map());
+  // Reconfirms still in flight (handleMessageReconfirmed).
+  const pendingReconfirmsRef = useRef(0);
 
   // Build the feed from the DDP cache plus any pending overlay posts. Lifted to
   // component scope so posting and pull-to-refresh can trigger an immediate
@@ -1821,15 +1823,19 @@ export default function Huddle() {
   // "Reconfirm" on one of my posts flagged after an earlier post was edited.
   // Rejects on failure, so SuperChat shows the reconfirm as failed and offers a retry.
   // Refreshes either way: a refusal usually means the post changed elsewhere,
-  // and the retry should start from what it says now.
+  // and the retry should start from what it says now. "Reconfirm all" calls
+  // this for every flagged post at once, so only the last to settle refreshes:
+  // one feed read for the batch, not one per post.
   async function handleMessageReconfirmed(
     messageId: string,
     review: { replyVersion: string | Date; edits: HuddleReviewedEdit[] },
   ) {
+    pendingReconfirmsRef.current += 1;
     try {
       await huddleApi.reconfirmPost(messageId, review);
     } finally {
-      await refreshActiveScope();
+      pendingReconfirmsRef.current -= 1;
+      if (pendingReconfirmsRef.current === 0) await refreshActiveScope();
     }
   }
 

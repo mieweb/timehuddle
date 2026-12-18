@@ -16,6 +16,7 @@ import {
   removeMediaFile,
 } from './uploads';
 import { removeVideoArtifacts } from './pulsevault';
+import { uploadUrlsIn } from './media-library-core';
 import { discardUnreferencedInlineImages, externalizeInlineImages } from './inline-images';
 import {
   editUpdate,
@@ -804,6 +805,27 @@ async function discardUnusedUploads(attachments, authorId) {
     await discardUnusedMedia(items);
   } catch (err) {
     console.error('[huddle] failed to clean up a post\'s unused uploads:', err);
+  }
+}
+
+/**
+ * The author's uploads a deleted post's earlier versions still showed, pasted
+ * or uploaded: an edit that took one off kept it for the history
+ * (uploadUseQueries reads `revisions.text`), so the post's delete is when it
+ * goes. Same rules as discardUnusedUploads: only the author's, only when
+ * nothing else uses them, and best-effort.
+ */
+async function discardRevisionUploads(post) {
+  try {
+    const urls = [...new Set((post.revisions ?? []).flatMap((revision) => uploadUrlsIn(revision.text)))];
+    if (urls.length === 0) return;
+    const items = await rawDb()
+      .collection('mediaitems')
+      .find({ url: { $in: urls }, userId: post.userId }, { projection: { url: 1 } })
+      .toArray();
+    await discardUnusedMedia(items);
+  } catch (err) {
+    console.error("[huddle] failed to clean up a deleted post's earlier uploads:", err);
   }
 }
 
@@ -1654,11 +1676,9 @@ Meteor.methods({
       .findOneAndDelete({ _id: toId(postId) });
     if (deletedPost) {
       await rawDb().collection('inlineImageBackups').deleteOne({ _id: deletedPost._id });
-      // Its earlier versions go with it, and the images only they still showed.
-      await discardUnreferencedInlineImages(
-        [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
-      );
+      await discardUnreferencedInlineImages(deletedPost.content?.text);
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
+      await discardRevisionUploads(deletedPost);
       if (isAwaitingDelivery(deletedPost)) {
         // Best-effort: the post is already gone either way — a stale job
         // will simply find no post to publish and no-op.
