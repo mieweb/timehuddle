@@ -492,17 +492,21 @@ export async function createConversation(userId, team, { kind, label, memberIds 
       memberIds: [userId, others[0]],
       directKey: directKey(base.teamId, userId, others[0]),
     };
-    try {
-      await conversationsCollection().insertOne(row);
-      return { row, created: true };
-    } catch (err) {
-      if (!isDuplicateKey(err)) throw err;
-      const existing = await conversationsCollection().findOne({
-        kind: 'direct',
-        directKey: row.directKey,
-      });
-      return { row: existing, created: false };
+    // The winner of a duplicate can be undone before it is read: insert again.
+    for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt++) {
+      try {
+        await conversationsCollection().insertOne(row);
+        return { row, created: true };
+      } catch (err) {
+        if (!isDuplicateKey(err)) throw err;
+        const existing = await conversationsCollection().findOne({
+          kind: 'direct',
+          directKey: row.directKey,
+        });
+        if (existing) return { row: existing, created: false };
+      }
     }
+    throw new Meteor.Error('conflict', 'Could not start the conversation. Try again.');
   }
   const { label: name, error } = cleanLabel(label);
   if (error) throw new Meteor.Error('bad-request', error);
@@ -631,6 +635,8 @@ export async function undoStart(userId, conversationId) {
     await conversations.deleteOne({ _id: row._id });
     if (await hasPosts(id)) {
       await restoreConversation(row);
+      // The job may have found it gone and finished: tell the team it stands.
+      await announceStandupLater(await findTeam(row.teamId), userId, row, 0);
       throw POSTED();
     }
     if (row.replacesId)
@@ -646,6 +652,20 @@ export async function undoStart(userId, conversationId) {
     await conversationLabelsCollection().deleteMany({ conversationId: id });
   }
   return { conversationId: id, kind: row.kind };
+}
+
+/**
+ * Tell the team a standup started, once: claims it (`announcedAt`) only while
+ * it is open and unannounced, and Undo only closes one that is not, so exactly
+ * one of the two gets it (#967).
+ */
+export async function announceStandup(team, starterId, conversationId) {
+  const workday = await conversationsCollection().findOneAndUpdate(
+    { _id: new ObjectId(conversationId), open: true, announcedAt: { $exists: false } },
+    { $set: { announcedAt: new Date() } },
+    { returnDocument: 'after' },
+  );
+  if (workday) await notifyStandupStarted(team, starterId, workday);
 }
 
 /**
@@ -665,7 +685,7 @@ async function announceStandupLater(
     await scheduleStandupAnnouncement(String(team._id), workday._id.toHexString(), starterId, at);
   } catch (err) {
     console.error('[huddle] could not hold the standup announcement:', err);
-    await notifyStandupStarted(team, starterId, workday);
+    await announceStandup(team, starterId, workday._id.toHexString());
   }
 }
 

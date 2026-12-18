@@ -1270,7 +1270,9 @@ export default function Huddle() {
   // was open, leave it for the default one (#967).
   const closeUndoneTopic = async (undone: HuddleConversation) => {
     await refreshTopics();
-    if (conversationParam === conversationThreadId(undone.id)) {
+    // Read again: the reader may have opened another conversation meanwhile.
+    const openNow = new URLSearchParams(liveLocation().search).get('conversation');
+    if (liveLocation().pathname === HUDDLE_PATH && openNow === conversationThreadId(undone.id)) {
       setParams({ conversation: null, post: null, postId: null }, 'replace');
     }
   };
