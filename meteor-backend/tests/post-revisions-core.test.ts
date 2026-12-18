@@ -154,9 +154,20 @@ describe('reconfirmUpdate', () => {
   const [stage] = reconfirmUpdate({ replyVersion: AT, time: AT, edits });
   const { reconfirmation } = stage.$set;
 
-  it('stamps the version and time it is given', () => {
+  it('stamps the version, and a time after any confirmation of it it merges with', () => {
     expect(reconfirmation.replyVersion).toEqual({ $literal: AT });
-    expect(reconfirmation.time).toEqual({ $literal: AT });
+    expect(reconfirmation.time).toEqual({
+      $max: [
+        { $literal: AT },
+        {
+          $cond: [
+            { $eq: ['$reconfirmation.replyVersion', { $literal: AT }] },
+            { $add: ['$reconfirmation.time', 1] },
+            null,
+          ],
+        },
+      ],
+    });
   });
 
   it('merges with a stored confirmation of the same version only, capped', () => {

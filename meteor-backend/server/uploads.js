@@ -7,7 +7,7 @@ import { artifactIsEvidenceUnderReview } from './timesheet-change-requests';
 import { discardVideo, removeVideoArtifacts } from './pulsevault';
 // The backend's videoIdOf: a legacy post's full URL counts, whatever its host.
 import { CANONICAL_ITEM, cleanVideoName, listedVideoName, titleRowOf, videoIdOf, videoNamesFor } from './video-names.js';
-import { excludingPostMedia, ownUploadsAmong, uploadIdsOf, uploadUrlsIn } from './media-library-core.js';
+import { excludingPostMedia, ownUploadsAmong, uploadIdsOf, uploadPathPatterns, uploadUrlsIn } from './media-library-core.js';
 import { keepForReference, markUnusedUploads, uploadUseQueries } from './post-attachments-core.js';
 import { randomBytes } from 'crypto';
 import fs from 'fs';
@@ -558,8 +558,9 @@ async function postMedia(userId) {
   // Pulse video on someone else's post is a share, not an upload for it.
   const own = await db
     .collection('mediaitems')
-    .find({ userId, embedded: { $ne: true } }, { projection: { _id: 1 } })
+    .find({ userId, embedded: { $ne: true } }, { projection: { _id: 1, url: 1 } })
     .toArray();
+  const ownPaths = new Set(own.flatMap((item) => uploadUrlsIn(item.url)));
   const uploadText = { $regex: '/uploads/media/' };
   const [mediaIds, urls, texts, othersHistory, onOthersPosts] = await Promise.all([
     posts.distinct('attachments.mediaId', { userId }),
@@ -574,12 +575,17 @@ async function postMedia(userId) {
       )
       .toArray(),
     // ...including the history of other people's posts, where an admin's
-    // upload stays once an edit takes it off. The listing filters by owner,
-    // so other users' URLs collected here exclude nothing of theirs.
-    own.length
+    // upload stays once an edit takes it off: only posts naming this user's
+    // own uploads, and only those uploads are taken from them.
+    ownPaths.size
       ? posts
           .find(
-            { userId: { $ne: userId }, 'revisions.text': uploadText },
+            {
+              userId: { $ne: userId },
+              $or: uploadPathPatterns([...ownPaths]).map((pattern) => ({
+                'revisions.text': { $regex: pattern },
+              })),
+            },
             { projection: { 'revisions.text': 1 } },
           )
           .toArray()
@@ -600,8 +606,11 @@ async function postMedia(userId) {
     if (video) ids.add(video);
   }
   const postTexts = (post) => [post.content?.text, ...(post.revisions ?? []).map((r) => r.text)];
-  const inText = [...texts, ...othersHistory].flatMap((post) => postTexts(post).flatMap(uploadUrlsIn));
-  return { mediaIds: ids, urls: new Set(inText) };
+  const inText = texts.flatMap((post) => postTexts(post).flatMap(uploadUrlsIn));
+  const inOthersHistory = othersHistory
+    .flatMap((post) => postTexts(post).flatMap(uploadUrlsIn))
+    .filter((path) => ownPaths.has(path));
+  return { mediaIds: ids, urls: new Set([...inText, ...inOthersHistory]) };
 }
 
 /**

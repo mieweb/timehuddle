@@ -185,7 +185,15 @@ export function reconfirmUpdate({ replyVersion, time, edits }) {
       $set: {
         reconfirmation: {
           replyVersion: { $literal: replyVersion },
-          time: { $literal: time },
+          // Always after the confirmation it merges with: the merged edits keep
+          // reviews newer than `time` can be (a delayed request), and SuperChat
+          // and the client cache both go by the confirmation's time.
+          time: {
+            $max: [
+              { $literal: time },
+              { $cond: [sameVersion, { $add: ['$reconfirmation.time', 1] }, null] },
+            ],
+          },
           edits: {
             $slice: [
               {

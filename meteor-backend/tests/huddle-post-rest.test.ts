@@ -313,6 +313,10 @@ describe('huddle post authoring over REST', () => {
       );
 
     expect((await reconfirm([{ messageId: first, editedAt: newer }])).ok).toBe(true);
+    // As if that write had been stamped later than the next request's clock
+    // read (requests landing out of order).
+    const ahead = new Date(Date.now() + 60_000);
+    await posts.updateOne({ _id: new ObjectId(reply) }, { $set: { 'reconfirmation.time': ahead } });
     // A delayed request from another grouping: an older review of the first
     // post, and the second post, which the stored confirmation doesn't name.
     expect(
@@ -325,6 +329,8 @@ describe('huddle post authoring over REST', () => {
     ).toBe(true);
     const merged = await posts.findOne({ _id: new ObjectId(reply) });
     expect(merged!.reconfirmation.replyVersion.toISOString()).toBe(sent);
+    // Never earlier than the confirmation it merged with.
+    expect(merged!.reconfirmation.time).toEqual(new Date(ahead.getTime() + 1));
     expect(merged!.reconfirmation.edits).toEqual([
       { messageId: first, editedAt: newer },
       { messageId: second, editedAt: older },

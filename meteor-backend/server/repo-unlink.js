@@ -5,10 +5,10 @@
  * - Remove details: each ticket stays, with its time, but is called only by
  *   its issue number (`#482`). Its title, repository name and GitHub address
  *   are cleared from the ticket and from every place that copied them as
- *   text: Huddle updates, activity, notifications and timesheet change
- *   requests. Only the tickets this link synced or took over are touched;
- *   tickets are told apart by their own ids, so two repositories' #482 never
- *   mix. A ticket whose link a member replaced since keeps that new link, but
+ *   text: Huddle updates (and their earlier versions), activity,
+ *   notifications and timesheet change requests. Only the tickets this link
+ *   synced or took over are touched; tickets are told apart by their own ids,
+ *   so two repositories' #482 never mix. A ticket whose link a member replaced since keeps that new link, but
  *   its copies are still cleared: `repoIssueUrl` says which issue it was
  *   synced from. The rewrites are in repo-unlink-core.js.
  *
@@ -79,12 +79,21 @@ async function removeDetailsOf(ticket, fullName) {
   const secrets = [issueUrl, ...titles, fullName].filter(Boolean);
   const plain = (text) => (typeof text === 'string' ? textWithout(text, secrets, name) : text);
 
-  await rewriteEach(
-    'huddlePosts',
-    { 'content.text': { $regex: `/app/tickets/${id}\\)` } },
-    'content.text',
-    (text) => postTextWithout(text, id, name),
+  const linksTicket = { $regex: `/app/tickets/${id}\\)` };
+  await rewriteEach('huddlePosts', { 'content.text': linksTicket }, 'content.text', (text) =>
+    postTextWithout(text, id, name),
   );
+  // An edited update's earlier versions are shown too, from "(edited)",
+  // including those of an update whose current text no longer names it.
+  await rewriteEach('huddlePosts', { 'revisions.text': linksTicket }, 'revisions', (revisions) => {
+    if (!Array.isArray(revisions)) return revisions;
+    const cleared = revisions.map((revision) =>
+      typeof revision?.text === 'string'
+        ? { ...revision, text: postTextWithout(revision.text, id, name) }
+        : revision,
+    );
+    return cleared.some((revision, i) => revision.text !== revisions[i]?.text) ? cleared : revisions;
+  });
   // Notification text first: some notices keep no title of their own, so
   // their old title is known only from activity. Rewritten last, a retry
   // after a failure here would no longer know it.
