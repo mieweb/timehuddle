@@ -72,7 +72,10 @@ export async function ensureConversationIndexes() {
     { teamId: 1, dateKey: 1 },
     { unique: true, partialFilterExpression: { legacy: true }, name: 'one_legacy_workday_per_day' },
   );
-  await conversationLabelsCollection().createIndex({ userId: 1, conversationId: 1 }, { unique: true });
+  await conversationLabelsCollection().createIndex(
+    { userId: 1, conversationId: 1 },
+    { unique: true },
+  );
 }
 
 /**
@@ -138,7 +141,14 @@ async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
     // Only a legacy day never started: one a start already adopted and a later
     // start closed (#957 allows several a day) stays closed as it was.
     const reopened = await conversations.findOneAndUpdate(
-      { teamId: String(teamId), kind: 'workday', legacy: true, dateKey, open: { $ne: true }, startedAt: null },
+      {
+        teamId: String(teamId),
+        kind: 'workday',
+        legacy: true,
+        dateKey,
+        open: { $ne: true },
+        startedAt: null,
+      },
       { $set: opened },
       { returnDocument: 'after' },
     );
@@ -184,7 +194,10 @@ async function closeWorkday(workday, now = new Date()) {
     { $set: { closedAt: now }, $unset: { open: '' } },
   );
   if (modifiedCount === 1) return now;
-  const row = await conversations.findOne({ _id: workday._id }, { projection: { closedAt: 1, open: 1 } });
+  const row = await conversations.findOne(
+    { _id: workday._id },
+    { projection: { closedAt: 1, open: 1 } },
+  );
   if (row?.open) return null;
   return row?.closedAt instanceof Date ? row.closedAt : now;
 }
@@ -210,7 +223,10 @@ async function justClosed(teamId, now) {
 /** Remember the standup this start closed, so Undo can reopen it as it was (#967). */
 async function recordReplaced(workday, replaced) {
   if (!replaced) return workday;
-  await conversationsCollection().updateOne({ _id: workday._id }, { $set: { replacesId: replaced._id } });
+  await conversationsCollection().updateOne(
+    { _id: workday._id },
+    { $set: { replacesId: replaced._id } },
+  );
   return { ...workday, replacesId: replaced._id };
 }
 
@@ -311,7 +327,9 @@ export async function resolvePostConversation(
     if (typeof conversationId !== 'string' || !/^[a-f0-9]{24}$/i.test(conversationId)) {
       throw new Meteor.Error('bad-request', 'Invalid conversationId');
     }
-    const conversation = await conversationsCollection().findOne({ _id: new ObjectId(conversationId) });
+    const conversation = await conversationsCollection().findOne({
+      _id: new ObjectId(conversationId),
+    });
     if (!conversation || !canSee(conversation, userId, team)) {
       throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
     }
@@ -348,7 +366,8 @@ export async function currentWorkday(teamId, { postDate, at = new Date() } = {})
 
 /** The team, if `userId` is on it; throws otherwise. */
 async function requireTeam(userId, teamId) {
-  if (!teamId || typeof teamId !== 'string') throw new Meteor.Error('bad-request', 'teamId is required');
+  if (!teamId || typeof teamId !== 'string')
+    throw new Meteor.Error('bad-request', 'teamId is required');
   const team = await findTeam(teamId);
   if (!team) throw new Meteor.Error('not-found', 'Team not found');
   if (!isTeamMember(team, userId)) throw new Meteor.Error('forbidden', 'Not a team member');
@@ -373,7 +392,11 @@ export function toConversationShape(row, { displayLabel: shown = null, myLabel =
           startedBy: row.startedBy ?? null,
           closedAt: row.closedAt ? row.closedAt.toISOString() : null,
         }
-      : { label: row.label ?? null, memberIds: row.memberIds ?? [], createdBy: row.createdBy ?? null }),
+      : {
+          label: row.label ?? null,
+          memberIds: row.memberIds ?? [],
+          createdBy: row.createdBy ?? null,
+        }),
   };
 }
 
@@ -405,7 +428,10 @@ async function shapeFor(userId, rows) {
     const myLabel = mine.get(row._id.toHexString()) ?? null;
     return toConversationShape(row, {
       myLabel,
-      displayLabel: displayLabel(row, userId, { personalLabel: myLabel, nameOf: (id) => names.get(id) ?? null }),
+      displayLabel: displayLabel(row, userId, {
+        personalLabel: myLabel,
+        nameOf: (id) => names.get(id) ?? null,
+      }),
     });
   });
 }
@@ -426,7 +452,8 @@ async function requireVisibleConversation(userId, conversationId) {
   }
   const row = await conversationsCollection().findOne({ _id: new ObjectId(conversationId) });
   const team = row ? await findTeam(row.teamId) : null;
-  if (!row || !canSee(row, userId, team)) throw new Meteor.Error('not-found', 'Conversation not found');
+  if (!row || !canSee(row, userId, team))
+    throw new Meteor.Error('not-found', 'Conversation not found');
   return { row, team };
 }
 
@@ -453,7 +480,11 @@ export async function createConversation(userId, team, { kind, label, memberIds 
   const now = new Date();
   const base = { teamId: String(team._id), kind, createdBy: userId, createdAt: now };
   if (kind === 'direct') {
-    if (others.length !== 1) throw new Meteor.Error('bad-request', 'A direct conversation is with exactly one other person');
+    if (others.length !== 1)
+      throw new Meteor.Error(
+        'bad-request',
+        'A direct conversation is with exactly one other person',
+      );
     const row = {
       _id: new ObjectId(),
       ...base,
@@ -466,14 +497,18 @@ export async function createConversation(userId, team, { kind, label, memberIds 
       return { row, created: true };
     } catch (err) {
       if (!isDuplicateKey(err)) throw err;
-      const existing = await conversationsCollection().findOne({ kind: 'direct', directKey: row.directKey });
+      const existing = await conversationsCollection().findOne({
+        kind: 'direct',
+        directKey: row.directKey,
+      });
       return { row: existing, created: false };
     }
   }
   const { label: name, error } = cleanLabel(label);
   if (error) throw new Meteor.Error('bad-request', error);
   if (!name) throw new Meteor.Error('bad-request', 'A team conversation needs a name');
-  if (others.length === 0) throw new Meteor.Error('bad-request', 'Add at least one other team member');
+  if (others.length === 0)
+    throw new Meteor.Error('bad-request', 'Add at least one other team member');
   const row = { _id: new ObjectId(), ...base, label: name, memberIds: [userId, ...others] };
   await conversationsCollection().insertOne(row);
   return { row, created: true };
@@ -485,9 +520,13 @@ const hasPosts = async (conversationId) =>
   (await rawDb().collection('huddlePosts').countDocuments({ conversationId }, { limit: 1 })) > 0;
 
 const POSTED = () =>
-  new Meteor.Error('undo-has-posts', "Can't undo: someone has already posted, so this start stands.");
+  new Meteor.Error(
+    'undo-has-posts',
+    "Can't undo: someone has already posted, so this start stands.",
+  );
 const SUPERSEDED = () =>
   new Meteor.Error('undo-superseded', "Can't undo: a newer standup has started since.");
+const TOO_LATE = () => new Meteor.Error('undo-expired', 'Too late to undo.');
 const ALREADY_UNDONE = () => new Meteor.Error('not-found', 'Already undone.');
 
 /**
@@ -561,19 +600,32 @@ export async function undoStart(userId, conversationId) {
     throw new Meteor.Error('forbidden', 'Only the person who started this can undo it');
   }
   if (!withinUndoWindow(row, new Date())) {
-    throw new Meteor.Error('undo-expired', 'Too late to undo.');
+    throw TOO_LATE();
   }
   const conversations = conversationsCollection();
   const id = row._id.toHexString();
 
   if (row.kind === 'workday') {
+    // Not once the team has been told (announcedAt): the announcement job
+    // claims the standup the same way, so only one of the two gets it.
     const closed = await conversations.updateOne(
-      { _id: row._id, open: true, startedBy: userId, startedAt: row.startedAt },
+      {
+        _id: row._id,
+        open: true,
+        startedBy: userId,
+        startedAt: row.startedAt,
+        announcedAt: { $exists: false },
+      },
       { $set: { closedAt: new Date() }, $unset: { open: '' } },
     );
-    if (closed.modifiedCount === 0) throw SUPERSEDED();
+    if (closed.modifiedCount === 0) {
+      const now = await conversations.findOne({ _id: row._id }, { projection: { announcedAt: 1 } });
+      throw now?.announcedAt ? TOO_LATE() : SUPERSEDED();
+    }
     if (await hasPosts(id)) {
       await reopenWorkday({ _id: row._id });
+      // The announcement job may have skipped it while it was closed here.
+      await announceStandupLater(await findTeam(row.teamId), userId, row, 0);
       throw POSTED();
     }
     await conversations.deleteOne({ _id: row._id });
@@ -581,7 +633,8 @@ export async function undoStart(userId, conversationId) {
       await restoreConversation(row);
       throw POSTED();
     }
-    if (row.replacesId) await reopenWorkday({ _id: row.replacesId, kind: 'workday', open: { $ne: true } });
+    if (row.replacesId)
+      await reopenWorkday({ _id: row.replacesId, kind: 'workday', open: { $ne: true } });
   } else {
     if (await hasPosts(id)) throw POSTED();
     await conversations.deleteOne({ _id: row._id, createdBy: userId });
@@ -599,8 +652,13 @@ export async function undoStart(userId, conversationId) {
  * Tell the team a standup started, once its starter can no longer undo it. If
  * the job can't be scheduled the team is told at once rather than never.
  */
-async function announceStandupLater(team, starterId, workday) {
-  const at = new Date(Date.now() + UNDO_WINDOW_MS + UNDO_GRACE_MS);
+async function announceStandupLater(
+  team,
+  starterId,
+  workday,
+  delayMs = UNDO_WINDOW_MS + UNDO_GRACE_MS,
+) {
+  const at = new Date(Date.now() + delayMs);
   try {
     // Loaded here: agenda.js reaches this file through the delivery job.
     const { scheduleStandupAnnouncement } = await import('./agenda');
@@ -621,10 +679,16 @@ async function userRunsTeam(team, userId) {
 export async function renameConversation(userId, conversationId, label) {
   const { row, team } = await requireVisibleConversation(userId, conversationId);
   if (row.kind !== 'group') {
-    throw new Meteor.Error('bad-request', 'Only a team conversation has a shared name; set your own name instead');
+    throw new Meteor.Error(
+      'bad-request',
+      'Only a team conversation has a shared name; set your own name instead',
+    );
   }
   if (row.createdBy !== userId && !(await userRunsTeam(team, userId))) {
-    throw new Meteor.Error('forbidden', 'Only its creator or a team admin can rename it for everyone');
+    throw new Meteor.Error(
+      'forbidden',
+      'Only its creator or a team admin can rename it for everyone',
+    );
   }
   const { label: name, error } = cleanLabel(label);
   if (error) throw new Meteor.Error('bad-request', error);
@@ -707,7 +771,11 @@ Meteor.methods({
   async 'huddle.conversations.create'({ teamId, kind, label, memberIds } = {}) {
     const identity = await requireIdentity(this);
     const team = await requireTeam(identity.userId, teamId);
-    const { row, created } = await createConversation(identity.userId, team, { kind, label, memberIds });
+    const { row, created } = await createConversation(identity.userId, team, {
+      kind,
+      label,
+      memberIds,
+    });
     const [shaped] = await shapeFor(identity.userId, [row]);
     return created ? { ...shaped, undoWindowMs: UNDO_WINDOW_MS } : shaped;
   },
@@ -737,7 +805,9 @@ Meteor.methods({
   /** Set or clear the caller's own name for a conversation. */
   async 'huddle.conversations.setMyLabel'({ conversationId, label } = {}) {
     const identity = await requireIdentity(this);
-    const [shaped] = await shapeFor(identity.userId, [await setMyLabel(identity.userId, conversationId, label)]);
+    const [shaped] = await shapeFor(identity.userId, [
+      await setMyLabel(identity.userId, conversationId, label),
+    ]);
     return shaped;
   },
 });
@@ -807,7 +877,8 @@ Meteor.startup(async () => {
   }
   try {
     const { updated, workdays } = await backfillPostConversations();
-    if (updated) console.log(`[conversations] gave ${updated} posts a conversation across ${workdays} days`);
+    if (updated)
+      console.log(`[conversations] gave ${updated} posts a conversation across ${workdays} days`);
   } catch (error) {
     console.error('[conversations] backfill failed:', error);
   }

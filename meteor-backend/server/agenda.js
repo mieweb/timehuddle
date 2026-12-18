@@ -347,17 +347,29 @@ export async function initAgenda() {
   _agenda.define(CLOCK_OUT_NOTICE_JOB, async (job) => {
     const { clockEventId, userId, teamId } = job.attrs.data;
     const sessionPost = await findSessionPost(teamId, userId, clockEventId);
-    await notifyClockOutClaimed({ userId, teamId, clockEventId, postId: sessionPost?._id.toHexString() });
+    await notifyClockOutClaimed({
+      userId,
+      teamId,
+      clockEventId,
+      postId: sessionPost?._id.toHexString(),
+    });
     await job.remove();
   });
 
   // ── Job: tell the team a standup started, once its undo window is over (#967) ─
   _agenda.define(STANDUP_ANNOUNCE_JOB, async (job) => {
     const { teamId, conversationId, starterId } = job.attrs.data;
-    // An undone standup is gone, so it is never announced.
+    // Claim the announcement: only while the standup is open and not announced,
+    // and an Undo only closes one that is not. Whichever claims first wins, so
+    // an Undo in flight is never announced and an announced standup is never
+    // undone. An undone standup is gone, so it is never announced.
     const workday = await rawDb()
       .collection('huddleConversations')
-      .findOne({ _id: new ObjectId(conversationId) });
+      .findOneAndUpdate(
+        { _id: new ObjectId(conversationId), open: true, announcedAt: { $exists: false } },
+        { $set: { announcedAt: new Date() } },
+        { returnDocument: 'after' },
+      );
     const team = workday ? await findTeam(teamId) : null;
     if (team) await notifyStandupStarted(team, starterId, workday);
     await job.remove();
