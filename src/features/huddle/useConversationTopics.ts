@@ -104,6 +104,12 @@ export function useConversationTopics(
     }
     if (loadedFor !== teamId) return;
     const known = new Set(conversations.map((c) => c.id));
+    // Each return to a standup (A, B, then A again after an undo) is asked
+    // about afresh: only the live one's marker is kept.
+    const liveMarker = `open:${liveOpenId}`;
+    for (const key of [...asked.current]) {
+      if (key.startsWith('open:') && key !== liveMarker) asked.current.delete(key);
+    }
     // A start can adopt a day already in the list (a legacy one), so the open
     // standup is stale when the list has it closed, not only when it lacks it.
     const openStale =

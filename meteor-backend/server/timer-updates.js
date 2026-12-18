@@ -17,7 +17,7 @@ import { hostOf, ticketIdsForTeams } from './ticket-ids';
 import { huddleTicketLabel, redmineIssueLabel } from './ticket-label';
 import { normalizeSource } from './ticket-refs';
 import { PlanUpdate, planUpdateText, timerUpdateText } from './timer-updates-core';
-import { currentWorkday } from './conversations';
+import { conversationExists, currentWorkday } from './conversations';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -93,6 +93,14 @@ export async function insertUpdatePost({ teamId, userId, text, at }) {
     updatedAt: now,
   };
   await rawDb().collection('huddlePosts').insertOne(post);
+  // An undo of that standup's start (#967) may have removed it meanwhile: the
+  // post follows to the standup open now.
+  if (!(await conversationExists(post.conversationId))) {
+    const open = await currentWorkday(teamId, { at: now });
+    await rawDb()
+      .collection('huddlePosts')
+      .updateOne({ _id: post._id }, { $set: { conversationId: open._id.toHexString() } });
+  }
   return post._id.toHexString();
 }
 

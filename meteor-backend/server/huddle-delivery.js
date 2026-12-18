@@ -8,7 +8,7 @@ import { rawDb } from './collections';
 import { createNotification, userDisplayName } from './notify-core';
 import { usersFollowingTeam } from './notification-prefs';
 import { isAwaitingDelivery } from './huddle-schedule-core';
-import { resolvePostConversation } from './conversations';
+import { conversationExists, resolvePostConversation } from './conversations';
 import { teamForAudience } from './conversations-core';
 
 /** In-app link to a post, in the URL scheme of src/ui/ROUTING.md. */
@@ -214,6 +214,14 @@ function isTeamMember(team, userId) {
   return (team.members ?? []).includes(userId) || (team.admins ?? []).includes(userId);
 }
 
+/** The conversation a scheduled post lands in now: the one it names, if it can still go there, else the open workday. */
+async function resolveConversationId(pending, team) {
+  const conversation = await resolvePostConversation(pending.userId, team, {
+    conversationId: pending.conversationId,
+  });
+  return conversation._id.toHexString();
+}
+
 /**
  * Deliver a scheduled post: stamp `deliveredAt` (which reveals a hidden post
  * through the feed's change stream) and notify. Atomic, so a job firing twice
@@ -265,10 +273,7 @@ export async function deliverScheduledPost(postId, { force = false } = {}) {
   // winning delivery sets it (R11).
   let conversationId;
   try {
-    const conversation = await resolvePostConversation(pending.userId, team, {
-      conversationId: pending.conversationId,
-    });
-    conversationId = conversation._id.toHexString();
+    conversationId = (await resolveConversationId(pending, team));
   } catch (err) {
     if (err?.error === 'forbidden') return drop();
     throw err;
@@ -287,6 +292,18 @@ export async function deliverScheduledPost(postId, { force = false } = {}) {
       { returnDocument: 'after' },
     );
   if (!post) return { delivered: false }; // raced with something else (send now, delete, reschedule) between the checks above
+  // An undo of that conversation's start (#967) may have removed it since it
+  // was resolved: the post goes to where it would go now, or is dropped.
+  if (!(await conversationExists(conversationId))) {
+    try {
+      const moved = await resolveConversationId(pending, team);
+      await rawDb().collection('huddlePosts').updateOne({ _id: post._id }, { $set: { conversationId: moved } });
+    } catch (err) {
+      if (err?.error !== 'forbidden') throw err;
+      await rawDb().collection('huddlePosts').deleteOne({ _id: post._id });
+      return { delivered: false };
+    }
+  }
   const failedRecipientIds = await notifyPostRecipients(post, team);
   return { delivered: true, failedRecipientIds };
 }

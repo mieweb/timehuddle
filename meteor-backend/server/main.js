@@ -2082,6 +2082,11 @@ Meteor.startup(async () => {
       startedAt: { type: ['string', 'null'] },
       startedBy: { type: ['string', 'null'] },
       closedAt: { type: ['string', 'null'] },
+      undoWindowMs: {
+        type: 'number',
+        description:
+          'Only on a conversation the caller just started by hand: how long (ms) huddle.undoStart will undo it (#967)',
+      },
     },
   };
 
@@ -2180,6 +2185,20 @@ Meteor.startup(async () => {
       required: ['teamId', 'kind', 'memberIds'],
     },
     outputSchema: huddleConversationSchema,
+  });
+
+  Wormhole.expose('huddle.undoStart', {
+    description:
+      "Undo a standup, team conversation or direct conversation the caller just started, while nobody has posted in it (#967). A standup reopens the one its start closed. Refused once someone has posted, after the undo window, or by anyone but the starter",
+    inputSchema: {
+      type: 'object',
+      properties: { conversationId: { type: 'string' } },
+      required: ['conversationId'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' }, undone: { type: 'boolean' } },
+    },
   });
 
   Wormhole.expose('huddle.conversations.rename', {
