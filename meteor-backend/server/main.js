@@ -1124,8 +1124,12 @@ Meteor.startup(async () => {
       properties: {
         teamId: { type: 'string' },
         issueId: { type: 'integer', description: 'The Redmine issue number' },
+        url: {
+          type: 'string',
+          description: "Instead of issueId: the issue's address on the deployment's Redmine",
+        },
       },
-      required: ['teamId', 'issueId'],
+      required: ['teamId'],
     },
   });
 

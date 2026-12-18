@@ -1275,6 +1275,16 @@ export const ticketApi = {
     }).then(({ ticket, created }) => ({ ticket: toTicket(ticket), created })),
 
   /**
+   * `carryIssue` for the Redmine issue at `url` (#971). The server takes the
+   * number from it only when it's on the deployment's own Redmine.
+   */
+  carryIssueUrl: (teamId: string, url: string) =>
+    wormholeCall<{ ticket: Record<string, unknown>; created: boolean }>('tickets.carryIssue', {
+      teamId,
+      url,
+    }).then(({ ticket, created }) => ({ ticket: toTicket(ticket), created })),
+
+  /**
    * The tickets a search-bar query names, in any of the caller's teams
    * (#736c): an ID or ID prefix (`THX-12`, `TH-`, `RM0-233`, `pulse-2`, a bare
    * `223`), `@name`, a pasted issue link, or words in the title. Newest first
