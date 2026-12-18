@@ -66,6 +66,21 @@ describe('useComposerUploads', () => {
     );
   });
 
+  it('uploads a voice recording to the media library, its codec in the type', () => {
+    const { result, onError } = setup();
+    const clip = sizedFile('audio-1.webm', 'audio/webm;codecs=opus', MB);
+
+    act(() => void result.current.attach([clip]));
+
+    expect(mockUploadMedia).toHaveBeenCalledWith(
+      clip,
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(null);
+  });
+
   it('turns away a type the composer does not take, worded as Huddle says it', () => {
     const { result, onError } = setup();
 
@@ -74,7 +89,7 @@ describe('useComposerUploads', () => {
     expect(mockUploadMedia).not.toHaveBeenCalled();
     expect(result.current.items).toEqual([]);
     expect(onError).toHaveBeenCalledWith(
-      "archive.zip can't be attached. Photos, videos, PDFs, and Word, Excel or text files can.",
+      "archive.zip can't be attached. Photos, videos, audio clips, PDFs, and Word, Excel or text files can.",
     );
   });
 

@@ -1341,10 +1341,10 @@ export const ticketApi = {
 
 // ─── Huddle API ───────────────────────────────────────────────────────────────
 
-/** An image/video/file attached to a huddle post. */
+/** An image/video/audio clip/file attached to a huddle post. */
 export interface HuddlePostAttachment {
   mediaId: string;
-  type: 'image' | 'video' | 'file';
+  type: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnailUrl?: string;
   filename?: string;
@@ -2814,7 +2814,7 @@ export interface PulseReservation {
 export interface MediaItem {
   id: string;
   userId: string;
-  type: 'video' | 'image' | 'document';
+  type: 'video' | 'image' | 'audio' | 'document';
   mimeType: string;
   url: string;
   videoid: string | null;

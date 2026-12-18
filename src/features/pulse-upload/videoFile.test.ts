@@ -41,6 +41,10 @@ describe('isVideoFile', () => {
     expect(isVideoFile(file('call.3GP', ''))).toBe(true);
     expect(isVideoFile(file('notes.pdf', 'application/pdf'))).toBe(false);
   });
+
+  it('leaves a voice recording alone though Chrome names it .webm', () => {
+    expect(isVideoFile(file('audio-1.webm', 'audio/webm;codecs=opus'))).toBe(false);
+  });
 });
 
 describe('videoFileProblem', () => {

@@ -21,6 +21,7 @@ const labels = {
   scheduled: 'Scheduled',
   image: 'Image',
   video: 'Video',
+  audio: 'Audio clip',
   file: 'File',
   ticket: 'Linked ticket',
   post: 'Huddle post',

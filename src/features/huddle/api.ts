@@ -40,6 +40,8 @@ export function toPostAttachment(media: MediaItem): PostAttachment {
     type = 'image';
   } else if (media.type === 'video') {
     type = 'video';
+  } else if (media.type === 'audio') {
+    type = 'audio';
   } else if (media.type === 'document') {
     type = 'file';
   } else {

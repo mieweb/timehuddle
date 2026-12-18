@@ -2054,7 +2054,7 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         mediaId: { type: 'string' },
-        type: { type: 'string', enum: ['image', 'video', 'file'] },
+        type: { type: 'string', enum: ['image', 'video', 'audio', 'file'] },
         url: { type: 'string' },
         thumbnailUrl: { type: 'string' },
         filename: { type: 'string' },

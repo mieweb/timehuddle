@@ -28,13 +28,14 @@ const MINE = {
   title: 'whiteboard.png',
   size: 2048,
 };
+const CLIP = { ...MINE, _id: 'c'.repeat(24), url: '/uploads/media/clip.weba', mimeType: 'audio/webm', title: 'audio-1.webm' };
 const THEIRS = { ...MINE, _id: 'b'.repeat(24), userId: 'someone-else', url: '/uploads/media/theirs.pdf' };
 
 const clean = (attachments: unknown, existing: unknown[] = []) =>
   cleanPostAttachments({
     attachments,
     userId: ME,
-    mediaById: new Map([MINE, THEIRS].map((item) => [item._id, item])),
+    mediaById: new Map([MINE, CLIP, THEIRS].map((item) => [item._id, item])),
     pulseVideoOf: (url: string) => videoIdOf(url, ['http://localhost:3100']),
     existing,
   });
@@ -45,6 +46,12 @@ describe('cleanPostAttachments', () => {
       clean([{ mediaId: MINE._id, type: 'file', url: 'http://localhost:3100/uploads/media/mine.png', filename: 'x' }]),
     ).toEqual([
       { mediaId: MINE._id, type: 'image', url: '/uploads/media/mine.png', filename: 'whiteboard.png', size: 2048 },
+    ]);
+  });
+
+  it('stores an audio upload as audio, so it plays in the thread', () => {
+    expect(clean([{ mediaId: CLIP._id, type: 'audio', url: CLIP.url }])).toEqual([
+      { mediaId: CLIP._id, type: 'audio', url: CLIP.url, filename: 'audio-1.webm', size: 2048 },
     ]);
   });
 
