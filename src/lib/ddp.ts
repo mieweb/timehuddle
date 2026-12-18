@@ -779,13 +779,12 @@ export function ddpDocToTeam(doc: DdpDoc): import('./api').Team {
 }
 
 /**
- * The id of `teamId`'s open standup, live (#957): null while none is open,
- * undefined before the first answer. Changes as a standup starts, closes, or is
- * undone (#967).
+ * The id of `teamId`'s open standup, live (#957): null while none is open or
+ * before the first answer. Changes as a standup starts or closes.
  */
-export function useLiveOpenStandupId(teamId: string | null): string | null | undefined {
+export function useLiveOpenStandupId(teamId: string | null): string | null {
   const { docs, ready } = useLiveCollection('huddleConversations', 'huddle.openStandup', [teamId]);
-  return ready ? (docs[0]?._id ?? null) : undefined;
+  return ready ? (docs[0]?._id ?? null) : null;
 }
 
 /** Live "who is clocked in" events for the given teams (oplog-reactive). */

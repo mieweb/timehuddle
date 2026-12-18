@@ -106,7 +106,7 @@ export function useConversationTopics(
     const known = new Set(conversations.map((c) => c.id));
     // Each return to a standup (A, B, then A again after an undo) is asked
     // about afresh: only the live one's marker is kept.
-    const liveMarker = `open:${typeof liveOpenId === 'string' && liveOpenId ? liveOpenId : 'none'}`;
+    const liveMarker = `open:${liveOpenId}`;
     for (const key of [...asked.current]) {
       if (key.startsWith('open:') && key !== liveMarker) asked.current.delete(key);
     }
@@ -117,16 +117,6 @@ export function useConversationTopics(
       !!liveOpenId &&
       !asked.current.has(`open:${liveOpenId}`) &&
       conversations.some((c) => c.id === liveOpenId && !!c.closedAt);
-    // An undone first standup leaves none open: the list still has it live.
-    const openGone =
-      liveOpenId === null &&
-      !asked.current.has('open:none') &&
-      conversations.some((c) => c.kind === 'workday' && !c.closedAt);
-    if (openGone) {
-      asked.current.add('open:none');
-      void refresh();
-      return;
-    }
     const isUnknown = (id: unknown): id is string =>
       typeof id === 'string' && !!id && !known.has(id) && !asked.current.has(id);
     if (openStale) {
