@@ -1724,16 +1724,18 @@ Meteor.methods({
     const likes = post.likes ?? [];
     const hasLiked = likes.includes(this.userId);
     
+    // Not updatedAt: it is the post's edit version (post-revisions-core), and a
+    // like changes no wording.
     let result;
     if (hasLiked) {
       result = await rawDb().collection('huddlePosts').updateOne(
         { _id: toId(postId) },
-        { $pull: { likes: this.userId }, $set: { updatedAt: new Date() } }
+        { $pull: { likes: this.userId } }
       );
     } else {
       result = await rawDb().collection('huddlePosts').updateOne(
         { _id: toId(postId) },
-        { $addToSet: { likes: this.userId }, $set: { updatedAt: new Date() } }
+        { $addToSet: { likes: this.userId } }
       );
     }
     
@@ -1794,10 +1796,11 @@ Meteor.methods({
     
     await rawDb().collection('huddleComments').insertOne(commentDoc);
     
-    // Increment comment count on post
+    // Increment comment count on post. Not updatedAt: it is the post's edit
+    // version (post-revisions-core), and a comment changes no wording.
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(postId) },
-      { $inc: { commentCount: 1 }, $set: { updatedAt: commentedAt } }
+      { $inc: { commentCount: 1 } }
     );
     
     // Send notifications
@@ -1911,10 +1914,10 @@ Meteor.methods({
     // Delete the comment
     await rawDb().collection('huddleComments').deleteOne({ _id: toId(commentId) });
     
-    // Decrement comment count on post
+    // Decrement comment count on post (not updatedAt, as in addComment).
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(comment.postId) },
-      { $inc: { commentCount: -1 }, $set: { updatedAt: new Date() } }
+      { $inc: { commentCount: -1 } }
     );
     
     return 'ok';

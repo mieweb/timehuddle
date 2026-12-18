@@ -59,7 +59,8 @@ describe('editUpdate', () => {
   it('confirms the new version with reviewed edits, else clears a confirmation a change made stale', () => {
     const edits = [{ messageId: ID, editedAt: AT }];
     const confirmed = editUpdate({ ...base, reconfirmEdits: edits })[2].$set.reconfirmation;
-    expect(confirmed.time).toEqual({ $literal: AT });
+    // Stamped no earlier than the version it confirms.
+    expect(confirmed.time).toEqual({ $max: [{ $literal: AT }, confirmed.replyVersion] });
     expect(confirmed.edits).toEqual({ $literal: edits });
     expect(confirmed.replyVersion.$cond[1]).toBe('$updatedAt');
     expect(editUpdate(base)[2].$set.reconfirmation).toEqual({

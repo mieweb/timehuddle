@@ -108,7 +108,14 @@ export function editUpdate({ set, text, editedAt, metadataChanged, reconfirmEdit
     {
       $set: {
         reconfirmation: reconfirmEdits?.length
-          ? { replyVersion: VERSION_EXPR, time: { $literal: editedAt }, edits: { $literal: reconfirmEdits } }
+          ? {
+              replyVersion: VERSION_EXPR,
+              // Never before the version it confirms: a late edit's version can
+              // land after `editedAt`, and SuperChat ignores a confirmation
+              // older than its reply's version.
+              time: { $max: [{ $literal: editedAt }, VERSION_EXPR] },
+              edits: { $literal: reconfirmEdits },
+            }
           : { $cond: ['$_editChanged', '$$REMOVE', '$reconfirmation'] },
       },
     },

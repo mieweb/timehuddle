@@ -230,6 +230,22 @@ describe('huddle post authoring over REST', () => {
     );
     expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
 
+    // Saving it with the edits the author reviewed confirms its new version,
+    // stamped no earlier than that version.
+    await wormhole(
+      'huddle.updatePost',
+      { postId: reply, content: { text: 'Yes, really!', mentions: [] }, reconfirmEdits: edits },
+      authorJwt,
+    );
+    const saved = await posts.findOne({ _id: new ObjectId(reply) });
+    expect(saved!.reconfirmation.replyVersion).toEqual(saved!.updatedAt);
+    expect(saved!.reconfirmation.time.getTime()).toBeGreaterThanOrEqual(saved!.updatedAt.getTime());
+    await wormhole(
+      'huddle.updatePost',
+      { postId: reply, content: { text: 'Yes, still!', mentions: [] } },
+      authorJwt,
+    );
+
     // A late request for the version before that edit is refused, not written.
     const stale = await wormhole(
       'huddle.reconfirmPost',
@@ -238,6 +254,36 @@ describe('huddle post authoring over REST', () => {
     );
     expect(stale.ok).toBe(false);
     expect((await posts.findOne({ _id: new ObjectId(reply) }))!.reconfirmation).toBeUndefined();
+  });
+
+  it("leaves a post's edit version alone when it is liked or commented on", async () => {
+    const created = await wormhole<{ id: string }>(
+      'huddle.createPost',
+      { teamId, content: { text: 'Like me', mentions: [] }, postDate: todayString() },
+      authorJwt,
+    );
+    const postId = created.result.id;
+    const db = await getDb();
+    const posts = db.collection('huddlePosts');
+    const before = await posts.findOne({ _id: new ObjectId(postId) });
+
+    const ddp = new DDPConnection(METEOR_URL.replace(/^http/, 'ws') + '/websocket');
+    try {
+      await ddp.connect();
+      await ddp.login(AUTHOR.email, AUTHOR.password);
+      await ddp.call('huddle.toggleLike', [{ postId }]);
+      const comment = (await ddp.call('huddle.addComment', [
+        { postId, content: 'Nice', mentions: [] },
+      ])) as { id?: string; _id?: string };
+      const commentId = comment?.id ?? comment?._id;
+      if (commentId) await ddp.call('huddle.deleteComment', [{ commentId }]);
+    } finally {
+      ddp.close();
+    }
+
+    const after = await posts.findOne({ _id: new ObjectId(postId) });
+    expect(after!.likes).toEqual([authorUserId]);
+    expect(after!.updatedAt).toEqual(before!.updatedAt);
   });
 
   it('reconfirms against a legacy post whose teamId is stored as an ObjectId', async () => {
