@@ -80,6 +80,12 @@ describe('postVersion', () => {
     // A scheduled post goes out when it is delivered.
     expect(postVersion({ createdAt: sent, updatedAt: sent, deliverAt: AT, deliveredAt: AT })).toEqual(AT);
   });
+
+  it('treats an in-place wrap-up as no edit, but not an edit made after it', () => {
+    const later = new Date(AT.getTime() + 60_000);
+    expect(postVersion({ createdAt: sent, updatedAt: AT, wrapUpAt: AT })).toEqual(sent);
+    expect(postVersion({ createdAt: sent, updatedAt: later, wrapUpAt: AT })).toEqual(later);
+  });
 });
 
 describe('parseReviewedEdits', () => {

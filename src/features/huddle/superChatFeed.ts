@@ -87,6 +87,20 @@ export function shownBody(post: Pick<HuddlePost, 'content' | 'attachments'>): st
 }
 
 /**
+ * When the post's wording last changed, or undefined if it never did. Before
+ * #957 the clock-out wrap-up was written into the plan post in place, and
+ * older apps still do; that isn't an edit anyone replied around, so a post
+ * whose last change was its wrap-up doesn't read as edited.
+ */
+export function postEditedAt(
+  post: Pick<HuddlePost, 'createdAt' | 'updatedAt' | 'wrapUpAt'>,
+): string | undefined {
+  return post.updatedAt !== post.createdAt && post.updatedAt !== post.wrapUpAt
+    ? post.updatedAt
+    : undefined;
+}
+
+/**
  * A post's earlier wording and its author's confirmation, as SuperChat's
  * revision history reads them. Each earlier version is shown as its text was
  * (shownBody), so images the post still carries don't repeat in it.
@@ -960,7 +974,7 @@ export function postsToConversations(
       media: postMedia(post),
       files: postFiles(post),
       time: postAt(post),
-      editedAt: post.updatedAt !== post.createdAt ? post.updatedAt : undefined,
+      editedAt: postEditedAt(post),
       ...postRevisions(post),
       ...(isAwaitingDelivery(post) && { scheduledFor: post.deliverAt }),
     }));

@@ -1564,7 +1564,7 @@ Meteor.methods({
     const posts = rawDb().collection('huddlePosts');
     const post = await posts.findOne(
       { _id: toId(postId) },
-      { projection: { userId: 1, teamId: 1, createdAt: 1, updatedAt: 1, deliverAt: 1, deliveredAt: 1 } },
+      { projection: { userId: 1, teamId: 1, createdAt: 1, updatedAt: 1, wrapUpAt: 1, deliverAt: 1, deliveredAt: 1 } },
     );
     if (!post) {
       throw new Meteor.Error('not-found', 'Post not found');
