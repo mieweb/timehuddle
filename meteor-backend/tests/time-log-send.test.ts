@@ -33,7 +33,11 @@ type Sent = { results: Result[]; sentToRedmineAt: number | null };
 type Period = {
   interface: string;
   budget: number;
-  tickets: { key: string; sent: boolean; redmine: { subject: string; activityName: string } | null }[];
+  tickets: {
+    key: string;
+    sent: boolean;
+    redmine: { subject: string; activityName: string } | null;
+  }[];
   entries: { key: string; minutes: number; github: [] }[];
   sendStartedAt: number | null;
 };
@@ -204,7 +208,12 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ]);
     expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
     expect(created).toEqual([
-      expect.objectContaining({ issue_id: 921, hours: 1.5, spent_on: date, comments: 'Intake form' }),
+      expect.objectContaining({
+        issue_id: 921,
+        hours: 1.5,
+        spent_on: date,
+        comments: 'Intake form',
+      }),
       expect.objectContaining({ issue_id: 922, hours: 1, spent_on: date }),
     ]);
 
@@ -219,6 +228,14 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
 
     const again = await forPeriod(id);
     expect(again.result.tickets.map((t) => t.sent)).toEqual([true, true, false]);
+
+    // Logged time shows what was logged: 922 ran 70 minutes and was given 60 (#916).
+    const totals = await wormhole<{ totals: Record<string, number> }>(
+      'timers.getTicketTotals',
+      { tickets: [{ source: 'redmine', ticketId: '922' }] },
+      jwt,
+    );
+    expect(totals.result.totals['redmine:922']).toBe(60 * 60);
   });
 
   it('refuses to send or change a period again once it went', async () => {

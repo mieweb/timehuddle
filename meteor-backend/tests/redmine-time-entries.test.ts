@@ -14,6 +14,7 @@ import {
   isPushable,
   buildPushRows,
   roundUpMinutes,
+  loggedDaySeconds,
   owedDaySeconds,
   sendableForTicketDay,
   unsentTotals,
@@ -359,6 +360,15 @@ describe("rounding up (the Redmine server's setting)", () => {
     expect(owedDaySeconds(10 * 60, 7 * 60, 15)).toBe(15 * 60);
     // Without a step, the time kept to send counts exactly.
     expect(owedDaySeconds(10 * 60 + 30, 7 * 60, undefined)).toBe(3 * 60 + 30);
+  });
+
+  it('counts what a session time log sent as the minutes it logged (#981)', () => {
+    // 20m worked, 16m of it logged and sent from a session: 16m, not 20m rounded.
+    expect(loggedDaySeconds(20 * 60, 0, 15, { seconds: 20 * 60, minutes: 16 })).toBe(16 * 60);
+    // 5m more after the session still rounds up on its own.
+    expect(loggedDaySeconds(25 * 60, 0, 15, { seconds: 20 * 60, minutes: 16 })).toBe(31 * 60);
+    // With nothing sent from a session, as before.
+    expect(loggedDaySeconds(7 * 60, 0, 15, undefined)).toBe(15 * 60);
   });
 
   it('sends exact minutes, with no rounding detail, for a server that does not round', () => {

@@ -72,9 +72,9 @@ import {
   hoursAgree,
   MAX_COMMENT_LENGTH,
   PUSH_COMMENT,
+  loggedDaySeconds,
   sendableForTicketDay,
   unsentTotals,
-  owedDaySeconds,
 } from './redmine-time-entries';
 import {
   flagEntry,
@@ -85,7 +85,7 @@ import {
 } from './redmine-time-sync';
 import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
-import { REDMINE, normalizeSource } from './ticket-refs';
+import { HUDDLE, REDMINE, normalizeSource, refKey } from './ticket-refs';
 import { redmineTicketDaysFor } from './timer-core';
 
 /**
@@ -371,7 +371,8 @@ export async function roundingStepByShift(clockEventIds, account) {
  * Each Redmine issue's logged time as it goes to Redmine, in seconds by issue
  * id: every day's total, linked time included, less what was marked "Never
  * send", rounded up to the step its organization set for the user's server, as
- * a send rounds it. A day with no rounding counts as it is. Only issues in
+ * a send rounds it. A day with no rounding counts as it is. Time a session
+ * time log sent (#981) counts as the minutes it logged. Only issues in
  * `issueIds` are returned.
  */
 export async function roundedIssueSeconds(userId, issueIds) {
@@ -388,11 +389,27 @@ export async function roundedIssueSeconds(userId, issueIds) {
   const byIssue = new Map();
   for (const total of totals) {
     const key = ticketDayKey(total.ticketId, total.date);
-    const discarded = ledger.get(key)?.discardedSeconds ?? 0;
-    const seconds = owedDaySeconds(total.seconds, discarded, steps.get(key));
+    const held = ledger.get(key);
+    const seconds = loggedDaySeconds(
+      total.seconds,
+      held?.discardedSeconds ?? 0,
+      steps.get(key),
+      held && sumSessions(held.sessions.values()),
+    );
     byIssue.set(String(total.ticketId), (byIssue.get(String(total.ticketId)) ?? 0) + seconds);
   }
   return byIssue;
+}
+
+/** What session time logs sent for a day, all tickets together. */
+function sumSessions(sends) {
+  let seconds = 0;
+  let minutes = 0;
+  for (const sent of sends) {
+    seconds += sent.seconds;
+    minutes += sent.minutes;
+  }
+  return { seconds, minutes };
 }
 
 /**
@@ -460,7 +477,8 @@ export async function linkedSendAdjustment(userId, ticketIds) {
     const discarded = Math.min(total.seconds, discardLeft.get(issueDay));
     discardLeft.set(issueDay, discardLeft.get(issueDay) - discarded);
     const step = steps.get(ticketDayKey(total.ticketId, total.date));
-    const added = owedDaySeconds(total.seconds, discarded, step) - total.seconds;
+    const sent = ledger.get(issueDay)?.sessions.get(refKey(HUDDLE, total.ticketId));
+    const added = loggedDaySeconds(total.seconds, discarded, step, sent) - total.seconds;
     if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
   }
   return adjustment;

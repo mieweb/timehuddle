@@ -98,11 +98,13 @@ async function backfillSyncedSeconds() {
 /**
  * What has already been handled per ticket-day, for one user: the raw seconds
  * covered (sent or discarded), how many of those were discarded, and the whole
- * minutes Redmine holds from the entries sent.
+ * minutes Redmine holds from the entries sent. `sessions` is the part sent from
+ * session time logs (#981), by the ticket it was logged on (`ticketKey`): its
+ * raw seconds and the minutes it logged.
  *
  * `only` narrows it to one ticket-day, `{ ticketId, date }`, as in
  * `redmineTicketDaysFor`.
- * @returns {Promise<Map<string, {seconds: number, discardedSeconds: number, minutes: number}>>}
+ * @returns {Promise<Map<string, {seconds: number, discardedSeconds: number, minutes: number, sessions: Map<string, {seconds: number, minutes: number}>}>>}
  *   keyed by `ticketDayKey`
  */
 export async function pushLedgerFor(userId, only) {
@@ -125,6 +127,7 @@ export async function pushLedgerFor(userId, only) {
         syncedHours: 1,
         redmineTimeEntryId: 1,
         discardedAt: 1,
+        ticketKey: 1,
       },
     },
   ).fetchAsync();
@@ -132,12 +135,25 @@ export async function pushLedgerFor(userId, only) {
   const byKey = new Map();
   for (const row of rows) {
     const key = ticketDayKey(row.ticketId, row.date);
-    const held = byKey.get(key) ?? { seconds: 0, discardedSeconds: 0, minutes: 0 };
+    const held = byKey.get(key) ?? {
+      seconds: 0,
+      discardedSeconds: 0,
+      minutes: 0,
+      sessions: new Map(),
+    };
     const seconds = row.syncedSeconds ?? 0;
+    const minutes =
+      row.redmineTimeEntryId != null ? Math.round((row.syncedHours ?? seconds / 3600) * 60) : 0;
     held.seconds += seconds;
+    held.minutes += minutes;
     if (row.discardedAt) held.discardedSeconds += seconds;
-    else if (row.redmineTimeEntryId != null)
-      held.minutes += Math.round((row.syncedHours ?? seconds / 3600) * 60);
+    if (row.ticketKey) {
+      const sent = held.sessions.get(row.ticketKey) ?? { seconds: 0, minutes: 0 };
+      held.sessions.set(row.ticketKey, {
+        seconds: sent.seconds + seconds,
+        minutes: sent.minutes + minutes,
+      });
+    }
     byKey.set(key, held);
   }
   return byKey;

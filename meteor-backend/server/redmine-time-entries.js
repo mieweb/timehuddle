@@ -73,6 +73,18 @@ export function owedDaySeconds(seconds, discardedSeconds, step) {
 }
 
 /**
+ * A day's logged time in seconds once session time logs sent part of it (#981):
+ * what those sends logged (`sent`, its raw seconds and logged minutes), plus the
+ * rest of the day as `owedDaySeconds` counts it.
+ */
+export function loggedDaySeconds(seconds, discardedSeconds, step, sent) {
+  if (!sent) return owedDaySeconds(seconds, discardedSeconds, step);
+  return (
+    owedDaySeconds(Math.max(0, seconds - sent.seconds), discardedSeconds, step) + sent.minutes * 60
+  );
+}
+
+/**
  * The hours to send for one unsent total (see `unsentTotals`): its `minutes`,
  * or without them its seconds rounded as they stand.
  */
