@@ -30,6 +30,11 @@ export const SETTINGS_STRINGS = {
   lockForTeams: 'Lock for all teams',
   lockForOrgsAndTeams: 'Lock for all organizations and teams',
   failedToSave: 'Failed to update setting',
+  parallelTimers: {
+    title: 'Run several ticket timers at once',
+    description:
+      'Starting a ticket keeps the others running instead of switching. A break pauses them all and clock-out stops them all.',
+  },
   teamSettings: {
     clockGroup: 'Clock and tickets',
     huddleGroup: 'Huddle',

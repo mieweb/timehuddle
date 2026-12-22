@@ -47,6 +47,12 @@ const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
     description: 'People who join a team here are added to the organization too.',
     lockable: false,
   },
+  {
+    key: 'parallelTimers',
+    title: SETTINGS_STRINGS.parallelTimers.title,
+    description: SETTINGS_STRINGS.parallelTimers.description,
+    lockable: false,
+  },
   ...NOTIFICATION_DEFAULT_ROWS,
 ];
 

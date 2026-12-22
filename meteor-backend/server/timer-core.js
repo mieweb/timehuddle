@@ -35,21 +35,13 @@ function workItems() {
 }
 
 /**
- * Close the user's single running timer session (if any), and say so in Huddle
- * (#681). Returns its hex id or null.
+ * Close every running timer session of the user at a break, and say so in
+ * Huddle for each (#681). Several run at once when the org allows it (#981).
  */
 export async function closeRunningForUser(userId, now) {
-  const running = await timers().findOne({ userId, endTime: null });
-  if (!running) return null;
-  const durationSeconds = Math.max(0, Math.floor((now - running.startTime) / 1000));
-  const closed = await timers().updateOne(
-    { _id: running._id, endTime: null },
-    { $set: { endTime: now, durationSeconds } }
-  );
-  // Someone else (another tab, a clock-out) closed it first: nothing to say.
-  if (!closed.modifiedCount) return null;
-  await postTimerUpdate(TimerUpdate.STOPPED, running, { at: justBefore(now) });
-  return running._id.toHexString();
+  for (const session of await closeAllForUser(userId, now)) {
+    await postTimerUpdate(TimerUpdate.STOPPED, session, { at: justBefore(now) });
+  }
 }
 
 /**
@@ -57,16 +49,17 @@ export async function closeRunningForUser(userId, now) {
  * posted for it: the session's "Working on …" update shows its time, stopped,
  * and the clock-out says the rest. With `startedBy`, only those that began at
  * or before it: finishing a clock-out late must not close a timer of the shift
- * the person has started since. Returns how many were closed.
+ * the person has started since. Returns the sessions it closed, as they were,
+ * newest first; one another caller closed first is left out.
  */
 export async function closeAllForUser(userId, now, { startedBy } = {}) {
   const running = await timers()
     .find({ userId, endTime: null, ...(startedBy == null ? {} : { startTime: { $lte: startedBy } }) })
+    .sort({ startTime: -1 })
     .toArray();
-  if (running.length === 0) return 0;
-  let closedCount = 0;
+  const closed = [];
   for (const session of running) {
-    const closed = await timers().updateOne(
+    const result = await timers().updateOne(
       { _id: session._id, endTime: null },
       {
         $set: {
@@ -75,14 +68,14 @@ export async function closeAllForUser(userId, now, { startedBy } = {}) {
         },
       }
     );
-    if (closed.modifiedCount) closedCount += 1;
+    if (result.modifiedCount) closed.push(session);
   }
-  return closedCount;
+  return closed;
 }
 
-/** Find the timer session that closed exactly at `endTime` for the user. */
+/** The timer sessions of the user that closed exactly at `endTime`: those a break stopped. */
 export function findClosedAtTime(userId, endTime) {
-  return timers().findOne({ userId, endTime });
+  return timers().find({ userId, endTime }).sort({ startTime: 1 }).toArray();
 }
 
 /**

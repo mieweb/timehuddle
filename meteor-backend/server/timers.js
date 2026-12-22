@@ -35,7 +35,8 @@ import {
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
-import { redmineStampFor } from './timer-core';
+import { closeAllForUser, redmineStampFor } from './timer-core';
+import { resolveSettings } from './settings';
 import { discardTimerUpdate, postCheckedOff, postTimerUpdate } from './timer-updates';
 import { TimerUpdate, startAction } from './timer-updates-core';
 import { planTouchAndGo } from './session-plan';
@@ -97,19 +98,41 @@ function isPreviousDate(date, tz) {
   return date < todayInTz(tz);
 }
 
+/** Whether the organization of the shift's team lets timers run side by side (#981). */
+async function parallelTimersIn(shift) {
+  if (!isValidId(shift.teamId)) return false;
+  const team = await Teams.findOneAsync(new Mongo.ObjectID(shift.teamId));
+  return team ? (await resolveSettings(team)).parallelTimers.value : false;
+}
+
 /**
- * Close the caller's running session, if any, and return it as it was. Null
- * when nothing was running, or when something else closed it first.
+ * Start a timer on `entry` inside the caller's shift, at `now`, and tell
+ * Huddle. Without parallel timers every running timer closes first and the
+ * newest of them is `previous`, as before #981. With them nothing else stops,
+ * and starting a ticket already running gives back its running session.
  */
-async function closeRunningSession(userId, now) {
-  const running = await Timers.findOneAsync({ userId, endTime: null });
-  if (!running) return null;
-  const durationSeconds = Math.max(0, Math.floor((now - running.startTime) / 1000));
-  const closed = await Timers.updateAsync(
-    { _id: running._id, endTime: null },
-    { $set: { endTime: now, durationSeconds } },
-  );
-  return closed ? running : null;
+async function startTimer(userId, entry, now, discardSessionId) {
+  const shift = await requireActiveShift(userId);
+  const workItemId = entry._id.toHexString();
+  const parallel = await parallelTimersIn(shift);
+  if (parallel) {
+    const running = await Timers.findOneAsync({ userId, workItemId, endTime: null });
+    if (running) return { started: running, previous: null, update: null };
+  }
+  const previous = parallel ? null : ((await closeAllForUser(userId, now))[0] ?? null);
+  const sessionId = await Timers.insertAsync({
+    workItemId,
+    userId,
+    clockEventId: shift._id.toHexString(),
+    date: entry.date,
+    startTime: now,
+    endTime: null,
+    createdAt: new Date(now),
+    ...(await redmineStampFor(entry)),
+  });
+  const started = await Timers.findOneAsync(sessionId);
+  const update = await announceStart(userId, started, previous, discardSessionId);
+  return { started, previous, update };
 }
 
 /**
@@ -151,7 +174,7 @@ async function announceStart(userId, session, previous, discardSessionId) {
 async function requireActiveShift(userId) {
   const shift = await ClockEvents.findOneAsync({ userId, endTime: null });
   if (!shift) throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
-  return shift._id.toHexString();
+  return shift;
 }
 
 /** Admin timesheet notifications are a Huddle-team concept; Redmine has no team. */
@@ -522,12 +545,16 @@ Meteor.methods({
     return { days: results };
   },
 
-  /** Get the current user's running timer or null. */
+  /**
+   * The current user's running timers, newest first (#981). `session` is the
+   * newest or null, for app versions that know only one.
+   */
   async 'timers.getRunning'() {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const session = await Timers.findOneAsync({ userId, endTime: null });
-    return { session: session ? toPublicSession(session) : null };
+    const running = await Timers.find({ userId, endTime: null }, { sort: { startTime: -1 } }).fetchAsync();
+    const sessions = running.map(toPublicSession);
+    return { session: sessions[0] ?? null, sessions };
   },
 
   /** Get all running timers for members of a team. */
@@ -800,24 +827,11 @@ Meteor.methods({
     let unsentRedmine = null;
     if (startNow) {
       if (isPreviousDate(date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
-      const clockEventId = await requireActiveShift(userId);
       // One time for the session closed, the one started and their updates (#959).
-      const now = Date.now();
-      const previous = await closeRunningSession(userId, now);
-      const sessionId = await Timers.insertAsync({
-        workItemId: entry._id.toHexString(),
-        userId,
-        clockEventId,
-        date,
-        startTime: now,
-        endTime: null,
-        createdAt: new Date(now),
-        ...(await redmineStampFor(entry)),
-      });
-      const started = await Timers.findOneAsync(sessionId);
-      session = toPublicSession(started);
-      update = await announceStart(userId, started, previous, discardSessionId);
-      unsentRedmine = await unsentRedmineFor(userId, previous);
+      const result = await startTimer(userId, entry, Date.now(), discardSessionId);
+      session = toPublicSession(result.started);
+      update = result.update;
+      unsentRedmine = await unsentRedmineFor(userId, result.previous);
     }
 
     // Only notify admins if we actually created a new entry (not when reusing existing)
@@ -829,7 +843,7 @@ Meteor.methods({
   },
 
   /**
-   * Start a timer for a WorkItem. Closes any open timer first. The time is the
+   * Start a timer for a WorkItem (see `startTimer`). The time is the
    * server's (#959), one for the session closed, the one started and their
    * updates; a `now` older apps still send is ignored.
    */
@@ -843,22 +857,9 @@ Meteor.methods({
     if (entry.userId !== userId) throw new Meteor.Error('forbidden', 'Forbidden');
     if (isPreviousDate(entry.date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
 
-    const clockEventId = await requireActiveShift(userId);
-    const previous = await closeRunningSession(userId, now);
-    const sessionId = await Timers.insertAsync({
-      workItemId: entryId,
-      userId,
-      clockEventId,
-      date: entry.date,
-      startTime: now,
-      endTime: null,
-      createdAt: new Date(now),
-      ...(await redmineStampFor(entry)),
-    });
-    const session = await Timers.findOneAsync(sessionId);
-    const update = await announceStart(userId, session, previous, discardSessionId);
+    const { started, previous, update } = await startTimer(userId, entry, now, discardSessionId);
     return {
-      session: toPublicSession(session),
+      session: toPublicSession(started),
       closedSessionId: previous?._id.toHexString() ?? null,
       update,
       unsentRedmine: await unsentRedmineFor(userId, previous),

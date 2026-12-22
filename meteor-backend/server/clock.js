@@ -372,7 +372,7 @@ Meteor.methods({
     return event ? toPublicClockEvent(event, await findBreaksForEvent(event._id.toHexString())) : null;
   },
 
-  /** Pause (break start): close running timer, open a break. */
+  /** Pause (break start): close every running timer, open a break. */
   async 'clock.pause'({ teamId } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
@@ -393,7 +393,7 @@ Meteor.methods({
     return toPublicClockEvent(event, updatedBreaks);
   },
 
-  /** Resume (break end): close + classify the open break, restart the timer. */
+  /** Resume (break end): close + classify the open break, restart the timers it stopped. */
   async 'clock.resume'({ teamId } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
@@ -416,9 +416,8 @@ Meteor.methods({
       b._id.equals(openBreak._id) ? { ...b, endTime: now, ...classification } : b
     );
 
-    // Restart the timer that was stopped when the break began.
-    const closedTimer = await findClosedAtTime(userId, openBreak.startTime);
-    if (closedTimer) {
+    // Restart every timer the break stopped.
+    for (const closedTimer of await findClosedAtTime(userId, openBreak.startTime)) {
       await restartTimerForWorkItem(userId, closedTimer.workItemId, now, eventId);
     }
 

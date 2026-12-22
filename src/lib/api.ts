@@ -1702,6 +1702,8 @@ export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 export type DefaultSettingKey =
   | TeamSettingKey
   | 'allowAutoJoin'
+  // #981: several ticket timers at once; an org-only setting.
+  | 'parallelTimers'
   // Notification defaults (#784): set and locked from the org or enterprise.
   | 'notifyAdminsOnClock'
   | 'shiftEndReminders';
