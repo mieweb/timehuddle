@@ -4,7 +4,7 @@
  * total and what blocks saving. Sliding a share rebalances the others so the
  * tickets always add up to the budget. The server checks every save again.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { timeLogApi, type TimeLogEntry, type TimeLogPeriod } from '../../lib/api';
 import { formatHmm, parseDuration, rebalance } from './durations';
@@ -19,10 +19,12 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
   const [period, setPeriod] = useState<TimeLogPeriod | null>(null);
   const [typed, setTyped] = useState<Typed>({});
   const [saving, setSaving] = useState(false);
+  // Bumped to read the period again, after a send or a refused one.
+  const [reads, setReads] = useState(0);
+  const reload = useCallback(() => setReads((n) => n + 1), []);
 
   useEffect(() => {
-    setPeriod(null);
-    if (!clockEventId) return;
+    if (!clockEventId) return setPeriod(null);
     let cancelled = false;
     timeLogApi
       .forPeriod({ clockEventId, cutAt })
@@ -32,11 +34,11 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
         setTyped(typedFrom(loaded.entries));
       })
       // No period (another team's session, a cancelled cut): nothing to show.
-      .catch(() => {});
+      .catch(() => !cancelled && setPeriod(null));
     return () => {
       cancelled = true;
     };
-  }, [clockEventId, cutAt]);
+  }, [clockEventId, cutAt, reads]);
 
   const budget = period?.budget ?? 0;
   const rows = (period?.tickets ?? []).map((ticket, index) => {
@@ -77,13 +79,14 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
     slide(index, Math.min(minutes, budget));
   };
 
+  const entries: TimeLogEntry[] = rows.map((row) => ({
+    key: row.key,
+    minutes: row.minutes,
+    github: [],
+  }));
+
   const save = async () => {
     if (!period) return;
-    const entries: TimeLogEntry[] = rows.map((row) => ({
-      key: row.key,
-      minutes: row.minutes,
-      github: [],
-    }));
     setSaving(true);
     try {
       const { savedAt } = await timeLogApi.save(
@@ -103,13 +106,16 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
     total,
     over,
     blocked: over > 0 || rows.some((row) => row.invalid),
-    locked: period?.sentToRedmineAt != null,
+    entries,
+    // Once a send has started the split is what Redmine was told.
+    locked: period?.sendStartedAt != null,
     saving,
     setTyped: (key: string, value: string) => setTyped((t) => ({ ...t, [key]: value })),
     slide,
     commitTyped,
     splitEvenly: () => setShares(rows.map((row) => row.evenMinutes)),
     save,
+    reload,
   };
 }
 

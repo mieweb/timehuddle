@@ -33,4 +33,25 @@ export const sessionLogText = {
   savedAt: (ms: number) => `Saved at ${clock(ms)}`,
   notSaved: 'Not saved yet',
   saveFailed: 'Couldn’t save the time log.',
+
+  // The Send time to Redmine prompt (RedmineSendPrompt)
+  rounded: (worked: number, budget: number, step: number) =>
+    `${hm(worked)} worked, rounded up once to ${formatHmm(budget)} (${step}-minute steps).`,
+  explainRedmine:
+    'Share the session’s time across the tickets you worked. Each Redmine ticket goes as one entry.',
+  entriesLabel: 'Entries to send',
+  notRedmine: 'Not a Redmine issue: kept in TimeHuddle, not sent.',
+  sentBadge: 'Sent',
+  share: 'Share',
+  activityFor: (label: string) => `Activity for ${label}`,
+  commentFor: (label: string) => `Comment for ${label}`,
+  send: (n: number, time: string) => `Send ${n} ${n === 1 ? 'entry' : 'entries'} · ${time}`,
+  sent: (minutes: number, n: number) =>
+    `Sent ${formatHmm(minutes)} to Redmine as ${n} ${n === 1 ? 'entry' : 'entries'}.`,
+  someNotSent: 'Some entries didn’t go to Redmine. Check them below, then send again.',
+  sendFailed: 'Couldn’t send the time to Redmine. Try again, or close this to send it later.',
+
+  // The Clock page line for a Redmine user's session
+  notSentYet: 'This session’s time hasn’t been sent to Redmine yet.',
+  sentToRedmineAt: (ms: number) => `Sent to Redmine at ${clock(ms)}`,
 };

@@ -87,7 +87,7 @@ import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerS
 import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
-import { GithubTimeLogCard } from '../session-log/GithubTimeLogCard';
+import { SessionTimeLog } from '../session-log/SessionTimeLog';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
 import { sessionSecondsByTicket, withTicketTimes } from './wrapUpTimes';
@@ -397,6 +397,14 @@ export const ClockPage: React.FC = () => {
             : latest,
         null,
       );
+  // The session clocked out while this page was open: its Redmine prompt opens by itself.
+  const [clockedOutId, setClockedOutId] = useState<string | null>(null);
+  const shiftIdRef = useRef(activeClockEvent?.id ?? null);
+  useEffect(() => {
+    const previous = shiftIdRef.current;
+    shiftIdRef.current = activeClockEvent?.id ?? null;
+    if (previous && !activeClockEvent) setClockedOutId(previous);
+  }, [activeClockEvent]);
 
   // The composer being submitted stays on screen until its post and clock
   // action have both finished. Otherwise the gate flips first — a posted
@@ -1409,8 +1417,13 @@ export const ClockPage: React.FC = () => {
         {/* ── Redmine push — renders itself away when there is nothing to send ── */}
         <RedminePushPanel isClockedIn={isClockedIn} />
 
-        {/* ── Session time log — renders itself away for Redmine users ── */}
-        {sessionToLog && <GithubTimeLogCard clockEventId={sessionToLog.id} />}
+        {/* ── Session time log (#981) ── */}
+        {sessionToLog && (
+          <SessionTimeLog
+            clockEventId={sessionToLog.id}
+            prompt={clockedOutId === sessionToLog.id}
+          />
+        )}
 
         {/* ── Recent sessions ── */}
         <RecentSessionsPanel

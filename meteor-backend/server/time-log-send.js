@@ -103,7 +103,7 @@ Meteor.methods({
         userId,
         account,
         period.worked,
-        log.entries.filter((entry) => !sent.has(entry.key)),
+        log.entries.filter((entry) => entry.minutes > 0 && !sent.has(entry.key)),
       );
       const elsewhere = await sentOutsideLog(userId, period.session, [...rows.values()]);
 

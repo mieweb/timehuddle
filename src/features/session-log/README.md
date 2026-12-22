@@ -10,10 +10,13 @@ The plan is [`docs/parallel-timers-981-plan.md`](../../../docs/parallel-timers-9
 | ----------------------- | --------------------------------------------------------------------------------------------- |
 | `useSessionLog.ts`      | One period's split state: loads it, keeps typed shares, slides/rebalances, Split evenly, save |
 | `SessionLogParts.tsx`   | The shared pieces: progress, neutral split bar, a ticket's share row, the over-budget alert   |
+| `SessionTimeLog.tsx`    | What the Clock page mounts for the session just clocked out: the card, or the Redmine line    |
 | `GithubTimeLogCard.tsx` | "Log your session's time" on the Clock page after clock-out, for users without Redmine        |
+| `RedmineSendPrompt.tsx` | "Send time to Redmine" for a period: opens after clock-out; one entry per Redmine ticket      |
 | `durations.ts`          | `H:MM` formatting, reading typed times, and the rebalance that keeps shares at the budget     |
 | `sessionLogStrings.ts`  | All user-facing text (the translation seam)                                                   |
 
-From Milestone 3, Redmine users split and send the same period in the Send time
-to Redmine prompt (`../timers/RedmineSendPrompt.tsx`), built from the same hook
-and parts.
+Both build on the same hook and parts. The prompt sends through `timeLog.send`
+([`time-log-send.js`](../../../meteor-backend/server/time-log-send.js)); the
+Clock page's push dialog (`../clock/RedminePushPanel.tsx`) stays for time
+tracked before sessions were logged, and never offers time a session sent.

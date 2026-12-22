@@ -186,13 +186,13 @@ function redmineIssueOf(ticket, account) {
 /**
  * Each Redmine ticket's entry as the send dialog shows it, by ticket key: the
  * push dialog's row (`buildPushRows`) for its minutes, on its first day.
- * Tickets with no Redmine issue, or no minutes, are left out.
+ * Tickets with no Redmine issue, or not in `entries`, are left out.
  */
 export async function redmineRowsFor(userId, account, worked, entries) {
   const minutesOf = new Map(entries.map((entry) => [entry.key, entry.minutes]));
   const tickets = worked
     .map((ticket) => ({ ticket, issueId: redmineIssueOf(ticket, account) }))
-    .filter(({ ticket, issueId }) => issueId && minutesOf.get(ticket.key) > 0);
+    .filter(({ ticket, issueId }) => issueId && minutesOf.has(ticket.key));
   if (!tickets.length) return new Map();
   const { issuesById, resolveActivity } = await issueDetails(
     userId,

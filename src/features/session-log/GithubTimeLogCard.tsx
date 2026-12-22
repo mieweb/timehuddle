@@ -1,8 +1,8 @@
 /**
  * "Log your session's time" for users without Redmine (#981): after clock-out,
  * the session's exact worked time shared across its tickets and saved in
- * TimeHuddle. Renders nothing for a Redmine user (they log in the Send time to
- * Redmine prompt) or a session with no tickets worked.
+ * TimeHuddle. Redmine users log in the Send time to Redmine prompt instead
+ * (see `SessionTimeLog`).
  */
 import {
   Button,
@@ -21,7 +21,7 @@ import React from 'react';
 
 import { LogSummary, OverAlert, ShareControls } from './SessionLogParts';
 import { sessionLogText as text } from './sessionLogStrings';
-import { useSessionLog, type SessionLogRow } from './useSessionLog';
+import type { SessionLog, SessionLogRow } from './useSessionLog';
 
 /** The ticket's title, linking to its page: in the app, or out to its source. */
 const TicketLink: React.FC<{ row: SessionLogRow }> = ({ row }) => {
@@ -47,11 +47,9 @@ const TicketLink: React.FC<{ row: SessionLogRow }> = ({ row }) => {
   );
 };
 
-export const GithubTimeLogCard: React.FC<{ clockEventId: string }> = ({ clockEventId }) => {
+export const GithubTimeLogCard: React.FC<{ log: SessionLog }> = ({ log }) => {
   const toast = useToast();
-  const log = useSessionLog(clockEventId);
-  const { period } = log;
-  if (!period || period.interface !== 'github' || log.rows.length === 0) return null;
+  const period = log.period!;
 
   const save = () =>
     log.save().then(

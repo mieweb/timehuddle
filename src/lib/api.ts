@@ -3181,11 +3181,6 @@ export interface RedmineTimeEntryPushResult {
   results: RedmineTimeEntryPushOutcome[];
 }
 
-/** One ticket-day's outcome, with the activity it was sent under. */
-export interface RedmineTicketDaySendOutcome extends RedmineTimeEntryPushOutcome {
-  activityName?: string | null;
-}
-
 /** A Redmine `{ id, name }` reference (project, assignee, priority, tracker). */
 export interface RedmineNamed {
   id: number;
@@ -3551,10 +3546,27 @@ export interface TimeLogPeriod {
     timerSeconds: number;
     evenMinutes: number;
     github: GithubWorkItem[];
+    /** Its Redmine entry as the push dialog shows it; null for a ticket with no issue or no minutes. */
+    redmine: RedmineTimeEntryRow | null;
+    /** Its entry already went to Redmine. */
+    sent: boolean;
   }[];
   entries: TimeLogEntry[];
   savedAt: number | null;
+  /** When sending began; the entries are frozen from then. */
+  sendStartedAt: number | null;
+  /** When every entry for a Redmine issue had gone. */
   sentToRedmineAt: number | null;
+}
+
+/** What the user confirmed for one ticket's Redmine entry. */
+export interface TimeLogSendChoice {
+  key: string;
+  comment?: string;
+  activityId?: number;
+  /** The Billable value shown, null for none: the server refuses the entry if it moved. */
+  billable?: RedmineBillable | null;
+  billableValue?: RedmineBillable['value'];
 }
 
 type PeriodRef = { clockEventId: string; cutAt?: number | null };
@@ -3563,6 +3575,15 @@ export const timeLogApi = {
   forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
   save: (ref: PeriodRef, entries: TimeLogEntry[]): Promise<{ savedAt: number }> =>
     wormholeCall('timeLog.save', { ...ref, entries }),
+  /** Irreversible: one Redmine entry per ticket with minutes and an issue. Retrying sends what failed. */
+  send: (
+    ref: PeriodRef,
+    entries: TimeLogEntry[],
+    sends: TimeLogSendChoice[],
+  ): Promise<{
+    results: (RedmineTimeEntryPushOutcome & { key: string; activityName?: string })[];
+    sentToRedmineAt: number | null;
+  }> => wormholeCall('timeLog.send', { ...ref, entries, sends }),
 };
 
 export const redmineApi = {
@@ -3699,35 +3720,6 @@ export const redmineApi = {
      */
     push: (entries: RedmineTimeEntryPushRequest[]): Promise<RedmineTimeEntryPushResult> =>
       wormholeCall<RedmineTimeEntryPushResult>('redmine.timeEntries.push', { entries }),
-
-    /**
-     * Send one ticket-day's unsent time as a single entry, with an optional
-     * comment: what the prompt shown when a ticket timer ends calls.
-     *
-     * **Irreversible**, like `push`, but allowed while clocked in. The hours
-     * are worked out server-side, and so is the activity unless `activityId`
-     * names another that the issue's project allows.
-     */
-    sendTicketDay: (
-      ticketId: string,
-      date: string,
-      {
-        comment,
-        activityId,
-        billable,
-        billableValue,
-        hours,
-      }: Omit<RedmineTimeEntryPushRequest, 'ticketId' | 'date'> = {},
-    ): Promise<RedmineTicketDaySendOutcome> =>
-      wormholeCall<RedmineTicketDaySendOutcome>('redmine.timeEntries.sendTicketDay', {
-        ticketId,
-        date,
-        comment,
-        activityId,
-        billable,
-        billableValue,
-        hours,
-      }),
 
     /**
      * Never send one ticket-day's unsent time to Redmine. Nothing is written to

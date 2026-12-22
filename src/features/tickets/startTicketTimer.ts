@@ -19,7 +19,6 @@ import {
   timerApi,
   type TicketSourceId,
   type TimerUpdateRef,
-  type UnsentRedmineTime,
 } from '../../lib/api';
 import { toLocalDateStr } from '../../lib/date';
 
@@ -53,8 +52,6 @@ export type TicketTimerOutcome =
 export interface TicketTimerStart {
   outcome: TicketTimerOutcome;
   update: TimerUpdateRef | null;
-  /** What the ticket this start took over from left to send to Redmine. */
-  unsentRedmine?: UnsentRedmineTime | null;
 }
 
 export interface TimerTicket {
@@ -113,14 +110,12 @@ export async function startTicketTimer(
   });
   const update = result.update ?? null;
   if (!result.session) return { outcome: 'failed', update: null };
-  const unsentRedmine = result.unsentRedmine ?? null;
-
-  if (alreadyOnBoard) return { outcome: 'started-on-board', update, unsentRedmine };
+  if (alreadyOnBoard) return { outcome: 'started-on-board', update };
   try {
     await myBoardApi.addMany([{ sourceId: timed.sourceId, ticketId: timed.id }]);
-    return { outcome: 'started-and-added', update, unsentRedmine };
+    return { outcome: 'started-and-added', update };
   } catch {
-    return { outcome: 'started', update, unsentRedmine };
+    return { outcome: 'started', update };
   }
 }
 
