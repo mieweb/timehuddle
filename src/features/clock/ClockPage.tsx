@@ -87,6 +87,7 @@ import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerS
 import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
+import { SendTimeSoFar } from '../session-log/SendTimeSoFar';
 import { SessionTimeLog } from '../session-log/SessionTimeLog';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
@@ -1390,6 +1391,11 @@ export const ClockPage: React.FC = () => {
             )}
             <PulseAlternative pulse={clockPulse} label={clockPulseLabel} />
           </div>
+        )}
+
+        {/* ── Send time so far (#981) — renders itself away without Redmine ── */}
+        {activeClockEvent && (
+          <SendTimeSoFar clockEventId={activeClockEvent.id} onBreak={isPaused} />
         )}
 
         {/* An organization owner can open a team they haven't joined; clocking in needs membership. */}

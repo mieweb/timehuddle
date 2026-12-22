@@ -8,9 +8,34 @@ import React from 'react';
 import { sessionLogText as text } from './sessionLogStrings';
 import type { SessionLog, SessionLogRow } from './useSessionLog';
 
-/** The logged progress, the split bar and how to use them. */
+/** The session's earlier sends to Redmine, oldest first. */
+export const EarlierSends: React.FC<{
+  sends: { cutAt: number; sentAt: number; minutes: number }[];
+}> = ({ sends }) =>
+  sends.length === 0 ? null : (
+    <ul
+      aria-label={text.earlierSendsLabel}
+      className="session-log-earlier-sends flex flex-col gap-1"
+    >
+      {sends.map((send) => (
+        <li key={send.cutAt}>
+          <Text variant="muted" size="sm" className="tabular-nums">
+            {text.earlierSend(send.minutes, send.sentAt)}
+          </Text>
+        </li>
+      ))}
+    </ul>
+  );
+
+/** Earlier sends, "nothing left", the logged progress, the split bar and how to use them. */
 export const LogSummary: React.FC<{ log: SessionLog }> = ({ log }) => (
   <div className="session-log-summary flex flex-col gap-3">
+    <EarlierSends sends={log.period?.earlierSends ?? []} />
+    {log.budget === 0 && (
+      <Alert variant="default">
+        <AlertDescription>{text.nothingLeft}</AlertDescription>
+      </Alert>
+    )}
     <Progress
       value={Math.min(log.total, log.budget)}
       max={Math.max(log.budget, 1)}

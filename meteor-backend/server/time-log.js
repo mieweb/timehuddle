@@ -30,7 +30,7 @@ import { isValidId, rawDb } from './collections';
 import { findRedmineAccount } from './redmine-account';
 import { issueDetails, roundingStepByShift } from './redmine';
 import { onDefaultRedmine } from './redmine-client';
-import { buildPushRows } from './redmine-time-entries';
+import { buildPushRows, wholeMinutes } from './redmine-time-entries';
 import { RedmineTimeSyncs } from './collections';
 import { normalizeSource, refKey, resolveTicketRefs, HUDDLE, REDMINE } from './ticket-refs';
 import {
@@ -136,7 +136,11 @@ export async function loadPeriod(userId, clockEventId, rawCutAt) {
     findRedmineAccount(userId),
   ]);
   const row = logs.find((log) => (log.cutAt ?? null) === cutAt) ?? null;
-  if (cutAt != null && !row) throw new Meteor.Error('not-found', 'That send was cancelled');
+  // A cut not sent by clock-out is dropped: the clock-out prompt covers its time.
+  const dropped = row?.sendStartedAt == null && session.endTime != null;
+  if (cutAt != null && (!row || dropped)) {
+    throw new Meteor.Error('not-found', 'That send was cancelled');
+  }
   const bounds = periodBounds(session, logs, cutAt);
   if (!bounds) throw new Meteor.Error('session-open', 'Clock out to log this session');
 
@@ -300,8 +304,8 @@ Meteor.methods({
       final: bounds.final,
       interface: account ? 'redmine' : 'github',
       step: step ?? null,
-      workedMinutes: Math.floor(workedSeconds(bounds.start, bounds.end, breaks) / 60),
-      sessionWorkedMinutes: Math.floor(workedSeconds(session.startTime, bounds.end, breaks) / 60),
+      workedMinutes: wholeMinutes(workedSeconds(bounds.start, bounds.end, breaks)),
+      sessionWorkedMinutes: wholeMinutes(workedSeconds(session.startTime, bounds.end, breaks)),
       sentMinutes,
       budget,
       earlierSends: earlierSends(logs, bounds.start),
@@ -353,6 +357,14 @@ Meteor.methods({
       createdAt: now,
     });
     return { cutAt: now };
+  },
+
+  /** The session's mid-session sends so far, oldest first: `{cutAt, sentAt, minutes}`. */
+  async 'timeLog.sends'({ clockEventId } = {}) {
+    const { userId } = await requireIdentity(this);
+    await ownSession(userId, clockEventId);
+    const logs = await timeLogs().find({ userId, clockEventId }).toArray();
+    return { sends: earlierSends(logs, Infinity) };
   },
 
   /** Drops a cut that hasn't been sent ("Later" on Send time so far). */

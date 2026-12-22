@@ -3575,6 +3575,15 @@ export const timeLogApi = {
   forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
   save: (ref: PeriodRef, entries: TimeLogEntry[]): Promise<{ savedAt: number }> =>
     wormholeCall('timeLog.save', { ...ref, entries }),
+  /** "Send time so far": freezes a cut at now on the caller's open session. */
+  cut: (clockEventId: string): Promise<{ cutAt: number }> =>
+    wormholeCall('timeLog.cut', { clockEventId }),
+  /** Drops a cut that hasn't been sent ("Later"). */
+  cancelCut: (clockEventId: string, cutAt: number): Promise<{ cancelled: boolean }> =>
+    wormholeCall('timeLog.cancelCut', { clockEventId, cutAt }),
+  /** The session's mid-session sends so far, oldest first. */
+  sends: (clockEventId: string): Promise<{ sends: TimeLogPeriod['earlierSends'] }> =>
+    wormholeCall('timeLog.sends', { clockEventId }),
   /** Irreversible: one Redmine entry per ticket with minutes and an issue. Retrying sends what failed. */
   send: (
     ref: PeriodRef,

@@ -37,6 +37,17 @@ export const sessionLogText = {
   // The Send time to Redmine prompt (RedmineSendPrompt)
   rounded: (worked: number, budget: number, step: number) =>
     `${hm(worked)} worked, rounded up once to ${formatHmm(budget)} (${step}-minute steps).`,
+  roundedRunning: (worked: number, rounded: number, sent: number, budget: number, step: number) =>
+    `Session so far: ${hm(worked)} worked, rounded up to ${formatHmm(rounded)} (${step}-minute steps). ${formatHmm(sent)} already sent, so ${formatHmm(budget)} is left to share.`,
+  explainDraft:
+    'Your clock and timers keep running. This sends the time up to the moment you pressed Send time so far; what comes after it is sent at clock-out or in your next send.',
+  earlierSend: (minutes: number, sentAt: number) =>
+    `${formatHmm(minutes)} sent to Redmine at ${clock(sentAt)}`,
+  earlierSendsLabel: 'Sent earlier in this session',
+  nothingLeft: 'Nothing left to send: what you already sent covers this session’s rounded time.',
+  sendSoFar: 'Send time so far',
+  sendSoFarOnBreak: 'Resume from your break to send time so far',
+  sendSoFarFailed: 'Couldn’t start sending time so far.',
   explainRedmine:
     'Share the session’s time across the tickets you worked. Each Redmine ticket goes as one entry.',
   entriesLabel: 'Entries to send',

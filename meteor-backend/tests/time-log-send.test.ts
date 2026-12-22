@@ -281,6 +281,68 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ]);
   });
 
+  it('sends time so far, then the rest at clock-out, adding up to the session (milestone 4)', async () => {
+    const db = await getDb();
+    const start = Date.now() - 90 * MIN;
+    const id = await session(start, start, [['redmine:927', start, Date.now() - 5 * MIN]]);
+    await db
+      .collection('clockevents')
+      .updateOne({ _id: new ObjectId(id) }, { $set: { endTime: null } });
+
+    const cut = await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId: id }, jwt);
+    const cutAt = cut.result.cutAt;
+    const draft = await wormhole<Period>('timeLog.forPeriod', { clockEventId: id, cutAt }, jwt);
+    expect(draft.result.budget).toBe(90);
+    const sent = await wormhole<Sent>(
+      'timeLog.send',
+      { clockEventId: id, cutAt, entries: [{ key: 'redmine:927', minutes: 90, github: [] }] },
+      jwt,
+    );
+    expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+    const sends = await wormhole<{ sends: { minutes: number }[] }>(
+      'timeLog.sends',
+      { clockEventId: id },
+      jwt,
+    );
+    expect(sends.result.sends.map((each) => each.minutes)).toEqual([90]);
+
+    // 30 more minutes, then clock out: the final period starts at the cut.
+    await db
+      .collection('clockevents')
+      .updateOne({ _id: new ObjectId(id) }, { $set: { endTime: cutAt + 30 * MIN } });
+    await db
+      .collection('timers')
+      .updateOne(
+        { clockEventId: id },
+        { $set: { endTime: cutAt + 30 * MIN, durationSeconds: 120 * 60 } },
+      );
+    const rest = (await forPeriod(id)).result as Period & {
+      start: number;
+      sentMinutes: number;
+      earlierSends: unknown[];
+    };
+    expect(rest.start).toBe(cutAt);
+    expect([rest.sentMinutes, rest.budget]).toEqual([90, 30]);
+    expect(rest.earlierSends).toHaveLength(1);
+  });
+
+  it('drops a cut not sent by clock-out', async () => {
+    const db = await getDb();
+    const start = Date.now() - 60 * MIN;
+    const id = await session(start, start, [['redmine:928', start, Date.now() - MIN]]);
+    await db
+      .collection('clockevents')
+      .updateOne({ _id: new ObjectId(id) }, { $set: { endTime: null } });
+    const { cutAt } = (await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId: id }, jwt))
+      .result;
+    await db
+      .collection('clockevents')
+      .updateOne({ _id: new ObjectId(id) }, { $set: { endTime: Date.now() } });
+    const late = await wormhole('timeLog.forPeriod', { clockEventId: id, cutAt }, jwt);
+    expect(late.ok).toBe(false);
+    expect((await forPeriod(id)).result.budget).toBe(60);
+  });
+
   it('skips a ticket-day the push dialog already sent after the session started', async () => {
     const id = await session(at(16, 0), at(16, 30), [['redmine:926', at(16, 0), at(16, 30)]]);
     await (await getDb()).collection('redmine_time_syncs').insertOne({

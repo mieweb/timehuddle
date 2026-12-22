@@ -1,8 +1,8 @@
 /**
  * RedmineSendPrompt — "Send time to Redmine" for a session period (#981).
  *
- * Opens after clock-out (and again from the Clock page after Later): the
- * period's time, rounded once for the session, shared across the tickets
+ * Opens after clock-out (and again from the Clock page after Later), and for
+ * a cut from Send time so far: the period's time, rounded once for the session, shared across the tickets
  * worked, with one Redmine entry per Redmine ticket under the activity,
  * comment and Billable status chosen here. Tickets with no Redmine issue keep
  * their share in TimeHuddle and send nothing.
@@ -31,7 +31,7 @@ import {
 import { AppModal } from '@ui/AppModal';
 import React, { useEffect, useRef, useState } from 'react';
 
-import { ApiError, timeLogApi, type RedmineBillable } from '../../lib/api';
+import { ApiError, timeLogApi, type RedmineBillable, type TimeLogPeriod } from '../../lib/api';
 import { RedmineEntryCard, RedmineEntryField } from '../clock/RedmineEntryCard';
 import { billableMissing } from '../clock/redmineBillable';
 import {
@@ -63,8 +63,23 @@ const blockedOf = (row: SessionLogRow) =>
 
 interface RedmineSendPromptProps {
   log: SessionLog;
-  /** The prompt is finished with, whether the time was sent or left. */
-  onDone: () => void;
+  /** The prompt is finished with: `sent` once nothing is left to send. */
+  onDone: (sent: boolean) => void;
+}
+
+/** How the period's budget was reached: rounded once, less what was sent before it. */
+function budgetLine(period: TimeLogPeriod): string {
+  if (!period.step) return text.explainRedmine;
+  if (!period.sentMinutes) {
+    return text.rounded(period.sessionWorkedMinutes, period.budget, period.step);
+  }
+  return text.roundedRunning(
+    period.sessionWorkedMinutes,
+    period.budget + period.sentMinutes,
+    period.sentMinutes,
+    period.budget,
+    period.step,
+  );
 }
 
 export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDone }) => {
@@ -93,11 +108,11 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
   const canSendRef = useRef(canSend);
   canSendRef.current = canSend;
 
-  const finish = () => {
+  const finish = (sent = false) => {
     // The push dialog's summary and tickets' logged time are now out of date.
     window.dispatchEvent(new CustomEvent(REDMINE_TIME_SENT_EVENT));
     refreshTicketTimes();
-    onDone();
+    onDone(sent);
   };
 
   const send = async () => {
@@ -127,7 +142,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
       const failed = results.filter((result) => !result.ok && result.entryId == null);
       if (sentToRedmineAt) {
         toast.success(text.sent(minutesToSend, results.length - failed.length));
-        finish();
+        finish(true);
         return;
       }
       setFailures(Object.fromEntries(failed.map((result) => [result.key, failureText(result)])));
@@ -180,10 +195,13 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
               {text.header(period.start, period.end, period.workedMinutes)}
             </Text>
             <Text size="sm" variant="muted" className="tabular-nums">
-              {period.step
-                ? text.rounded(period.sessionWorkedMinutes, period.budget, period.step)
-                : text.explainRedmine}
+              {budgetLine(period)}
             </Text>
+            {!period.final && (
+              <Text size="xs" variant="muted">
+                {text.explainDraft}
+              </Text>
+            )}
           </div>
 
           <LogSummary log={log} />
@@ -268,7 +286,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
               {text.splitEvenly}
             </Button>
           )}
-          <Button variant="outline" onClick={finish} disabled={sending}>
+          <Button variant="outline" onClick={() => finish()} disabled={sending}>
             {ticketTimerText.redmineSendLater}
           </Button>
           <Button

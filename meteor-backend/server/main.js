@@ -1803,6 +1803,15 @@ Meteor.startup(async () => {
     },
   });
 
+  Wormhole.expose('timeLog.sends', {
+    description: "The caller's mid-session sends to Redmine on one clock session, oldest first",
+    inputSchema: {
+      type: 'object',
+      properties: { clockEventId: { type: 'string' } },
+      required: ['clockEventId'],
+    },
+  });
+
   Wormhole.expose('timeLog.cancelCut', {
     description: 'Drop a cut that has not been sent',
     inputSchema: { ...periodInput, required: ['clockEventId', 'cutAt'] },
