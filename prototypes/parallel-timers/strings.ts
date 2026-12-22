@@ -48,7 +48,6 @@ export const text = {
   clockedIn: 'Clocked in',
   onBreak: 'On break',
   clockedOut: 'Clocked out',
-  today: 'Today',
   since: (time: string) => `Since ${time}`,
   team: (clockedIn: boolean, team: string) => (clockedIn ? `On ${team}` : `Clock in to ${team}`),
   clockIn: 'Clock in',
@@ -107,8 +106,6 @@ export const text = {
     `${fmt.hm(worked)} worked, rounded up once to ${fmt.hmm(budget)} (${step}-minute steps).`,
   roundedRunning: (total: number, rounded: number, sent: number, budget: number, step: number) =>
     `Session so far: ${fmt.hm(total)} worked, rounded up to ${fmt.hmm(rounded)} (${step}-minute steps). ${fmt.hmm(sent)} already sent, so ${fmt.hmm(budget)} is left to share.`,
-  explainRedmine:
-    'Your timers overlapped, so together they add up to more than you worked. Share the session’s time across the tickets you worked, and split each ticket across its GitHub work if you like. The session was rounded up once, never per ticket.',
   explainGithub:
     'Your timers overlapped, so together they add up to more than you worked. Share the session’s exact worked time across the tickets you worked. The log stays in TimeHuddle as your record of the session.',
   logged: (total: number, budget: number) => `${fmt.hmm(total)} of ${fmt.hmm(budget)} logged`,
@@ -122,49 +119,41 @@ export const text = {
   segment: (label: string, percent: number, min: number) =>
     `${label}: ${percent}% · ${fmt.hmm(min)}`,
   shareFor: (label: string) => `Share of the session for ${label}`,
-  share: (percent: number, min: number) => `${percent}% · ${fmt.hmm(min)}`,
   overSession: (by: number) => `The tickets add up to ${fmt.hmm(by)} more than the session.`,
-  assigned: (sum: number, of: number) => `${fmt.hmm(sum)} of ${fmt.hmm(of)} assigned`,
   githubOver: 'Its GitHub items add up to more than the ticket.',
   splitEvenly: 'Split evenly',
-  save: 'Save',
   saveLog: 'Save time log',
-  sendN: (n: number) => (n === 1 ? 'Send 1 entry to Redmine' : `Send ${n} entries to Redmine`),
   savedAt: (ms: number) => `Saved at ${fmt.clock(ms)}`,
   notSaved: 'Not saved yet',
   sentAt: (ms: number) => `Sent to Redmine at ${fmt.clock(ms)}`,
-  alreadySent: 'Already sent: Redmine entries can’t be changed.',
   logSaved: 'Time log saved.',
-  sentToast: 'Prototype: the entries were not really sent to Redmine.',
 
   // Mid-session send
-  readyTitle: 'Redmine time ready to send',
-  readySummary: (tickets: number, worked: number, since: string) =>
-    `${tickets} ${tickets === 1 ? 'ticket' : 'tickets'} · ${fmt.hm(worked)} worked since ${since}`,
-  readyNoTickets: 'Start a ticket timer to have time to send.',
   sendSoFar: 'Send time so far',
   resumeToSend: 'Resume from your break to send time so far',
   earlierSend: (min: number, at: string) => `${fmt.hmm(min)} sent to Redmine at ${at}`,
-  draftTitle: 'Send your time so far',
   explainDraft:
     'Your clock and timers keep running. This sends the time up to the moment you pressed Send time so far; whatever comes after it is logged at clock-out or in your next send.',
   nothingLeft: 'Nothing left to send: what you already sent covers this session’s rounded time.',
 
-  // The Redmine send dialog (the app's "Send work entries to Redmine")
-  pushTitle: 'Send work entries to Redmine',
-  pushSentTitle: 'Sent to Redmine',
-  pushPermanent:
-    'These become permanent Redmine time entries. They cannot be edited or deleted from TimeHuddle afterwards, so check the hours and activity now, and add a comment about the work if you want one.',
-  pushEntries: 'Time entries to send to Redmine',
+  // "Send time to Redmine" (the app's RedmineSendPrompt), for a whole period
+  redmineSendTitle: 'Send time to Redmine',
+  redmineSendPermanent: 'A sent entry can only be changed in Redmine.',
+  redmineSendLater: 'Later',
+  redmineSendShortcuts: 'Cmd/Ctrl+Enter sends · Esc dismisses',
+  shareLabel: 'Share',
+  sessionEntries: 'Time entries to send to Redmine',
   activityFor: (id: number, date: string) => `Activity for issue ${id} on ${date}`,
   commentFor: (id: number, date: string) => `Comment for issue ${id} on ${date}`,
   searchActivities: 'Search activities',
   noActivity: 'No activity matches',
-  newTimeOnly: (sent: string) => `new time only · ${sent} already sent`,
-  pushSend: (n: number, hours: string) => `Send ${n} ${n === 1 ? 'entry' : 'entries'} · ${hours}`,
-  sending: 'Sending…',
-  sent: 'Sent',
-  done: 'Done',
+  sessionSend: (n: number, hours: string) =>
+    `Send ${n} ${n === 1 ? 'entry' : 'entries'} · ${hours}`,
+  sessionSent: (time: string, n: number) =>
+    `Sent ${time} to Redmine as ${n} ${n === 1 ? 'entry' : 'entries'}. (Prototype: nothing really went.)`,
+  sessionNotSent: 'This session’s time hasn’t been sent to Redmine yet.',
+  linkedGithub: (n: number, sum: number, of: number) =>
+    `Linked GitHub work (${n}) · ${fmt.hmm(sum)} of ${fmt.hmm(of)} assigned`,
   pushPrototype: 'Prototype: nothing really goes to Redmine.',
   activities: ['Development', 'Design', 'Testing', 'Meeting'],
 };

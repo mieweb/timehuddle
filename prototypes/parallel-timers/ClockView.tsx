@@ -2,8 +2,6 @@
 import {
   Badge,
   Button,
-  Card,
-  CardContent,
   cn,
   Modal,
   ModalBody,
@@ -13,8 +11,8 @@ import {
   Text,
   useToast,
 } from '@mieweb/ui';
-import { Coffee, Play, Square, Ticket } from 'lucide-react';
-import React, { useState } from 'react';
+import { Coffee, Play, Send, Square, Ticket } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 
 import type { ViewProps } from './App';
 import { ButtonPair } from './ButtonPair';
@@ -27,9 +25,7 @@ import {
   logPeriod,
   openPeriod,
   periodTickets,
-  periodWorked,
   resume,
-  sendPeriod,
   startDraft,
   runningTimers,
   shortLabel,
@@ -39,9 +35,8 @@ import {
   ticketTime,
 } from './model';
 import { fmt, text } from './strings';
-import { RedmineSendDialog, type SendEntry } from './RedmineSendDialog';
+import { SessionSendModal } from './SessionSendModal';
 import { TimeLogCard } from './TimeLogCard';
-import type { Period } from './model';
 
 const COMPACT_PILL = 'gap-2 rounded-full px-6 font-semibold';
 
@@ -49,9 +44,6 @@ export const ClockView: React.FC<ViewProps> = (props) => {
   const { team, t, now, act, goTo } = props;
   const toast = useToast();
   const [confirmOut, setConfirmOut] = useState(false);
-  // The send the Redmine dialog is showing. Kept here, not in the card: a
-  // mid-session card goes once its time is sent, and the dialog stays to say so.
-  const [pending, setPending] = useState<{ period: Period; entries: SendEntry[] } | null>(null);
   const isRedmine = TEAMS[team].iface === 'redmine';
   const draft = draftPeriod(t);
   const open = openPeriod(t, now);
@@ -62,6 +54,19 @@ export const ClockView: React.FC<ViewProps> = (props) => {
   const runningLabels = running.map((x) => shortLabel(ticketOf(team, x.key)));
   const teamName = TEAMS[team].name;
   const eyebrow = !clock ? text.clockedOut : onBreak ? text.onBreak : text.clockedIn;
+  const finalSentAt = finalPeriod ? (t.logs[finalPeriod.id]?.sentToRedmineAt ?? null) : null;
+  const canSendSoFar = !!open && !onBreak && periodTickets(t, open).length > 0;
+
+  // Redmine: the "Send time to Redmine" prompt opens by itself once a session
+  // ends with time to log, as it opens today when a timer on an issue stops.
+  const [finalOpen, setFinalOpen] = useState(false);
+  const prompted = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isRedmine || !finalPeriod || finalSentAt !== null) return;
+    if (prompted.current === finalPeriod.id) return;
+    prompted.current = finalPeriod.id;
+    setFinalOpen(true);
+  }, [isRedmine, finalPeriod?.id, finalSentAt]);
 
   const doClockOut = () => {
     act(clockOut);
@@ -185,6 +190,19 @@ export const ClockView: React.FC<ViewProps> = (props) => {
             {text.clockOut}
           </Button>
         )}
+        {/* Redmine, mid-session: freeze the time so far and send it in the prompt. */}
+        {clock && isRedmine && (
+          <Button
+            variant="outline"
+            onClick={() => act(startDraft)}
+            disabled={!canSendSoFar}
+            title={onBreak ? text.resumeToSend : undefined}
+            leftIcon={<Send className="h-4 w-4" />}
+            className={COMPACT_PILL}
+          >
+            {text.sendSoFar}
+          </Button>
+        )}
       </div>
 
       {clock && running.length > 0 && (
@@ -193,71 +211,52 @@ export const ClockView: React.FC<ViewProps> = (props) => {
         </Text>
       )}
 
-      {/* Mid-session: the app's "Redmine time ready to send" panel, open while clocked in. */}
-      {clock && isRedmine && !draft && open && (
-        <Card padding="lg" className="redmine-push-panel shrink-0">
-          <CardContent className="flex flex-col gap-2">
-            <div className="redmine-push-summary flex flex-wrap items-center justify-between gap-3">
-              <div className="redmine-push-copy">
-                <Text weight="medium">{text.readyTitle}</Text>
-                <Text variant="muted" size="xs" aria-live="polite">
-                  {periodTickets(t, open).length
-                    ? text.readySummary(
-                        periodTickets(t, open).length,
-                        periodWorked(open),
-                        fmt.clock(open.start),
-                      )
-                    : text.readyNoTickets}
-                </Text>
-              </div>
-              <Button
-                variant="primary"
-                disabled={onBreak || periodTickets(t, open).length === 0}
-                title={onBreak ? text.resumeToSend : undefined}
-                onClick={() => act(startDraft)}
-              >
-                {text.sendSoFar}
-              </Button>
-            </div>
-            {earlierSends(t, open).map((c) => (
-              <Text key={c.id} variant="muted" size="xs" className="tabular-nums">
-                {text.earlierSend(
-                  Object.values(c.entries).reduce((a, m) => a + m, 0),
-                  fmt.clock(c.sentAt),
-                )}
-              </Text>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-      {draft && (
-        <TimeLogCard
-          {...props}
-          period={draft}
-          onCancel={() => act(cancelDraft)}
-          onSend={(entries) => setPending({ period: draft, entries })}
-        />
-      )}
-      {finalPeriod && (
-        <TimeLogCard
-          {...props}
-          period={finalPeriod}
-          onSend={(entries) => setPending({ period: finalPeriod, entries })}
-        />
+      {clock && isRedmine && open && (
+        <div className="clock-earlier-sends flex flex-col gap-1">
+          {earlierSends(t, open).map((c) => (
+            <Text key={c.id} variant="muted" size="sm" className="tabular-nums">
+              {text.earlierSend(
+                Object.values(c.entries).reduce((a, m) => a + m, 0),
+                fmt.clock(c.sentAt),
+              )}
+            </Text>
+          ))}
+        </div>
       )}
 
-      <RedmineSendDialog
-        open={!!pending}
-        entries={pending?.entries ?? []}
-        day={pending?.period.start ?? now}
-        onClose={() => setPending(null)}
-        onSend={() => {
-          if (!pending) return;
-          const minutes = Object.fromEntries(pending.entries.map((e) => [e.key, e.minutes]));
-          act((x, at) => sendPeriod(x, pending.period, minutes, at));
-          toast.info(text.sentToast);
-        }}
-      />
+      {/* Redmine, after clock-out: where the prompt can be opened again after Later. */}
+      {finalPeriod && isRedmine && (
+        <div className="clock-session-log flex flex-wrap items-center gap-3" aria-live="polite">
+          <Text size="sm" variant={finalSentAt ? 'muted' : undefined}>
+            {finalSentAt ? text.sentAt(finalSentAt) : text.sessionNotSent}
+          </Text>
+          {!finalSentAt && (
+            <Button variant="primary" size="sm" onClick={() => setFinalOpen(true)}>
+              {text.redmineSendTitle}
+            </Button>
+          )}
+        </div>
+      )}
+      {finalPeriod && !isRedmine && <TimeLogCard {...props} period={finalPeriod} />}
+
+      {draft && (
+        <SessionSendModal
+          key={draft.id}
+          {...props}
+          period={draft}
+          open
+          onLater={() => act(cancelDraft)}
+        />
+      )}
+      {finalPeriod && isRedmine && finalSentAt === null && (
+        <SessionSendModal
+          key={finalPeriod.id}
+          {...props}
+          period={finalPeriod}
+          open={finalOpen}
+          onLater={() => setFinalOpen(false)}
+        />
+      )}
 
       <Modal
         open={confirmOut}
