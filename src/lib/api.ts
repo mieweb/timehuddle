@@ -2610,8 +2610,16 @@ export const timerApi = {
     ),
 
   /** Get the currently running timer for the authenticated user, or null. */
+  /** Every running timer, newest first, and whether several may run at once (#981). */
   getRunning: () =>
-    wormholeCall<{ session: Timer | null }>('timers.getRunning', {}).then((r) => r.session),
+    wormholeCall<{ sessions?: Timer[]; session: Timer | null; parallel?: boolean }>(
+      'timers.getRunning',
+      {},
+    ).then((r) => ({
+      // A server from before #981 sends only `session`.
+      sessions: r.sessions ?? (r.session ? [r.session] : []),
+      parallel: r.parallel === true,
+    })),
 
   /** Get all entries + sessions for today in local time. Admin can pass userId. */
   getToday: (userId?: string) => {

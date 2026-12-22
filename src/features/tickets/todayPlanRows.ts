@@ -1,12 +1,12 @@
 /**
  * Today's plan as My Board rows see it (M4, #886): each plan ticket's time
- * in the session you're clocked in to, and which one is running since when. TicketsPage provides it; a row reads its
+ * in the session you're clocked in to, and which are running since when. TicketsPage provides it; a row reads its
  * own entry, so the list between them needs no extra props.
  */
 import { createContext, useContext } from 'react';
 
 import type { SessionPlan } from '../../lib/api';
-import type { RunningTicket } from '../../lib/useRunningTicket';
+import type { RunningTicket } from '../../lib/useRunningTickets';
 import { ticketKey } from './sources';
 
 export interface TodayPlanRow {
@@ -19,17 +19,18 @@ export interface TodayPlanRow {
 export interface TodayPlanRows {
   /** Each plan ticket's time this session, stints already ended, by `${sourceId}:${id}`. */
   seconds: ReadonlyMap<string, number>;
-  running: { key: string; since: number } | null;
+  /** When each running ticket's time this session would have started had it run unbroken, by key. */
+  runningSince: ReadonlyMap<string, number>;
 }
 
 /**
- * The rows' view of today's plan and the running timer. A plan ticket's timer
+ * The rows' view of today's plan and the running timers. A plan ticket's timer
  * counts from its earlier stints this session too, as the Clock page's does:
  * coming back to a ticket resumes its time.
  */
 export function todayPlanRows(
   plan: SessionPlan | null,
-  running: RunningTicket | null,
+  running: readonly RunningTicket[],
 ): TodayPlanRows {
   const earlierSeconds = new Map<string, number>();
   for (const item of plan?.items ?? []) {
@@ -37,12 +38,13 @@ export function todayPlanRows(
     const key = ticketKey('huddle', item.ticketId);
     earlierSeconds.set(key, item.seconds);
   }
-  if (!running) return { seconds: earlierSeconds, running: null };
-  const earlier = (earlierSeconds.get(running.key) ?? 0) * 1000;
-  return {
-    seconds: earlierSeconds,
-    running: { key: running.key, since: running.startTime - earlier },
-  };
+  const runningSince = new Map(
+    running.map((ticket) => [
+      ticket.key,
+      ticket.startTime - (earlierSeconds.get(ticket.key) ?? 0) * 1000,
+    ]),
+  );
+  return { seconds: earlierSeconds, runningSince };
 }
 
 const TodayPlanRowsContext = createContext<TodayPlanRows | null>(null);
@@ -52,7 +54,7 @@ export const TodayPlanRowsProvider = TodayPlanRowsContext.Provider;
 export function useTodayPlanRow(key: string): TodayPlanRow {
   const rows = useContext(TodayPlanRowsContext);
   return {
-    runningSince: rows?.running?.key === key ? rows.running.since : null,
+    runningSince: rows?.runningSince.get(key) ?? null,
     seconds: rows?.seconds.get(key) ?? null,
   };
 }

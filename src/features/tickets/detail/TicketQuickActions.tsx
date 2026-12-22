@@ -10,7 +10,7 @@ import { ButtonGroup } from '@mieweb/ui';
 import React, { useState } from 'react';
 
 import type { TicketSourceId } from '../../../lib/api';
-import { useRunningTicket } from '../../../lib/useRunningTicket';
+import { runningOn, useRunningTickets } from '../../../lib/useRunningTickets';
 import { formatLoggedTime } from '../../../lib/timeUtils';
 import { useSession } from '../../../lib/useSession';
 import { TimePill } from '../../../ui/TimePill';
@@ -45,7 +45,7 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
   loggedSeconds = 0,
 }) => {
   const { user } = useSession();
-  const runningTicket = useRunningTicket(true);
+  const running = useRunningTickets(true).tickets;
   const { start, stop, busyKey } = useTicketStart();
   const { boardKeys, boardKnown } = useMyBoardKeys(user?.id ?? null);
   const boardActions = useBoardActions();
@@ -55,12 +55,11 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
   const label = timerLabel(sourceId, id, title);
   const entryKeys = [key, linkedKey].filter((k): k is string => !!k && boardKeys.has(k));
   const onBoard = entryKeys.length > 0;
-  const isTiming = runningTicket?.key === key;
+  const runningTicket = runningOn(running, key);
+  const isTiming = runningTicket !== undefined;
   // Its time this session, as My Board and the Clock page count it.
   const { plan } = useSessionPlan();
-  const runningSince = isTiming
-    ? (todayPlanRows(plan, runningTicket).running?.since ?? null)
-    : null;
+  const runningSince = todayPlanRows(plan, running).runningSince.get(key) ?? null;
   // Until a read of the board has succeeded, "not on it" is not known: say
   // nothing about adding, and offer no toggle.
   const addsToBoard = boardKnown && !onBoard && !isTiming;
@@ -82,7 +81,7 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
       : [ticketTimerText.start, ticketTimerText.startLabel(label)];
 
   const toggleTimer = () => {
-    if (isTiming && runningTicket) {
+    if (runningTicket) {
       void stop({ sessionId: runningTicket.sessionId, ticketKey: key, label });
       return;
     }

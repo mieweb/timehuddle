@@ -10,7 +10,8 @@
  * - Clocked in: the timer starts, and a toast confirms it, with a way to open
  *   the update the start posted to Huddle (#681).
  * - Leaving a ticket after under two minutes (a switch, or a stop) first asks
- *   whether to keep that ticket's update in Huddle or discard it.
+ *   whether to keep that ticket's update in Huddle or discard it. With the
+ *   org's parallel timers on (#981) starting one stops nothing, so only a stop asks.
  * - Clocked out: one "Clock In Required" prompt, owned here. **Clock In Now**
  *   clocks in, then starts the timer.
  * - Clocked out on a plan-required team: the prompt sends the user to the Clock
@@ -38,7 +39,11 @@ import { timerApi, type TimerUpdateRef } from '../../lib/api';
 import { requestHuddleRefresh } from '../../lib/huddleRefresh';
 import { useTeam } from '../../lib/TeamContext';
 import { useClockToggle } from '../../lib/useClockToggle';
-import { useRunningTicket, type RunningTicket } from '../../lib/useRunningTicket';
+import {
+  useRunningTickets,
+  type RunningTicket,
+  type RunningTimers,
+} from '../../lib/useRunningTickets';
 import { useRouter } from '../../ui/router';
 import { invalidateRedmineCache } from '../tickets/sources';
 import {
@@ -139,7 +144,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const { pathname, navigate } = useRouter();
   const { memberTeamId, activeClockEvent } = useTeam();
   const { isClockedIn, clockIn, clockInLoading, planGate } = useClockToggle();
-  const runningTicket = useRunningTicket(isClockedIn);
+  const runningTimers = useRunningTickets(isClockedIn);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // One start or stop at a time, app-wide. The state above lands a render late,
@@ -167,8 +172,8 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [pending, setPending] = useState<PendingTicketStart | null>(null);
   const [stintQuestion, setStintQuestion] = useState<ShortStintQuestion | null>(null);
   // Read inside the callbacks below without re-creating them on every change.
-  const runningRef = useRef<RunningTicket | null>(runningTicket);
-  runningRef.current = runningTicket;
+  const runningRef = useRef<RunningTimers>(runningTimers);
+  runningRef.current = runningTimers;
   const pendingRef = useRef<PendingTicketStart | null>(null);
 
   const setPendingStart = useCallback((next: PendingTicketStart | null) => {
@@ -206,8 +211,9 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const runStart = useCallback(
     async (request: TicketStartRequest): Promise<TicketTimerOutcome> => {
       const key = requestKey(request);
-      // Starting one timer stops any other (`closeRunningSession`).
-      const running = runningRef.current;
+      // Without parallel timers, starting one stops the other (`startTimer`).
+      const { tickets, parallel } = runningRef.current;
+      const running = parallel ? undefined : tickets[0];
       // The session the question was about, so that one's update is discarded
       // and no other, whatever is running by the time the start lands.
       let discardSessionId: string | undefined;
@@ -265,9 +271,9 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const stop = useCallback(
     async ({ sessionId, ticketKey, label }: TicketStopRequest): Promise<TicketTimerOutcome> => {
-      const running = runningRef.current;
+      const running = runningRef.current.tickets.find((ticket) => ticket.sessionId === sessionId);
       let discardUpdate = false;
-      if (running?.sessionId === sessionId && isShortStint(running)) {
+      if (running && isShortStint(running)) {
         const discard = await askShortStint('stop', running);
         if (discard === null) return 'cancelled';
         discardUpdate = discard;

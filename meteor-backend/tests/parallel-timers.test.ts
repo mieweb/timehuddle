@@ -8,7 +8,11 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { createUserAndGetJwt, wormhole, getDb, closeDb, purgeUser, ObjectId } from './helpers';
 
-const USER = { name: 'Parallel Timer User', email: 'wh-parallel-timers@test.dev', password: 'Password1!' };
+const USER = {
+  name: 'Parallel Timer User',
+  email: 'wh-parallel-timers@test.dev',
+  password: 'Password1!',
+};
 const CODE = 'WHPARTMR';
 
 let jwt: string;
@@ -30,14 +34,20 @@ async function start(ticketId: string) {
 }
 
 async function running() {
-  const res = await wormhole<{ session: Session | null; sessions: Session[] }>('timers.getRunning', {}, jwt);
+  const res = await wormhole<{ session: Session | null; sessions: Session[]; parallel: boolean }>(
+    'timers.getRunning',
+    {},
+    jwt,
+  );
   expect(res.ok).toBe(true);
   return res.result;
 }
 
 async function setParallel(on: boolean) {
   const db = await getDb();
-  await db.collection('organizations').updateOne({ _id: orgId }, { $set: { 'settings.parallelTimers': on } });
+  await db
+    .collection('organizations')
+    .updateOne({ _id: orgId }, { $set: { 'settings.parallelTimers': on } });
 }
 
 beforeAll(async () => {
@@ -114,13 +124,16 @@ describe('parallel timers on', () => {
     const before = await running();
     expect(before.sessions.map((s) => s.id)).toEqual([b.id, a.id]);
     expect(before.session?.id).toBe(b.id);
+    expect(before.parallel).toBe(true);
 
     expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
     expect((await running()).sessions).toEqual([]);
 
     expect((await wormhole('clock.resume', { teamId }, jwt)).ok).toBe(true);
     const resumed = await running();
-    expect(resumed.sessions.map((s) => s.workItemId).sort()).toEqual([a.workItemId, b.workItemId].sort());
+    expect(resumed.sessions.map((s) => s.workItemId).sort()).toEqual(
+      [a.workItemId, b.workItemId].sort(),
+    );
 
     expect((await wormhole('clock.stop', { teamId }, jwt)).ok).toBe(true);
     expect((await running()).sessions).toEqual([]);
@@ -137,5 +150,6 @@ describe('parallel timers off', () => {
 
     const now = await running();
     expect(now.sessions.map((s) => s.id)).toEqual([b.id]);
+    expect(now.parallel).toBe(false);
   });
 });

@@ -81,7 +81,11 @@ export const ticketTimerText = {
   pendingStart: (label: string) => `The timer on ${label} starts when you clock in.`,
   cancelPendingStart: 'Cancel',
   cancelPendingStartLabel: (label: string) => `Don't start the timer on ${label}`,
-  clockOutStopsTimer: (label: string) => `Clocking out will stop the timer on ${label}.`,
+  /** Names every running timer (#981): "on A", "on A and B". */
+  clockOutStopsTimer: (labels: string[]) =>
+    labels.length === 1
+      ? `Clocking out will stop the timer on ${labels[0]}.`
+      : `Clocking out will stop the timers on ${new Intl.ListFormat(undefined, { type: 'conjunction' }).format(labels)}.`,
 
   /**
    * Asked when a timer on a Redmine issue ends (#688): the time is sent to

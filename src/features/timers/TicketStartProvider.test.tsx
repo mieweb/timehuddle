@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError, timerApi } from '../../lib/api';
 import { useClockToggle } from '../../lib/useClockToggle';
-import { useRunningTicket, type RunningTicket } from '../../lib/useRunningTicket';
+import { useRunningTickets, type RunningTicket } from '../../lib/useRunningTickets';
 import { startTicketTimer } from '../tickets/startTicketTimer';
 
 import {
@@ -36,7 +36,7 @@ vi.mock('../tickets/startTicketTimer', async (importOriginal) => ({
 
 vi.mock('../tickets/sources', () => ({ invalidateRedmineCache: vi.fn() }));
 vi.mock('../../lib/useClockToggle', () => ({ useClockToggle: vi.fn() }));
-vi.mock('../../lib/useRunningTicket', () => ({ useRunningTicket: vi.fn() }));
+vi.mock('../../lib/useRunningTickets', () => ({ useRunningTickets: vi.fn() }));
 // The active session, as far as a waiting start cares: whether its plan has landed (#959).
 const team = { activeClockEvent: null as { planPending: boolean } | null };
 vi.mock('../../lib/TeamContext', () => ({
@@ -50,7 +50,7 @@ vi.mock('../../ui/router', () => ({
 
 const mockStart = vi.mocked(startTicketTimer);
 const mockClockToggle = vi.mocked(useClockToggle);
-const mockRunning = vi.mocked(useRunningTicket);
+const mockRunning = vi.mocked(useRunningTickets);
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -69,6 +69,7 @@ const runningFor = (ageMs: number): RunningTicket => ({
 });
 const MINUTE = 60 * 1000;
 let running: RunningTicket | null = null;
+let parallel = false;
 
 function applyMocks() {
   mockClockToggle.mockReturnValue({
@@ -77,7 +78,7 @@ function applyMocks() {
     clockInLoading: false,
     planGate: { planMissing: clock.planMissing },
   } as unknown as ReturnType<typeof useClockToggle>);
-  mockRunning.mockReturnValue(running);
+  mockRunning.mockReturnValue({ tickets: running ? [running] : [], parallel });
 }
 
 const redmineStart: TicketStartRequest = {
@@ -100,6 +101,7 @@ beforeEach(() => {
   clock.planMissing = false;
   clock.clockIn.mockResolvedValue(true);
   running = null;
+  parallel = false;
   mockStart.mockResolvedValue({ outcome: 'started-and-added', update: UPDATE });
   vi.mocked(timerApi.startSession).mockResolvedValue({} as never);
   vi.mocked(timerApi.stopSession).mockResolvedValue({} as never);
@@ -172,6 +174,23 @@ describe('TicketStartProvider', () => {
       { sourceId: 'redmine', id: '15' },
       // By id: the session the question was about.
       { ...redmineStart, teamId: 'team1', discardSessionId: 's0' },
+    );
+  });
+
+  it('with parallel timers, starting another ticket after a short stint asks nothing (#981)', async () => {
+    running = runningFor(MINUTE / 2);
+    parallel = true;
+    applyMocks();
+    const { result } = renderProvider();
+
+    await act(async () => {
+      await result.current.start(redmineStart);
+    });
+
+    expect(screen.queryByText(/switching away/)).toBeNull();
+    expect(mockStart).toHaveBeenCalledWith(
+      { sourceId: 'redmine', id: '15' },
+      { ...redmineStart, teamId: 'team1', discardSessionId: undefined },
     );
   });
 

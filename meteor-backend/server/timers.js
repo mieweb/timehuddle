@@ -546,15 +546,20 @@ Meteor.methods({
   },
 
   /**
-   * The current user's running timers, newest first (#981). `session` is the
-   * newest or null, for app versions that know only one.
+   * The current user's running timers, newest first (#981), and whether the
+   * shift they run in allows several at once. `session` is the newest or null,
+   * for app versions that know only one.
    */
   async 'timers.getRunning'() {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const running = await Timers.find({ userId, endTime: null }, { sort: { startTime: -1 } }).fetchAsync();
+    const [running, shift] = await Promise.all([
+      Timers.find({ userId, endTime: null }, { sort: { startTime: -1 } }).fetchAsync(),
+      ClockEvents.findOneAsync({ userId, endTime: null }),
+    ]);
     const sessions = running.map(toPublicSession);
-    return { session: sessions[0] ?? null, sessions };
+    const parallel = shift ? await parallelTimersIn(shift) : false;
+    return { session: sessions[0] ?? null, sessions, parallel };
   },
 
   /** Get all running timers for members of a team. */

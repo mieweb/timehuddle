@@ -22,8 +22,8 @@ export interface PlanStart {
   isBusy: (ticketId: string) => boolean;
   /** Any start or stop is in flight: one at a time, app-wide. */
   busy: boolean;
-  /** The ticket whose timer is running. */
-  runningTicketId: string | null;
+  /** Whether the ticket's timer is running. */
+  isRunning: (ticketId: string) => boolean;
   startLabel: (title: string) => string;
   stopLabel: (title: string) => string;
 }
@@ -71,7 +71,7 @@ export function withPlanStart(plugin: SuperChatRenderPlugin): SuperChatRenderPlu
     const link = <Link {...props} />;
     const ticketId = ticketIdOfHref(props.href);
     if (!plan || !ticketId || !plan.postIds.has(messageId)) return link;
-    const running = plan.runningTicketId === ticketId;
+    const running = plan.isRunning(ticketId);
     const title = textOf(props.node as HastNode | undefined) || ticketId;
     return (
       // Bounded by the bubble, so a long ticket name truncates inside it.
