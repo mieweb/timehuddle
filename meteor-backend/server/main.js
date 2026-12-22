@@ -39,6 +39,7 @@ import './my-board';
 import './clock';
 import './session-plan';
 import './time-log';
+import './time-log-send';
 import './timers';
 import './timesheet-approvals';
 import './notifications';
@@ -1660,7 +1661,10 @@ Meteor.startup(async () => {
           description:
             'The plan is posted right after this clock-in and takes its time; admins are told when it lands',
         },
-        at: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        at: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
         dateKey: {
           type: 'string',
           description:
@@ -1682,7 +1686,10 @@ Meteor.startup(async () => {
           description:
             'The wrap-up is posted right after this clock-out and takes its time; the next clock-in waits for it',
         },
-        at: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        at: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
       },
       required: ['teamId'],
     },
@@ -1801,33 +1808,59 @@ Meteor.startup(async () => {
     inputSchema: { ...periodInput, required: ['clockEventId', 'cutAt'] },
   });
 
+  const timeLogEntries = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        minutes: { type: 'integer' },
+        github: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { url: { type: 'string' }, minutes: { type: 'integer' } },
+            required: ['url', 'minutes'],
+          },
+        },
+      },
+      required: ['key', 'minutes'],
+    },
+  };
+
   Wormhole.expose('timeLog.save', {
     description: "Save a period's entries: minutes per ticket worked, and per GitHub item under it",
     inputSchema: {
       ...periodInput,
+      properties: { ...periodInput.properties, entries: timeLogEntries },
+      required: ['clockEventId', 'entries'],
+    },
+  });
+
+  Wormhole.expose('timeLog.send', {
+    description:
+      "Send a period's entries to Redmine: one entry per ticket with minutes and an issue, under the activity, comment and Billable value confirmed for it. Irreversible; retrying sends only what failed",
+    inputSchema: {
+      ...periodInput,
       properties: {
         ...periodInput.properties,
-        entries: {
+        entries: timeLogEntries,
+        sends: {
           type: 'array',
           items: {
             type: 'object',
             properties: {
               key: { type: 'string' },
-              minutes: { type: 'integer' },
-              github: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: { url: { type: 'string' }, minutes: { type: 'integer' } },
-                  required: ['url', 'minutes'],
-                },
-              },
+              comment: { type: 'string' },
+              activityId: { type: 'integer' },
+              billable: {},
+              billableValue: {},
             },
-            required: ['key', 'minutes'],
+            required: ['key'],
           },
         },
       },
-      required: ['clockEventId', 'entries'],
+      required: ['clockEventId'],
     },
   });
 
@@ -2233,7 +2266,10 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         conversations: { type: 'array', items: huddleConversationSchema },
-        canStartStandup: { type: 'boolean', description: 'Whether the caller may start a standup (#957)' },
+        canStartStandup: {
+          type: 'boolean',
+          description: 'Whether the caller may start a standup (#957)',
+        },
       },
     },
   });
@@ -2256,7 +2292,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('huddle.undoStart', {
     description:
-      "Undo a standup, team conversation or direct conversation the caller just started, while nobody has posted in it (#967). A standup reopens the one its start closed. Refused once someone has posted, after the undo window, or by anyone but the starter",
+      'Undo a standup, team conversation or direct conversation the caller just started, while nobody has posted in it (#967). A standup reopens the one its start closed. Refused once someone has posted, after the undo window, or by anyone but the starter',
     inputSchema: {
       type: 'object',
       properties: { conversationId: { type: 'string' } },
@@ -2455,7 +2491,10 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         entryId: { type: 'string' },
-        now: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        now: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
         tz: { type: 'string' },
         discardSessionId: { type: 'string' },
       },
@@ -2468,7 +2507,10 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        now: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        now: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
         discardUpdate: { type: 'boolean' },
       },
       required: ['sessionId'],

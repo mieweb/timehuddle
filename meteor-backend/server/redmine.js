@@ -98,13 +98,12 @@ export function enforceRedmineLimit(limiter, userId) {
   if (!allowed) throw tooManyRedmineRequests(retryAfterMs);
 }
 
-
 /**
  * What one user may ask of the account and push methods below. Each
  * can reach Redmine, and none is called more than a few times a minute by a
  * person using the app, so one shared, generous bound covers them.
  */
-const accountLimiter = createRateLimiter({ limit: 60, windowMs: 60 * 1000 });
+export const accountLimiter = createRateLimiter({ limit: 60, windowMs: 60 * 1000 });
 
 /**
  * Map a failed Redmine request onto the Meteor error the client expects.
@@ -122,7 +121,10 @@ export function toRedmineMeteorError(err) {
     return new Meteor.Error('invalid-key', 'Your Redmine API key was rejected.');
   }
   if (isRedmineTimeout(err)) {
-    return new Meteor.Error('unreachable', 'Redmine took too long to respond. Try again in a moment.');
+    return new Meteor.Error(
+      'unreachable',
+      'Redmine took too long to respond. Try again in a moment.',
+    );
   }
   return new Meteor.Error(
     'unreachable',
@@ -136,7 +138,10 @@ export function toRedmineMeteorError(err) {
 // in org-helpers.js used for the same concurrent-upsert race.
 Meteor.startup(async () => {
   try {
-    await RedmineLinks.createIndexAsync({ userId: 1 }, { unique: true, name: 'unique_redmine_link_user' });
+    await RedmineLinks.createIndexAsync(
+      { userId: 1 },
+      { unique: true, name: 'unique_redmine_link_user' },
+    );
   } catch (error) {
     console.error('[redmine] failed to create unique userId index:', error);
   }
@@ -267,7 +272,7 @@ function releasePushLock(userId, owner) {
  * Run `work` holding the caller's push lock, or refuse with `push-in-progress`.
  * `work` is handed a `stillHeld()` to call before each write to Redmine.
  */
-async function withPushLock(userId, work) {
+export async function withPushLock(userId, work) {
   const owner = await acquirePushLock(userId);
   if (!owner) {
     throw new Meteor.Error(
@@ -300,7 +305,8 @@ async function unsentTicketDays(userId, account, only) {
   return unsentTotals(totals, ledger, steps);
 }
 
-const objectIds = (ids) => [...new Set(ids.filter(isObjectIdHex))].map((id) => new Mongo.ObjectID(id));
+const objectIds = (ids) =>
+  [...new Set(ids.filter(isObjectIdHex))].map((id) => new Mongo.ObjectID(id));
 
 /**
  * The minutes each ticket-day rounds up to: the rounding its organization set
@@ -330,7 +336,10 @@ export async function roundingStepByShift(clockEventIds, account) {
   const host = hostOf(account.baseUrl);
   const shiftIds = objectIds(clockEventIds);
   if (!host || !shiftIds.length) return new Map();
-  const shifts = await ClockEvents.find({ _id: { $in: shiftIds } }, { fields: { teamId: 1 } }).fetchAsync();
+  const shifts = await ClockEvents.find(
+    { _id: { $in: shiftIds } },
+    { fields: { teamId: 1 } },
+  ).fetchAsync();
   const teamIds = objectIds(shifts.map((shift) => shift.teamId));
   const teams = teamIds.length
     ? await Teams.find({ _id: { $in: teamIds } }, { fields: { orgId: 1 } }).fetchAsync()
@@ -544,7 +553,11 @@ export async function unsentRedmineFor(userId, session) {
     const ticketId = await redmineIssueOf(session, account);
     if (!ticketId) return null;
     const only = { ticketId, date: session.date };
-    return sendableForTicketDay(await unsentTicketDays(userId, account, only), ticketId, session.date);
+    return sendableForTicketDay(
+      await unsentTicketDays(userId, account, only),
+      ticketId,
+      session.date,
+    );
   } catch (err) {
     console.error('[redmine] could not work out unsent time for a closed session:', err);
     return null;
@@ -567,7 +580,7 @@ function requireTicketDay(ticketId, date) {
  * A time entry's comment as it will be sent: trimmed, or '' for none. Refuses
  * anything that is not text, or is longer than Redmine accepts.
  */
-function requireComment(comment) {
+export function requireComment(comment) {
   if (comment != null && typeof comment !== 'string') {
     throw new Meteor.Error('bad-request', 'The comment must be text.');
   }
@@ -586,7 +599,7 @@ function requireComment(comment) {
  * `undefined` when the caller did not say (nothing is checked then). Only its
  * id and value are read; an explicit value edit is kept separate from this snapshot.
  */
-function requireShownBillable(shown) {
+export function requireShownBillable(shown) {
   if (shown == null) return shown;
   if (!Number.isInteger(shown.id) || !isBillableValue(shown.value)) {
     throw new Meteor.Error('bad-request', 'The Billable value must be an id and a value.');
@@ -594,7 +607,7 @@ function requireShownBillable(shown) {
   return { id: shown.id, value: shown.value };
 }
 
-function requireBillableValue(value) {
+export function requireBillableValue(value) {
   if (value !== undefined && !isBillableValue(value)) {
     throw new Meteor.Error(
       'bad-request',
@@ -643,7 +656,10 @@ function defaultBillable(copied, definition) {
 function chosenBillable(row, value) {
   const definition = row.billableField;
   const id = definition?.id ?? row.billable?.id ?? null;
-  if (value !== undefined && (id == null || (definition && !isAllowedBillable(definition, value)))) {
+  if (
+    value !== undefined &&
+    (id == null || (definition && !isAllowedBillable(definition, value)))
+  ) {
     return { reason: 'invalid-billable' };
   }
   const chosen = value ?? row.billable?.value ?? null;
@@ -674,11 +690,24 @@ async function buildPreviewRows(userId, account, { only } = {}) {
   // reads neither the user's other days nor their issues from Redmine.
   const unsynced = await unsentTicketDays(userId, account, only);
   if (!unsynced.length) return [];
+  const { issuesById, resolveActivity } = await issueDetails(
+    userId,
+    account,
+    unsynced.map((total) => total.ticketId),
+  );
+  return buildPushRows(unsynced, issuesById, resolveActivity);
+}
 
+/**
+ * What sending time to these issues needs from Redmine: each issue's subject,
+ * tracker, project and default Billable (`issuesById`, for `buildPushRows`),
+ * and `resolveActivity`, the activity and options its project allows.
+ */
+export async function issueDetails(userId, account, ticketIds) {
   // Without a definition the row has no dropdown, and its copied value goes as before.
   let billableField = await billableDefinition(userId, account).catch(() => null);
 
-  const issueIds = [...new Set(unsynced.map((total) => total.ticketId))];
+  const issueIds = [...new Set(ticketIds.map(String))];
 
   // A Redmine outage must not blank the dialog: without issue detail every row
   // is reported as `issue-unavailable`, which is the truth rather than silence.
@@ -742,7 +771,7 @@ async function buildPreviewRows(userId, account, { only } = {}) {
     };
   };
 
-  return buildPushRows(unsynced, issuesById, resolveActivity);
+  return { issuesById, resolveActivity };
 }
 
 /**
@@ -754,7 +783,7 @@ async function buildPreviewRows(userId, account, { only } = {}) {
  * comparison allows a minute of slack (`hoursAgree`), because Redmine keeps
  * time to the minute; a larger gap means it stored something else entirely.
  */
-async function pushOneEntry(userId, account, row, activityId, comment, customFields) {
+async function pushOneEntry(userId, account, row, activityId, comment, customFields, ledger) {
   const base = { ticketId: row.ticketId, date: row.date, hours: row.hours };
 
   let created;
@@ -794,6 +823,7 @@ async function pushOneEntry(userId, account, row, activityId, comment, customFie
     redmineTimeEntryId: entryId,
     seconds: row.seconds,
     hours: row.hours,
+    ...ledger,
   });
 
   // A read-back that fails, or that Redmine will not show this key, confirms
@@ -806,7 +836,13 @@ async function pushOneEntry(userId, account, row, activityId, comment, customFie
   }
   if (!hoursAgree(row.hours, Number(stored.hours))) {
     await flagEntry(entryId, 'hours-mismatch');
-    return { ...base, ok: false, reason: 'hours-mismatch', storedHours: Number(stored.hours), entryId };
+    return {
+      ...base,
+      ok: false,
+      reason: 'hours-mismatch',
+      storedHours: Number(stored.hours),
+      entryId,
+    };
   }
 
   return { ...base, ok: true, entryId };
@@ -834,7 +870,10 @@ Meteor.methods({
     // disconnecting mid-shift is not a way around it.
     const currentBaseUrl = linkedRedmineBaseUrl(existing?.baseUrl);
     if (baseUrl !== currentBaseUrl && (await hasOpenShift(userId))) {
-      throw new Meteor.Error('clocked-in', 'Clock out before switching to a different Redmine URL.');
+      throw new Meteor.Error(
+        'clocked-in',
+        'Clock out before switching to a different Redmine URL.',
+      );
     }
 
     let user;
@@ -925,15 +964,12 @@ Meteor.methods({
     if (one) requireTicketDay(ticketId, date);
 
     const account = await findRedmineAccount(userId);
-    if (!account) return { connected: false, idle: true, rows: [], baseUrl: optionalRedmineBaseUrl() };
+    if (!account)
+      return { connected: false, idle: true, rows: [], baseUrl: optionalRedmineBaseUrl() };
     enforceRedmineLimit(accountLimiter, userId);
 
     const idle = await isIdleForPush(userId);
-    const rows = await buildPreviewRows(
-      userId,
-      account,
-      one ? { only: { ticketId, date } } : {},
-    );
+    const rows = await buildPreviewRows(userId, account, one ? { only: { ticketId, date } } : {});
     return { connected: true, idle, rows, baseUrl: account.baseUrl };
   },
 
@@ -1044,36 +1080,16 @@ Meteor.methods({
     return withPushLock(userId, async (stillHeld) => {
       const [row] = await buildPreviewRows(userId, account, { only: { ticketId, date } });
       if (!row) return { ticketId, date, ok: false, reason: 'already-synced-or-gone' };
-      if (row.blockedReason) return { ticketId, date, ok: false, reason: row.blockedReason };
-      // Billable is read again here, and a sent entry is permanent: a value that
-      // moved since the user confirmed it needs confirming again.
-      if (billableChanged(row, shownBillable, billableValue)) {
-        return { ticketId, date, ok: false, reason: 'billable-changed' };
-      }
-      // Likewise the hours, which the server's rounding can move.
-      if (hoursChanged(row, hours)) return { ticketId, date, ok: false, reason: 'hours-changed' };
-
-      const activity = chosenActivity(row, activityId);
-      if (!activity) return { ticketId, date, ok: false, reason: 'invalid-activity' };
-      const billableChoice = chosenBillable(row, billableValue);
-      if (billableChoice.reason) return { ticketId, date, ok: false, reason: billableChoice.reason };
-
-      // Renewed right before the write, as `push` does per entry: reading the
-      // issue from Redmine can take long enough for the lock to go stale, and
-      // losing it means another send may be writing this same time.
-      if (!(await stillHeld())) return { ticketId, date, ok: false, reason: 'push-interrupted' };
-
-      const outcome = await pushOneEntry(
-        userId,
-        account,
-        row,
-        activity.id,
-        text,
-        billableChoice.customFields,
-      );
+      const outcome = await sendRow(userId, account, row, stillHeld, {
+        comment: text,
+        activityId,
+        billable: shownBillable,
+        billableValue,
+        hours,
+      });
       // As in `push`: logged time is one of the relevant list's signals.
       bustUserCaches(userId);
-      return { ...outcome, activityName: activity.name };
+      return outcome;
     });
   },
 });
@@ -1106,52 +1122,52 @@ async function pushRequestedEntries(userId, account, entries, stillHeld) {
       });
       continue;
     }
-    if (row.blockedReason) {
-      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: row.blockedReason });
-      continue;
-    }
-
-    // As in `sendTicketDay`: a Billable value that moved since it was shown.
-    if (billableChanged(row, requireShownBillable(requested.billable), requested.billableValue)) {
-      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: 'billable-changed' });
-      continue;
-    }
-    if (hoursChanged(row, requested.hours)) {
-      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: 'hours-changed' });
-      continue;
-    }
-
-    // An override the project does not allow rejects the row (`chosenActivity`).
-    const activity = chosenActivity(row, requested.activityId);
-    if (!activity) {
-      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: 'invalid-activity' });
-      continue;
-    }
-    const billableChoice = chosenBillable(row, requested.billableValue);
-    if (billableChoice.reason) {
-      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: billableChoice.reason });
-      continue;
-    }
-
-    // Renewed before every write, so the lock cannot go stale under a long
-    // push. Losing it means another push took over: stop, rather than risk
-    // both sending the same time.
-    if (!(await stillHeld())) {
-      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: 'push-interrupted' });
-      continue;
-    }
-
     results.push(
-      await pushOneEntry(
-        userId,
-        account,
-        row,
-        activity.id,
-        requireComment(requested.comment),
-        billableChoice.customFields,
-      ),
+      await sendRow(userId, account, row, stillHeld, {
+        ...requested,
+        comment: requireComment(requested.comment),
+        billable: requireShownBillable(requested.billable),
+      }),
     );
   }
 
   return results;
+}
+
+/**
+ * Send one preview row as one entry, after checking it still matches what the
+ * user confirmed, or say why it can't go. Shared by every way of sending time.
+ *
+ * `choice` is what the user confirmed: `comment` (already checked), and
+ * optionally `activityId`, the `billable` value shown, a picked
+ * `billableValue` and the `hours` shown. `ledger` is extra fields for the
+ * ledger row (a session send's `timeLogId`).
+ */
+export async function sendRow(userId, account, row, stillHeld, choice, ledger) {
+  const fail = (reason) => ({ ticketId: row.ticketId, date: row.date, ok: false, reason });
+  if (row.blockedReason) return fail(row.blockedReason);
+  // Billable is read again here, and a sent entry is permanent: a value that
+  // moved since the user confirmed it needs confirming again.
+  if (billableChanged(row, choice.billable, choice.billableValue)) return fail('billable-changed');
+  // Likewise the hours, which the server's rounding can move.
+  if (hoursChanged(row, choice.hours)) return fail('hours-changed');
+  // An override the project does not allow rejects the row (`chosenActivity`).
+  const activity = chosenActivity(row, choice.activityId);
+  if (!activity) return fail('invalid-activity');
+  const billableChoice = chosenBillable(row, choice.billableValue);
+  if (billableChoice.reason) return fail(billableChoice.reason);
+  // Renewed right before every write: reading Redmine can take long enough for
+  // the lock to go stale, and losing it means another send may be writing this
+  // same time. Stop rather than risk both sending it.
+  if (!(await stillHeld())) return fail('push-interrupted');
+  const outcome = await pushOneEntry(
+    userId,
+    account,
+    row,
+    activity.id,
+    choice.comment,
+    billableChoice.customFields,
+    ledger,
+  );
+  return { ...outcome, activityName: activity.name };
 }

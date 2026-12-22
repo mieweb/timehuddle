@@ -20,6 +20,7 @@ const at = (h: number, m: number) => Date.UTC(2026, 11, 21, h, m);
 const lunch = { startTime: at(12, 0), endTime: at(12, 30), type: 'meal' };
 const sentCut = (h: number, m: number, minutes: number[]) => ({
   cutAt: at(h, m),
+  sendStartedAt: at(h, m),
   sentToRedmineAt: at(h, m),
   entries: minutes.map((n, i) => ({ key: `t${i}`, minutes: n })),
 });
@@ -108,19 +109,53 @@ describe('evenSplit', () => {
 });
 
 describe('periodTickets', () => {
+  const keyOf = (t: object) => (t as { key: string }).key;
   const timers = [
-    { key: 'b', startTime: at(9, 0), endTime: at(10, 0) },
-    { key: 'a', startTime: at(8, 30), endTime: null },
-    { key: 'b', startTime: at(11, 0), endTime: at(11, 30) },
-    { key: 'c', startTime: at(7, 0), endTime: at(8, 0) },
+    {
+      key: 'b',
+      date: '2026-12-21',
+      startTime: at(9, 0),
+      endTime: at(10, 0),
+      durationSeconds: 3590,
+    },
+    { key: 'a', date: '2026-12-21', startTime: at(8, 30), endTime: null, redmineIssueId: '42' },
+    { key: 'b', date: '2026-12-21', startTime: at(11, 0), endTime: at(11, 30) },
+    { key: 'c', date: '2026-12-21', startTime: at(7, 0), endTime: at(8, 0) },
   ];
 
   it('lists tickets in the order first worked with their time inside the period', () => {
-    expect(
-      periodTickets(timers, at(8, 0), at(11, 15), (t: object) => (t as { key: string }).key),
-    ).toEqual([
-      { key: 'a', timerSeconds: (2 * 60 + 45) * 60 },
-      { key: 'b', timerSeconds: 75 * 60 },
+    const tickets = periodTickets(timers, at(8, 0), at(11, 15), keyOf);
+    expect(tickets.map((t) => [t.key, t.timerSeconds, t.redmineIssueId])).toEqual([
+      ['a', (2 * 60 + 45) * 60, '42'],
+      ['b', 75 * 60, null],
+    ]);
+  });
+
+  it('counts a timer wholly inside at its recorded seconds, the ledger’s figure', () => {
+    const [, b] = periodTickets(timers, at(8, 0), at(11, 15), keyOf);
+    expect(b.days).toEqual([{ date: '2026-12-21', seconds: 3590 + 15 * 60 }]);
+  });
+
+  it('keeps a ticket’s time on each day apart', () => {
+    const late = [
+      {
+        key: 'a',
+        date: '2026-12-21',
+        startTime: at(23, 0),
+        endTime: at(23, 59),
+        durationSeconds: 3540,
+      },
+      {
+        key: 'a',
+        date: '2026-12-22',
+        startTime: at(24, 0),
+        endTime: at(25, 0),
+        durationSeconds: 3600,
+      },
+    ];
+    expect(periodTickets(late, at(22, 0), at(26, 0), keyOf)[0].days).toEqual([
+      { date: '2026-12-21', seconds: 3540 },
+      { date: '2026-12-22', seconds: 3600 },
     ]);
   });
 });

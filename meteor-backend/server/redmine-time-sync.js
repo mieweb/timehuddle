@@ -19,6 +19,14 @@
  *                       dialog). `syncedSeconds` is the time discarded, which
  *                       counts as handled so it is never offered again; no
  *                       entry exists in Redmine.
+ *   timeLogId           set when the entry was sent from a session's time log
+ *                       (#981): the `timelogs` row it came from (hex id), and `ticketKey`
+ *                       the ticket (`source:ticketId`) it was sent for. Its
+ *                       `syncedSeconds` are that ticket's timer seconds in the
+ *                       period, so every reader of the ledger counts them as sent.
+ *   coveredByEntryId    instead of `redmineTimeEntryId`, on a session ticket's
+ *                       time on another day (a session across midnight): handled
+ *                       by that entry, with no hours of its own.
  *
  * **Why one row per entry, not per ticket-day.** Entries are create-only, so
  * with one entry per ticket-day any work done after a mid-day push could never
@@ -103,9 +111,22 @@ export async function pushLedgerFor(userId, only) {
     {
       userId,
       ...(only ? { ticketId: String(only.ticketId), date: only.date } : {}),
-      $or: [{ redmineTimeEntryId: { $type: 'number' } }, { discardedAt: { $type: 'date' } }],
+      $or: [
+        { redmineTimeEntryId: { $type: 'number' } },
+        { discardedAt: { $type: 'date' } },
+        { coveredByEntryId: { $type: 'number' } },
+      ],
     },
-    { fields: { ticketId: 1, date: 1, syncedSeconds: 1, syncedHours: 1, redmineTimeEntryId: 1 } },
+    {
+      fields: {
+        ticketId: 1,
+        date: 1,
+        syncedSeconds: 1,
+        syncedHours: 1,
+        redmineTimeEntryId: 1,
+        discardedAt: 1,
+      },
+    },
   ).fetchAsync();
 
   const byKey = new Map();
@@ -114,8 +135,9 @@ export async function pushLedgerFor(userId, only) {
     const held = byKey.get(key) ?? { seconds: 0, discardedSeconds: 0, minutes: 0 };
     const seconds = row.syncedSeconds ?? 0;
     held.seconds += seconds;
-    if (row.redmineTimeEntryId == null) held.discardedSeconds += seconds;
-    else held.minutes += Math.round((row.syncedHours ?? seconds / 3600) * 60);
+    if (row.discardedAt) held.discardedSeconds += seconds;
+    else if (row.redmineTimeEntryId != null)
+      held.minutes += Math.round((row.syncedHours ?? seconds / 3600) * 60);
     byKey.set(key, held);
   }
   return byKey;
@@ -139,9 +161,20 @@ export async function pushedEntryIdsFor(userId, ticketId) {
   return new Set(rows.map((row) => row.redmineTimeEntryId));
 }
 
-/** Record an entry Redmine has just created. */
-export function recordEntry(userId, ticketId, date, { redmineTimeEntryId, seconds, hours }) {
-  return RedmineTimeSyncs.insertAsync({
+/**
+ * Record an entry Redmine has just created. A session send (#981) adds its
+ * `timeLogId` and `ticketKey`, and `otherDays`: the ticket's seconds on other
+ * days of the period, recorded as covered by this entry.
+ */
+export async function recordEntry(
+  userId,
+  ticketId,
+  date,
+  { redmineTimeEntryId, seconds, hours, timeLogId, ticketKey, otherDays = [] },
+) {
+  const now = new Date();
+  const fromLog = timeLogId ? { timeLogId, ticketKey } : {};
+  await RedmineTimeSyncs.insertAsync({
     userId,
     ticketId,
     date,
@@ -149,9 +182,25 @@ export function recordEntry(userId, ticketId, date, { redmineTimeEntryId, second
     redmineTimeEntryId,
     syncedSeconds: seconds,
     syncedHours: hours,
-    lastAttemptAt: new Date(),
+    lastAttemptAt: now,
     failureReason: null,
+    ...fromLog,
   });
+  for (const day of otherDays) {
+    await RedmineTimeSyncs.insertAsync({
+      userId,
+      ticketId,
+      date: day.date,
+      source: 'redmine',
+      redmineTimeEntryId: null,
+      coveredByEntryId: redmineTimeEntryId,
+      syncedSeconds: day.seconds,
+      syncedHours: 0,
+      lastAttemptAt: now,
+      failureReason: null,
+      ...fromLog,
+    });
+  }
 }
 
 /**

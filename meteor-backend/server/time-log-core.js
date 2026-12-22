@@ -30,8 +30,12 @@ export function workedSeconds(from, to, breaks) {
   return Math.max(0, span - computeDeductedBreakSeconds(inside, to));
 }
 
-/** A log row is a mid-session send once it has a cut and was sent. */
-const isSentCut = (log) => log.cutAt != null && log.sentToRedmineAt != null;
+/**
+ * A log row is a mid-session send once it has a cut and its send has started:
+ * its entries are frozen then, and whatever didn't go yet is retried from it,
+ * so the next period starts at its cut either way.
+ */
+const isSentCut = (log) => log.cutAt != null && log.sendStartedAt != null;
 
 const logMinutes = (log) => (log.entries ?? []).reduce((sum, e) => sum + e.minutes, 0);
 
@@ -40,7 +44,7 @@ const logMinutes = (log) => (log.entries ?? []).reduce((sum, e) => sum + e.minut
  * the session to have ended; otherwise it is the cut being sent.
  *
  * @param {{startTime: number, endTime: number|null}} session
- * @param {Array<{cutAt: number|null, sentToRedmineAt: number|null}>} logs the session's log rows
+ * @param {Array<{cutAt: number|null, sendStartedAt: number|null}>} logs the session's log rows
  * @param {number|null} cutAt
  * @returns {{start: number, end: number, final: boolean}|null} null when it cannot exist yet
  */
@@ -66,7 +70,11 @@ export function earlierSends(logs, start) {
   return logs
     .filter((log) => isSentCut(log) && log.cutAt <= start)
     .sort((a, b) => a.cutAt - b.cutAt)
-    .map((log) => ({ cutAt: log.cutAt, sentAt: log.sentToRedmineAt, minutes: logMinutes(log) }));
+    .map((log) => ({
+      cutAt: log.cutAt,
+      sentAt: log.sentToRedmineAt ?? log.sendStartedAt,
+      minutes: logMinutes(log),
+    }));
 }
 
 /**
@@ -96,21 +104,45 @@ export function secondsIn(timer, start, end) {
 }
 
 /**
+ * A timer's seconds in the period as the Redmine ledger counts them: its
+ * recorded `durationSeconds` when it ran wholly inside, else the part inside.
+ * Recording a sent ticket's time this way zeroes it in every ledger reader.
+ */
+export function ledgerSecondsIn(timer, start, end) {
+  const inside = timer.startTime >= start && timer.endTime != null && timer.endTime <= end;
+  return inside && timer.durationSeconds != null
+    ? timer.durationSeconds
+    : secondsIn(timer, start, end);
+}
+
+/**
  * The period's tickets in the order first worked, each with its own timer
- * seconds in the period (overlap and all, for reference).
+ * seconds in the period (overlap and all, for reference), those seconds per
+ * day as the ledger counts them (`days`, in day order), and the Redmine issue
+ * its first run was logged under, if any (`redmineIssueId`).
  *
- * @param {Array<{startTime: number, endTime: number|null}>} timers the session's timers
+ * @param {Array<{startTime: number, endTime: number|null, date?: string, durationSeconds?: number, redmineIssueId?: string}>} timers the session's timers
  * @param {(timer: object) => string|null} keyOf the ticket a timer ran on
- * @returns {Array<{key: string, timerSeconds: number}>}
+ * @returns {Array<{key: string, timerSeconds: number, days: Array<{date: string, seconds: number}>, redmineIssueId: string|null}>}
  */
 export function periodTickets(timers, start, end, keyOf) {
   const byKey = new Map();
   for (const timer of [...timers].sort((a, b) => a.startTime - b.startTime)) {
     const key = keyOf(timer);
     if (!key || !ranIn(timer, start, end)) continue;
-    byKey.set(key, (byKey.get(key) ?? 0) + secondsIn(timer, start, end));
+    const ticket = byKey.get(key) ?? {
+      key,
+      timerSeconds: 0,
+      days: [],
+      redmineIssueId: timer.redmineIssueId ?? null,
+    };
+    ticket.timerSeconds += secondsIn(timer, start, end);
+    const day = ticket.days.find((each) => each.date === timer.date);
+    if (day) day.seconds += ledgerSecondsIn(timer, start, end);
+    else ticket.days.push({ date: timer.date, seconds: ledgerSecondsIn(timer, start, end) });
+    byKey.set(key, ticket);
   }
-  return [...byKey].map(([key, timerSeconds]) => ({ key, timerSeconds }));
+  return [...byKey.values()];
 }
 
 const GITHUB_WORK = /https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(pull|issues)\/(\d+)/g;

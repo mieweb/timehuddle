@@ -9,9 +9,14 @@
  *   entries          [{ key, minutes, github: [{ url, minutes }] }], null until saved;
  *                    `key` is the ticket's `source:ticketId`
  *   savedAt          when the entries were last saved
- *   sentToRedmineAt  when they were sent to Redmine (Milestone 3); a sent cut is
- *                    where the session's next period starts
+ *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
+ *                    entries are frozen from then, and a cut sent is where the
+ *                    session's next period starts
+ *   sentToRedmineAt  when every entry for a Redmine issue had gone
  *   createdAt
+ *
+ * The Redmine entries a send created are ledger rows (redmine-time-sync.js)
+ * carrying this row's `_id` as `timeLogId`.
  *
  * Titles, budgets, defaults and timer totals are worked out at read time, never
  * stored. Every time written here is the server's, read once per call.
@@ -23,8 +28,11 @@ import { requireIdentity } from './auth-bridge';
 import { findBreaksForEvent } from './clock-core';
 import { isValidId, rawDb } from './collections';
 import { findRedmineAccount } from './redmine-account';
-import { roundingStepByShift } from './redmine';
-import { normalizeSource, refKey, resolveTicketRefs, HUDDLE } from './ticket-refs';
+import { issueDetails, roundingStepByShift } from './redmine';
+import { onDefaultRedmine } from './redmine-client';
+import { buildPushRows } from './redmine-time-entries';
+import { RedmineTimeSyncs } from './collections';
+import { normalizeSource, refKey, resolveTicketRefs, HUDDLE, REDMINE } from './ticket-refs';
 import {
   earlierSends,
   entriesProblem,
@@ -39,7 +47,7 @@ import {
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
-const timeLogs = () => rawDb().collection('timelogs');
+export const timeLogs = () => rawDb().collection('timelogs');
 const clockEvents = () => rawDb().collection('clockevents');
 const timers = () => rawDb().collection('timers');
 const workItems = () => rawDb().collection('workitems');
@@ -104,14 +112,26 @@ async function githubByKey(keys) {
  * row if any. Throws when the period can't exist (an open session's final
  * period, or a cut that isn't pending or sent).
  */
-async function loadPeriod(userId, clockEventId, rawCutAt) {
+export async function loadPeriod(userId, clockEventId, rawCutAt) {
   const cutAt = cutTime(rawCutAt);
   const session = await ownSession(userId, clockEventId);
   const [logs, breaks, sessionTimers, account] = await Promise.all([
     timeLogs().find({ userId, clockEventId }).toArray(),
     findBreaksForEvent(clockEventId),
     timers()
-      .find({ userId, clockEventId }, { projection: { workItemId: 1, startTime: 1, endTime: 1 } })
+      .find(
+        { userId, clockEventId },
+        {
+          projection: {
+            workItemId: 1,
+            startTime: 1,
+            endTime: 1,
+            date: 1,
+            durationSeconds: 1,
+            redmineIssueId: 1,
+          },
+        },
+      )
       .toArray(),
     findRedmineAccount(userId),
   ]);
@@ -133,13 +153,74 @@ async function loadPeriod(userId, clockEventId, rawCutAt) {
     step,
     sentMinutes,
   });
-  return { session, logs, row, cutAt, bounds, breaks, worked, step, sentMinutes, budget, account };
+  return {
+    clockEventId,
+    session,
+    logs,
+    row,
+    cutAt,
+    bounds,
+    breaks,
+    worked,
+    step,
+    sentMinutes,
+    budget,
+    account,
+  };
 }
 
 /** The entries to show: as saved, else the budget split evenly. */
 function entriesOf(row, worked, even) {
   if (row?.entries) return row.entries;
   return worked.map((ticket, i) => ({ key: ticket.key, minutes: even[i], github: [] }));
+}
+
+/** The Redmine issue a period ticket's time goes to, or null for none. */
+function redmineIssueOf(ticket, account) {
+  const [source, ...id] = ticket.key.split(':');
+  if (source === REDMINE) return id.join(':');
+  // A link names an issue on the deployment's own Redmine (see `redmineStampFor`).
+  return ticket.redmineIssueId && onDefaultRedmine(account) ? ticket.redmineIssueId : null;
+}
+
+/**
+ * Each Redmine ticket's entry as the send dialog shows it, by ticket key: the
+ * push dialog's row (`buildPushRows`) for its minutes, on its first day.
+ * Tickets with no Redmine issue, or no minutes, are left out.
+ */
+export async function redmineRowsFor(userId, account, worked, entries) {
+  const minutesOf = new Map(entries.map((entry) => [entry.key, entry.minutes]));
+  const tickets = worked
+    .map((ticket) => ({ ticket, issueId: redmineIssueOf(ticket, account) }))
+    .filter(({ ticket, issueId }) => issueId && minutesOf.get(ticket.key) > 0);
+  if (!tickets.length) return new Map();
+  const { issuesById, resolveActivity } = await issueDetails(
+    userId,
+    account,
+    tickets.map(({ issueId }) => issueId),
+  );
+  return new Map(
+    tickets.map(({ ticket, issueId }) => {
+      const [first] = ticket.days;
+      const total = {
+        ticketId: issueId,
+        date: first.date,
+        seconds: first.seconds,
+        minutes: minutesOf.get(ticket.key),
+      };
+      return [ticket.key, buildPushRows([total], issuesById, resolveActivity)[0]];
+    }),
+  );
+}
+
+/** The ticket keys a period's send (its row id, hex) has already put in Redmine. */
+export async function sentKeys(timeLogId) {
+  if (!timeLogId) return new Set();
+  const rows = await RedmineTimeSyncs.find(
+    { timeLogId, redmineTimeEntryId: { $type: 'number' } },
+    { fields: { ticketKey: 1 } },
+  ).fetchAsync();
+  return new Set(rows.map((row) => row.ticketKey));
 }
 
 /** Only the fields a log entry has, in whole minutes. */
@@ -149,6 +230,31 @@ const cleanEntries = (entries) =>
     minutes: entry.minutes,
     github: (entry.github ?? []).map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
+
+/**
+ * Saves a period's entries after checking them against the period, with any
+ * extra fields (`savedAt`, `sendStartedAt`). Refuses once a send has started:
+ * from then the entries are what Redmine was told.
+ * @returns the period's row as written
+ */
+export async function writeEntries(userId, period, entries, fields) {
+  if (period.row?.sendStartedAt != null) {
+    throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
+  }
+  const problem = entriesProblem(entries, {
+    keys: period.worked.map((ticket) => ticket.key),
+    budget: period.budget,
+  });
+  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  return timeLogs().findOneAndUpdate(
+    { userId, clockEventId: period.clockEventId, cutAt: period.cutAt },
+    {
+      $set: { entries: cleanEntries(entries), teamId: period.session.teamId, ...fields },
+      $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
+    },
+    { upsert: true, returnDocument: 'after' },
+  );
+}
 
 Meteor.startup(async () => {
   try {
@@ -173,7 +279,8 @@ Meteor.methods({
       period;
     const keys = worked.map((ticket) => ticket.key);
     const even = evenSplit(budget, worked.length);
-    const [display, github] = await Promise.all([
+    const entries = entriesOf(row, worked, even);
+    const [display, github, redmine, sent] = await Promise.all([
       resolveTicketRefs(
         userId,
         keys.map((key) => {
@@ -182,6 +289,8 @@ Meteor.methods({
         }),
       ),
       githubByKey(keys),
+      account ? redmineRowsFor(userId, account, worked, entries) : new Map(),
+      sentKeys(row?._id.toHexString()),
     ]);
     return {
       clockEventId,
@@ -197,14 +306,18 @@ Meteor.methods({
       budget,
       earlierSends: earlierSends(logs, bounds.start),
       tickets: worked.map((ticket, i) => ({
-        ...ticket,
+        key: ticket.key,
+        timerSeconds: ticket.timerSeconds,
         evenMinutes: even[i],
         title: display.get(ticket.key)?.title ?? null,
         url: display.get(ticket.key)?.url ?? null,
         github: github.get(ticket.key) ?? [],
+        redmine: redmine.get(ticket.key) ?? null,
+        sent: sent.has(ticket.key),
       })),
-      entries: entriesOf(row, worked, even),
+      entries,
       savedAt: row?.savedAt ?? null,
+      sendStartedAt: row?.sendStartedAt ?? null,
       sentToRedmineAt: row?.sentToRedmineAt ?? null,
     };
   },
@@ -226,7 +339,7 @@ Meteor.methods({
       userId,
       clockEventId,
       cutAt: { $ne: null },
-      sentToRedmineAt: null,
+      sendStartedAt: null,
     });
     await timeLogs().insertOne({
       userId,
@@ -235,6 +348,7 @@ Meteor.methods({
       cutAt: now,
       entries: null,
       savedAt: null,
+      sendStartedAt: null,
       sentToRedmineAt: null,
       createdAt: now,
     });
@@ -251,7 +365,7 @@ Meteor.methods({
       userId,
       clockEventId,
       cutAt: cut,
-      sentToRedmineAt: null,
+      sendStartedAt: null,
     });
     return { cancelled: deletedCount === 1 };
   },
@@ -260,23 +374,8 @@ Meteor.methods({
   async 'timeLog.save'({ clockEventId, cutAt = null, entries } = {}) {
     const { userId } = await requireIdentity(this);
     const period = await loadPeriod(userId, clockEventId, cutAt);
-    if (period.row?.sentToRedmineAt != null) {
-      throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
-    }
-    const problem = entriesProblem(entries, {
-      keys: period.worked.map((ticket) => ticket.key),
-      budget: period.budget,
-    });
-    if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
     const now = Date.now();
-    await timeLogs().updateOne(
-      { userId, clockEventId, cutAt: period.cutAt },
-      {
-        $set: { entries: cleanEntries(entries), savedAt: now, teamId: period.session.teamId },
-        $setOnInsert: { sentToRedmineAt: null, createdAt: now },
-      },
-      { upsert: true },
-    );
+    await writeEntries(userId, period, entries, { savedAt: now });
     return { savedAt: now };
   },
 });

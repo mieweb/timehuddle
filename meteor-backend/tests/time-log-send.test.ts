@@ -1,0 +1,287 @@
+/**
+ * Sending a session's time log to Redmine (#981) — wormhole REST integration
+ * tests against a stand-in Redmine.
+ *
+ * Like redmine-send.test.ts, the test backend must be started pointing at the
+ * stand-in and able to read the test's stored key:
+ *   REDMINE_BASE_URL=http://127.0.0.1:3998 REDMINE_ENCRYPTION_KEY=<any>
+ * with the same two values in this process. Without them the suite is skipped.
+ */
+import { createServer, type Server } from 'node:http';
+
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+
+import { deriveKey, encryptSecret } from '../server/redmine-crypto';
+
+import { createUserAndGetJwt, wormhole, getDb, closeDb, purgeUser, ObjectId } from './helpers';
+
+const KEY = process.env.REDMINE_ENCRYPTION_KEY;
+const BASE_URL = process.env.REDMINE_BASE_URL;
+const USER = { name: 'Session Send', email: 'wh-time-log-send@test.dev', password: 'Password1!' };
+const DEVELOPMENT = { id: 9, name: 'Development', is_default: true, active: true };
+const MIN = 60_000;
+const TEAM = new ObjectId().toHexString();
+const HUDDLE_TICKET = `huddle:${new ObjectId().toHexString()}`;
+const day = new Date(Date.now() - 24 * 60 * MIN);
+const at = (h: number, m: number) =>
+  Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, m);
+const date = new Date(at(0, 0)).toISOString().split('T')[0];
+
+type Created = { issue_id: number; hours: number; spent_on: string; comments?: string };
+type Result = { key: string; ok: boolean; reason?: string; entryId?: number };
+type Sent = { results: Result[]; sentToRedmineAt: number | null };
+type Period = {
+  interface: string;
+  budget: number;
+  tickets: { key: string; sent: boolean; redmine: { subject: string; activityName: string } | null }[];
+  entries: { key: string; minutes: number; github: [] }[];
+  sendStartedAt: number | null;
+};
+
+describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', () => {
+  let redmine: Server;
+  let jwt: string;
+  let userId: string;
+  const created: Created[] = [];
+  /** Issues the stand-in refuses entries on, as Redmine refuses a bad one. */
+  const refusing = new Set<number>();
+  let lastEntryId = (Date.now() % 1_000_000_000) + 500_000_000;
+  const hoursById = new Map<number, number>();
+
+  function startRedmine(): Promise<Server> {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', BASE_URL);
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(body));
+      };
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        if (req.method === 'POST' && url.pathname === '/time_entries.json') {
+          const entry = JSON.parse(raw).time_entry as Created;
+          if (refusing.has(entry.issue_id)) return json(422, { errors: ['Refused'] });
+          created.push(entry);
+          const id = ++lastEntryId;
+          hoursById.set(id, entry.hours);
+          return json(201, { time_entry: { id, hours: entry.hours } });
+        }
+        const readBack = url.pathname.match(/^\/time_entries\/(\d+)\.json$/);
+        if (readBack) {
+          const id = Number(readBack[1]);
+          return json(200, { time_entry: { id, hours: hoursById.get(id) } });
+        }
+        if (url.pathname === '/time_entries.json') return json(200, { time_entries: [] });
+        if (url.pathname === '/issues.json') {
+          const ids = (url.searchParams.get('issue_id') ?? '').split(',').filter(Boolean);
+          return json(200, {
+            issues: ids.map((id) => ({
+              id: Number(id),
+              subject: `Issue ${id}`,
+              project: { id: 1, name: 'Test project' },
+              tracker: { id: 1, name: 'Bug' },
+              status: { id: 1, name: 'New', is_closed: false },
+            })),
+            total_count: ids.length,
+          });
+        }
+        if (url.pathname === '/enumerations/time_entry_activities.json') {
+          return json(200, { time_entry_activities: [DEVELOPMENT] });
+        }
+        if (/^\/projects\/\d+\.json$/.test(url.pathname)) {
+          return json(200, { project: { id: 1, time_entry_activities: [DEVELOPMENT] } });
+        }
+        if (url.pathname === '/custom_fields.json') return json(403, {});
+        if (url.pathname === '/users/current.json') return json(200, { user: { id: 1 } });
+        return json(404, {});
+      });
+    });
+    return new Promise((resolve) =>
+      server.listen(Number(new URL(BASE_URL!).port), () => resolve(server)),
+    );
+  }
+
+  /** An ended session with a timer per ticket: `[ticketKey, from, to]`. */
+  async function session(start: number, end: number, runs: [string, number, number][]) {
+    const db = await getDb();
+    const { insertedId } = await db
+      .collection('clockevents')
+      .insertOne({ userId, teamId: TEAM, startTime: start, endTime: end, accumulatedTime: 0 });
+    const clockEventId = insertedId.toHexString();
+    for (const [key, from, to] of runs) {
+      const [source, ticketId] = key.split(':');
+      const item = await db
+        .collection('workitems')
+        .insertOne({ userId, source, ticketId, date, createdAt: new Date() });
+      await db.collection('timers').insertOne({
+        workItemId: item.insertedId.toHexString(),
+        userId,
+        clockEventId,
+        date,
+        startTime: from,
+        endTime: to,
+        durationSeconds: (to - from) / 1000,
+      });
+    }
+    return clockEventId;
+  }
+
+  const forPeriod = (clockEventId: string) =>
+    wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
+  const send = (clockEventId: string, entries?: unknown, sends: unknown[] = []) =>
+    wormhole<Sent>('timeLog.send', { clockEventId, entries, sends }, jwt);
+  const ledger = async (filter: object) =>
+    (await getDb())
+      .collection('redmine_time_syncs')
+      .find({ userId, ...filter })
+      .toArray();
+
+  beforeAll(async () => {
+    redmine = await startRedmine();
+    await purgeUser(USER.email);
+    jwt = (await createUserAndGetJwt(USER)).jwt;
+    const db = await getDb();
+    userId = String((await db.collection('users').findOne({ 'emails.address': USER.email }))!._id);
+    await db.collection('redmine_links').insertOne({
+      _id: new ObjectId(),
+      userId,
+      apiKey: encryptSecret('not-a-real-key', deriveKey(KEY!)),
+      redmineUserId: 1,
+      createdAt: new Date(),
+    });
+  });
+
+  beforeEach(() => {
+    created.length = 0;
+    refusing.clear();
+  });
+
+  afterAll(async () => {
+    const db = await getDb();
+    for (const name of [
+      'redmine_links',
+      'redmine_time_syncs',
+      'timers',
+      'workitems',
+      'clockevents',
+      'timelogs',
+    ]) {
+      await db.collection(name).deleteMany({ userId });
+    }
+    await purgeUser(USER.email);
+    await closeDb();
+    await new Promise((resolve) => redmine.close(resolve));
+  });
+
+  it('sends one entry per Redmine ticket, records it, and leaves nothing for the push dialog', async () => {
+    // 9:00–12:00, no breaks: 180 minutes, exact (no rounding set).
+    const id = await session(at(9, 0), at(12, 0), [
+      ['redmine:921', at(9, 0), at(10, 30)],
+      ['redmine:922', at(10, 30), at(11, 40)],
+      [HUDDLE_TICKET, at(11, 40), at(12, 0)],
+    ]);
+    const read = await forPeriod(id);
+    expect(read.error).toBeUndefined();
+    const period = read.result;
+    expect(period.interface).toBe('redmine');
+    expect(period.budget).toBe(180);
+    expect(period.tickets.map((t) => t.redmine?.subject ?? null)).toEqual([
+      'Issue 921',
+      'Issue 922',
+      null,
+    ]);
+
+    const entries = [
+      { key: 'redmine:921', minutes: 90, github: [] },
+      { key: 'redmine:922', minutes: 60, github: [] },
+      { key: HUDDLE_TICKET, minutes: 30, github: [] },
+    ];
+    const res = await send(id, entries, [{ key: 'redmine:921', comment: '  Intake form  ' }]);
+    expect(res.ok).toBe(true);
+    expect(res.result.results.map((r) => [r.key, r.ok])).toEqual([
+      ['redmine:921', true],
+      ['redmine:922', true],
+    ]);
+    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created).toEqual([
+      expect.objectContaining({ issue_id: 921, hours: 1.5, spent_on: date, comments: 'Intake form' }),
+      expect.objectContaining({ issue_id: 922, hours: 1, spent_on: date }),
+    ]);
+
+    // The ledger counts each ticket's own timer seconds as sent.
+    const rows = await ledger({ ticketId: { $in: ['921', '922'] } });
+    expect(rows.map((r) => [r.ticketId, r.syncedSeconds, r.ticketKey])).toEqual([
+      ['921', 90 * 60, 'redmine:921'],
+      ['922', 70 * 60, 'redmine:922'],
+    ]);
+    const preview = await wormhole<{ rows: unknown[] }>('redmine.timeEntries.preview', {}, jwt);
+    expect(preview.result.rows).toEqual([]);
+
+    const again = await forPeriod(id);
+    expect(again.result.tickets.map((t) => t.sent)).toEqual([true, true, false]);
+  });
+
+  it('refuses to send or change a period again once it went', async () => {
+    const id = await session(at(13, 0), at(13, 30), [['redmine:923', at(13, 0), at(13, 30)]]);
+    const entries = [{ key: 'redmine:923', minutes: 30, github: [] }];
+    expect((await send(id, entries)).result.sentToRedmineAt).toEqual(expect.any(Number));
+    const twice = await send(id, entries);
+    expect(twice.ok).toBe(false);
+    expect(twice.error).toMatch(/already been sent/);
+    const save = await wormhole('timeLog.save', { clockEventId: id, entries }, jwt);
+    expect(save.error).toMatch(/only be changed in Redmine/);
+    expect(created).toHaveLength(1);
+  });
+
+  it('retries only what failed, with the entries frozen at the first send', async () => {
+    const id = await session(at(14, 0), at(15, 0), [
+      ['redmine:924', at(14, 0), at(14, 30)],
+      ['redmine:925', at(14, 30), at(15, 0)],
+    ]);
+    refusing.add(925);
+    const first = await send(id, [
+      { key: 'redmine:924', minutes: 20, github: [] },
+      { key: 'redmine:925', minutes: 40, github: [] },
+    ]);
+    expect(first.result.results.map((r) => [r.key, r.ok, r.reason])).toEqual([
+      ['redmine:924', true, undefined],
+      ['redmine:925', false, 'rejected-by-redmine'],
+    ]);
+    expect(first.result.sentToRedmineAt).toBeNull();
+    expect((await forPeriod(id)).result.sendStartedAt).toEqual(expect.any(Number));
+
+    refusing.clear();
+    // A changed split is ignored: Redmine already has 924's 20 minutes.
+    const retry = await send(id, [
+      { key: 'redmine:924', minutes: 30, github: [] },
+      { key: 'redmine:925', minutes: 30, github: [] },
+    ]);
+    expect(retry.result.results.map((r) => [r.key, r.ok])).toEqual([['redmine:925', true]]);
+    expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => [c.issue_id, c.hours])).toEqual([
+      [924, 0.33],
+      [925, 0.67],
+    ]);
+  });
+
+  it('skips a ticket-day the push dialog already sent after the session started', async () => {
+    const id = await session(at(16, 0), at(16, 30), [['redmine:926', at(16, 0), at(16, 30)]]);
+    await (await getDb()).collection('redmine_time_syncs').insertOne({
+      userId,
+      ticketId: '926',
+      date,
+      source: 'redmine',
+      redmineTimeEntryId: ++lastEntryId,
+      syncedSeconds: 30 * 60,
+      syncedHours: 0.5,
+      lastAttemptAt: new Date(),
+      failureReason: null,
+    });
+    const res = await send(id, [{ key: 'redmine:926', minutes: 30, github: [] }]);
+    expect(res.result.results).toEqual([
+      expect.objectContaining({ key: 'redmine:926', ok: false, reason: 'sent-from-panel' }),
+    ]);
+    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created).toEqual([]);
+  });
+});
