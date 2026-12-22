@@ -28,7 +28,13 @@ type Period = {
   interface: string;
   budget: number;
   workedMinutes: number;
-  tickets: { key: string; title: string | null; timerSeconds: number; github: { url: string }[] }[];
+  tickets: {
+    key: string;
+    title: string | null;
+    timerSeconds: number;
+    evenMinutes: number;
+    github: { url: string }[];
+  }[];
   entries: { key: string; minutes: number }[];
   savedAt: number | null;
 };
@@ -155,6 +161,7 @@ describe('timeLog.forPeriod', () => {
     expect(period.tickets[0]).toMatchObject({ title: 'Parallel timers', timerSeconds: 220 * 60 });
     expect(period.tickets[0].github.map((g) => g.url)).toEqual([PR]);
     expect(period.entries.map((e) => e.minutes)).toEqual([243, 242]);
+    expect(period.tickets.map((t) => t.evenMinutes)).toEqual([243, 242]);
     expect(period.savedAt).toBeNull();
   });
 

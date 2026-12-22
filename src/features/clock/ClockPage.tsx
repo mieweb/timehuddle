@@ -52,6 +52,7 @@ import {
   formatTime,
   formatTimer,
   getActiveClockSeconds,
+  startOfDay,
   toDateString,
 } from '../../lib/timeUtils';
 import { useClockToggle } from '../../lib/useClockToggle';
@@ -86,6 +87,7 @@ import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerS
 import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
+import { GithubTimeLogCard } from '../session-log/GithubTimeLogCard';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
 import { sessionSecondsByTicket, withTicketTimes } from './wrapUpTimes';
@@ -382,6 +384,19 @@ export const ClockPage: React.FC = () => {
     todaySeconds,
     last7DaysSeconds,
   } = useRecentSessions(recentSessionsTeamId, activeClockEvent, currentTime);
+  // The session just clocked out, for its time log (#981): today's latest only,
+  // so the card doesn't follow the user into later days.
+  const sessionToLog = isClockedIn
+    ? null
+    : recentSessions.reduce<ClockEvent | null>(
+        (latest, s) =>
+          s.endTime != null &&
+          s.endTime >= startOfDay(new Date(currentTime)).getTime() &&
+          s.endTime > (latest?.endTime ?? 0)
+            ? s
+            : latest,
+        null,
+      );
 
   // The composer being submitted stays on screen until its post and clock
   // action have both finished. Otherwise the gate flips first — a posted
@@ -1393,6 +1408,9 @@ export const ClockPage: React.FC = () => {
 
         {/* ── Redmine push — renders itself away when there is nothing to send ── */}
         <RedminePushPanel isClockedIn={isClockedIn} />
+
+        {/* ── Session time log — renders itself away for Redmine users ── */}
+        {sessionToLog && <GithubTimeLogCard clockEventId={sessionToLog.id} />}
 
         {/* ── Recent sessions ── */}
         <RecentSessionsPanel

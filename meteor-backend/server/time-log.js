@@ -137,10 +137,9 @@ async function loadPeriod(userId, clockEventId, rawCutAt) {
 }
 
 /** The entries to show: as saved, else the budget split evenly. */
-function entriesOf({ row, worked, budget }) {
+function entriesOf(row, worked, even) {
   if (row?.entries) return row.entries;
-  const split = evenSplit(budget, worked.length);
-  return worked.map((ticket, i) => ({ key: ticket.key, minutes: split[i], github: [] }));
+  return worked.map((ticket, i) => ({ key: ticket.key, minutes: even[i], github: [] }));
 }
 
 /** Only the fields a log entry has, in whole minutes. */
@@ -163,8 +162,9 @@ Meteor.methods({
   /**
    * One period of a clock session, ready to log: its bounds, the interface
    * (`redmine` when the user has linked Redmine, else `github`), the budget and
-   * how it was reached, the tickets worked with their titles, timer time and
-   * linked GitHub work, and the entries as saved or split evenly.
+   * how it was reached, the tickets worked with their titles, timer time,
+   * linked GitHub work and even share (for Split evenly), and the entries as
+   * saved or split evenly.
    */
   async 'timeLog.forPeriod'({ clockEventId, cutAt = null } = {}) {
     const { userId } = await requireIdentity(this);
@@ -172,6 +172,7 @@ Meteor.methods({
     const { session, logs, row, bounds, breaks, worked, step, sentMinutes, budget, account } =
       period;
     const keys = worked.map((ticket) => ticket.key);
+    const even = evenSplit(budget, worked.length);
     const [display, github] = await Promise.all([
       resolveTicketRefs(
         userId,
@@ -195,13 +196,14 @@ Meteor.methods({
       sentMinutes,
       budget,
       earlierSends: earlierSends(logs, bounds.start),
-      tickets: worked.map((ticket) => ({
+      tickets: worked.map((ticket, i) => ({
         ...ticket,
+        evenMinutes: even[i],
         title: display.get(ticket.key)?.title ?? null,
         url: display.get(ticket.key)?.url ?? null,
         github: github.get(ticket.key) ?? [],
       })),
-      entries: entriesOf(period),
+      entries: entriesOf(row, worked, even),
       savedAt: row?.savedAt ?? null,
       sentToRedmineAt: row?.sentToRedmineAt ?? null,
     };

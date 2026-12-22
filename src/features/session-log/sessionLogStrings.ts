@@ -1,0 +1,36 @@
+/**
+ * The text of the session time log (#981). The translation seam, like
+ * `timeLogStrings.ts`: components read this text only from here.
+ */
+import { formatDate, formatDuration, formatTime } from '../../lib/timeUtils';
+import { formatHmm } from './durations';
+
+const hm = (minutes: number) => formatDuration(minutes * 60);
+const clock = (ms: number) => formatTime(new Date(ms));
+
+export const sessionLogText = {
+  title: 'Log your session’s time',
+  header: (start: number, end: number, workedMinutes: number) =>
+    `${formatDate(new Date(start))} · ${clock(start)}–${clock(end)} · ${hm(workedMinutes)} worked`,
+  explainGithub:
+    'Share the session’s exact worked time across the tickets you worked. The log stays in TimeHuddle as your record of the session.',
+  timerRef: (seconds: number) => `Timer ${formatDuration(seconds)}`,
+
+  logged: (total: number, budget: number) => `${formatHmm(total)} of ${formatHmm(budget)} logged`,
+  sliderHint:
+    'Drag a ticket’s slider, or type its time, to share the session: the other tickets adjust so the total stays at the session’s time. Hover the bar to see each ticket’s share. Split evenly makes them all equal again.',
+  splitBarLabel: 'How the session is split across tickets',
+  segment: (label: string, percent: number, minutes: number) =>
+    `${label}: ${percent}% · ${formatHmm(minutes)}`,
+  shareFor: (label: string) => `Share of the session for ${label}`,
+  timeFor: (label: string) => `Time for ${label}`,
+  badTime: 'Enter a time like 1:30',
+  overSession: (by: number) => `The tickets add up to ${formatHmm(by)} more than the session.`,
+
+  splitEvenly: 'Split evenly',
+  save: 'Save time log',
+  saved: 'Time log saved.',
+  savedAt: (ms: number) => `Saved at ${clock(ms)}`,
+  notSaved: 'Not saved yet',
+  saveFailed: 'Couldn’t save the time log.',
+};

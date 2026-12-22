@@ -3505,6 +3505,66 @@ export const sourcesApi = {
     wormholeCall('sources.setGithubOwners', { owners }),
 };
 
+// ─── Session time log (#981) ────────────────────────────────────────────────
+
+/** A GitHub pull request or issue linked in a ticket's description. */
+export interface GithubWorkItem {
+  url: string;
+  /** `owner/repo#12` */
+  label: string;
+  isPR: boolean;
+}
+
+/** One ticket's share of a period, in whole minutes, with its GitHub split. */
+export interface TimeLogEntry {
+  /** The ticket's `source:ticketId`. */
+  key: string;
+  minutes: number;
+  github: { url: string; minutes: number }[];
+}
+
+/**
+ * One period of a clock session, ready to log: from the session start (or the
+ * last send) to clock-out, or to a "Send time so far" cut.
+ */
+export interface TimeLogPeriod {
+  clockEventId: string;
+  /** null for the final period (up to clock-out). */
+  cutAt: number | null;
+  start: number;
+  end: number;
+  final: boolean;
+  /** `redmine` when the user has linked Redmine, else `github`. */
+  interface: 'redmine' | 'github';
+  /** The org's rounding step in minutes, or null for exact time. */
+  step: number | null;
+  workedMinutes: number;
+  sessionWorkedMinutes: number;
+  sentMinutes: number;
+  /** The minutes this period shares across its tickets. */
+  budget: number;
+  earlierSends: { cutAt: number; sentAt: number; minutes: number }[];
+  tickets: {
+    key: string;
+    title: string | null;
+    url: string | null;
+    timerSeconds: number;
+    evenMinutes: number;
+    github: GithubWorkItem[];
+  }[];
+  entries: TimeLogEntry[];
+  savedAt: number | null;
+  sentToRedmineAt: number | null;
+}
+
+type PeriodRef = { clockEventId: string; cutAt?: number | null };
+
+export const timeLogApi = {
+  forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
+  save: (ref: PeriodRef, entries: TimeLogEntry[]): Promise<{ savedAt: number }> =>
+    wormholeCall('timeLog.save', { ...ref, entries }),
+};
+
 export const redmineApi = {
   status: (): Promise<RedmineStatus> => wormholeCall<RedmineStatus>('redmine.status', {}),
 
