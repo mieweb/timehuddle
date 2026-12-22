@@ -74,6 +74,17 @@ describe('filterShiftsBySource', () => {
     expect(shown[0].ticketSessions?.map((t) => t.id)).toEqual(['2']);
     expect(ticketSeconds(shown)).toBe(600);
   });
+
+  it('counts the time of timers that ran side by side once (#981)', () => {
+    const sideBySide = [
+      shift('a', 't1', [
+        ticket({ id: '1', startTime: 0, durationSeconds: 600 }),
+        ticket({ id: '2', startTime: 300_000, durationSeconds: 600 }),
+        ticket({ id: '3', startTime: 0, durationSeconds: null }),
+      ]),
+    ];
+    expect(ticketSeconds(sideBySide)).toBe(900);
+  });
 });
 
 describe('pickedAmong', () => {

@@ -8,6 +8,7 @@
  * Huddle ticket linked to one when its timer ran. Everything else is the
  * team's own tickets.
  */
+import { coveredSeconds } from '@timehuddle/time-spans';
 import type { ClockEvent, ShiftTicketSession, SourcePrefix } from '../../lib/api';
 
 export interface TimesheetSource {
@@ -131,11 +132,19 @@ export function filterShiftsBySource(
   });
 }
 
-/** The time on the shifts' tickets, closed timers only. */
+/**
+ * The time on the shifts' tickets, closed timers only. Timers that ran side by
+ * side (#981) count their shared time once; each spans its duration, which an
+ * edit may have changed.
+ */
 export function ticketSeconds(shifts: ClockEvent[]): number {
-  return shifts.reduce(
-    (sum, shift) =>
-      sum + (shift.ticketSessions ?? []).reduce((inner, t) => inner + (t.durationSeconds ?? 0), 0),
-    0,
+  return coveredSeconds(
+    shifts.flatMap((shift) =>
+      (shift.ticketSessions ?? []).flatMap((t) =>
+        t.durationSeconds == null
+          ? []
+          : [{ start: t.startTime, end: t.startTime + t.durationSeconds * 1000 }],
+      ),
+    ),
   );
 }

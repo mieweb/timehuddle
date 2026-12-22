@@ -153,3 +153,39 @@ describe('parallel timers off', () => {
     expect(now.parallel).toBe(false);
   });
 });
+
+describe('Work week totals', () => {
+  it('count the time of timers that ran side by side once', async () => {
+    const db = await getDb();
+    const date = '2026-01-05';
+    await db.collection('timers').deleteMany({ userId });
+    const at = Date.UTC(2026, 0, 5, 9);
+    await db.collection('timers').insertMany([
+      {
+        userId,
+        workItemId: 'w1',
+        date,
+        startTime: at,
+        endTime: at + 600_000,
+        durationSeconds: 600,
+      },
+      // Edited down to five minutes after it ran: its duration is what counts.
+      {
+        userId,
+        workItemId: 'w2',
+        date,
+        startTime: at + 300_000,
+        endTime: at + 1_200_000,
+        durationSeconds: 300,
+      },
+    ]);
+
+    const res = await wormhole<{ days: { date: string; totalSeconds: number }[] }>(
+      'timers.getWeek',
+      { date },
+      jwt,
+    );
+    expect(res.ok).toBe(true);
+    expect(res.result.days[0]).toEqual({ date, totalSeconds: 600 });
+  });
+});
