@@ -38,6 +38,7 @@ import './redmine-time-sync';
 import './my-board';
 import './clock';
 import './session-plan';
+import './time-log';
 import './timers';
 import './timesheet-approvals';
 import './notifications';
@@ -1771,6 +1772,62 @@ Meteor.startup(async () => {
         checked: { type: 'boolean' },
       },
       required: ['teamId', 'itemId', 'checked'],
+    },
+  });
+
+  const periodInput = {
+    type: 'object',
+    properties: { clockEventId: { type: 'string' }, cutAt: { type: ['number', 'null'] } },
+    required: ['clockEventId'],
+  };
+
+  Wormhole.expose('timeLog.forPeriod', {
+    description:
+      "One period of the caller's clock session ready to log (#981): its bounds, budget, tickets worked and entries; cutAt null is the period up to clock-out",
+    inputSchema: periodInput,
+  });
+
+  Wormhole.expose('timeLog.cut', {
+    description: "Send time so far: freeze a cut at now on the caller's open clock session",
+    inputSchema: {
+      type: 'object',
+      properties: { clockEventId: { type: 'string' } },
+      required: ['clockEventId'],
+    },
+  });
+
+  Wormhole.expose('timeLog.cancelCut', {
+    description: 'Drop a cut that has not been sent',
+    inputSchema: { ...periodInput, required: ['clockEventId', 'cutAt'] },
+  });
+
+  Wormhole.expose('timeLog.save', {
+    description: "Save a period's entries: minutes per ticket worked, and per GitHub item under it",
+    inputSchema: {
+      ...periodInput,
+      properties: {
+        ...periodInput.properties,
+        entries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              minutes: { type: 'integer' },
+              github: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { url: { type: 'string' }, minutes: { type: 'integer' } },
+                  required: ['url', 'minutes'],
+                },
+              },
+            },
+            required: ['key', 'minutes'],
+          },
+        },
+      },
+      required: ['clockEventId', 'entries'],
     },
   });
 

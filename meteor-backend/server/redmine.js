@@ -309,8 +309,26 @@ const objectIds = (ids) => [...new Set(ids.filter(isObjectIdHex))].map((id) => n
  * rounding, is left out and goes exact.
  */
 export async function roundingStepsFor(totals, account) {
+  const stepByShift = await roundingStepByShift(
+    totals.map((total) => total.clockEventId),
+    account,
+  );
+  const steps = new Map();
+  for (const total of totals) {
+    const step = stepByShift.get(total.clockEventId);
+    if (step) steps.set(ticketDayKey(total.ticketId, total.date), step);
+  }
+  return steps;
+}
+
+/**
+ * The minutes each shift's time rounds up to on the user's Redmine server, by
+ * shift id: the rounding the organization of the shift's team set. A shift with
+ * no such rounding has no entry and goes exact.
+ */
+export async function roundingStepByShift(clockEventIds, account) {
   const host = hostOf(account.baseUrl);
-  const shiftIds = objectIds(totals.map((total) => total.clockEventId));
+  const shiftIds = objectIds(clockEventIds);
   if (!host || !shiftIds.length) return new Map();
   const shifts = await ClockEvents.find({ _id: { $in: shiftIds } }, { fields: { teamId: 1 } }).fetchAsync();
   const teamIds = objectIds(shifts.map((shift) => shift.teamId));
@@ -332,13 +350,10 @@ export async function roundingStepsFor(totals, account) {
     }),
   );
   const orgByTeam = new Map(teams.map((team) => [team._id.toHexString(), team.orgId]));
-  const orgByShift = new Map(
-    shifts.map((shift) => [shift._id.toHexString(), orgByTeam.get(shift.teamId)]),
-  );
   const steps = new Map();
-  for (const total of totals) {
-    const step = stepByOrg.get(orgByShift.get(total.clockEventId));
-    if (step) steps.set(ticketDayKey(total.ticketId, total.date), step);
+  for (const shift of shifts) {
+    const step = stepByOrg.get(orgByTeam.get(shift.teamId));
+    if (step) steps.set(shift._id.toHexString(), step);
   }
   return steps;
 }

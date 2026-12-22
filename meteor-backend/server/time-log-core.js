@@ -1,0 +1,164 @@
+/**
+ * The rules of the session time log (#981), pure so they are unit-tested
+ * without Meteor. The Mongo work lives in time-log.js.
+ *
+ * A **period** is the stretch of one clock session logged in one go: from the
+ * session's start, or from its last time sent mid-session, to clock-out (the
+ * final period) or to the moment "Send time so far" was pressed (a cut).
+ *
+ * Its **budget** is the session's worked time up to the period's end, rounded
+ * up once to the organization's Redmine step, less the minutes already sent
+ * from the session. However often time is sent, the session never logs more
+ * than one step above what was worked.
+ */
+import { computeDeductedBreakSeconds } from './break-time-core';
+import { roundUpMinutes, wholeMinutes } from './redmine-time-entries';
+
+/**
+ * Worked seconds from `from` to `to`: the span less the meal breaks inside it.
+ * A break is clipped to the span and keeps its classification.
+ */
+export function workedSeconds(from, to, breaks) {
+  const inside = breaks
+    .filter((b) => b.startTime < to && (b.endTime ?? Infinity) > from)
+    .map((b) => ({
+      ...b,
+      startTime: Math.max(b.startTime, from),
+      endTime: b.endTime == null ? null : Math.min(b.endTime, to),
+    }));
+  const span = Math.max(0, Math.floor((to - from) / 1000));
+  return Math.max(0, span - computeDeductedBreakSeconds(inside, to));
+}
+
+/** A log row is a mid-session send once it has a cut and was sent. */
+const isSentCut = (log) => log.cutAt != null && log.sentToRedmineAt != null;
+
+const logMinutes = (log) => (log.entries ?? []).reduce((sum, e) => sum + e.minutes, 0);
+
+/**
+ * Where a period starts and ends. `cutAt` null is the final period, which needs
+ * the session to have ended; otherwise it is the cut being sent.
+ *
+ * @param {{startTime: number, endTime: number|null}} session
+ * @param {Array<{cutAt: number|null, sentToRedmineAt: number|null}>} logs the session's log rows
+ * @param {number|null} cutAt
+ * @returns {{start: number, end: number, final: boolean}|null} null when it cannot exist yet
+ */
+export function periodBounds(session, logs, cutAt) {
+  const end = cutAt ?? session.endTime;
+  if (end == null) return null;
+  const start = Math.max(
+    session.startTime,
+    ...logs.filter((log) => isSentCut(log) && log.cutAt < end).map((log) => log.cutAt),
+  );
+  return { start, end, final: cutAt == null };
+}
+
+/** Minutes already sent from the session before `start`. */
+export function sentMinutesBefore(logs, start) {
+  return logs
+    .filter((log) => isSentCut(log) && log.cutAt <= start)
+    .reduce((sum, log) => sum + logMinutes(log), 0);
+}
+
+/** The mid-session sends before `start`, oldest first: `{cutAt, sentAt, minutes}`. */
+export function earlierSends(logs, start) {
+  return logs
+    .filter((log) => isSentCut(log) && log.cutAt <= start)
+    .sort((a, b) => a.cutAt - b.cutAt)
+    .map((log) => ({ cutAt: log.cutAt, sentAt: log.sentToRedmineAt, minutes: logMinutes(log) }));
+}
+
+/**
+ * The minutes a period shares out: the session's worked minutes up to its end,
+ * rounded up to `step` (none: exact), less what was already sent.
+ */
+export function periodBudget({ sessionWorkedSeconds, step, sentMinutes }) {
+  return Math.max(0, roundUpMinutes(wholeMinutes(sessionWorkedSeconds), step) - sentMinutes);
+}
+
+/** Equal shares of `total` across `n` tickets, the leftover minutes to the first. */
+export function evenSplit(total, n) {
+  if (n <= 0) return [];
+  const base = Math.floor(total / n);
+  return Array.from({ length: n }, (_, i) => base + (i < total - base * n ? 1 : 0));
+}
+
+/** Whether a timer ran inside the period. */
+export const ranIn = (timer, start, end) =>
+  timer.startTime < end && (timer.endTime ?? Infinity) > start;
+
+/** A timer's seconds inside the period; a running one counts up to `end`. */
+export function secondsIn(timer, start, end) {
+  const from = Math.max(timer.startTime, start);
+  const to = Math.min(timer.endTime ?? end, end);
+  return Math.max(0, Math.floor((to - from) / 1000));
+}
+
+/**
+ * The period's tickets in the order first worked, each with its own timer
+ * seconds in the period (overlap and all, for reference).
+ *
+ * @param {Array<{startTime: number, endTime: number|null}>} timers the session's timers
+ * @param {(timer: object) => string|null} keyOf the ticket a timer ran on
+ * @returns {Array<{key: string, timerSeconds: number}>}
+ */
+export function periodTickets(timers, start, end, keyOf) {
+  const byKey = new Map();
+  for (const timer of [...timers].sort((a, b) => a.startTime - b.startTime)) {
+    const key = keyOf(timer);
+    if (!key || !ranIn(timer, start, end)) continue;
+    byKey.set(key, (byKey.get(key) ?? 0) + secondsIn(timer, start, end));
+  }
+  return [...byKey].map(([key, timerSeconds]) => ({ key, timerSeconds }));
+}
+
+const GITHUB_WORK = /https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(pull|issues)\/(\d+)/g;
+
+/**
+ * The GitHub pull requests and issues linked in a ticket's descriptions, each
+ * once, in the order first linked: `{url, label: 'owner/repo#12', isPR}`.
+ */
+export function githubWork(texts) {
+  const found = new Map();
+  for (const match of texts.filter(Boolean).join('\n').matchAll(GITHUB_WORK)) {
+    const url = `https://github.com/${match[1]}/${match[2]}/${match[3]}`;
+    if (!found.has(url))
+      found.set(url, { url, label: `${match[1]}#${match[3]}`, isPR: match[2] === 'pull' });
+  }
+  return [...found.values()];
+}
+
+const isMinutes = (value) => Number.isInteger(value) && value >= 0;
+
+/**
+ * Why a period's entries can't be saved, or null when they can: every ticket
+ * is one worked in the period, minutes are whole and non-negative, the total
+ * is within the budget, and a ticket's GitHub split is within its minutes.
+ *
+ * @param {Array<{key: string, minutes: number, github?: Array<{url: string, minutes: number}>}>} entries
+ * @param {{keys: string[], budget: number}} period
+ * @returns {string|null} a Meteor error reason
+ */
+export function entriesProblem(entries, { keys, budget }) {
+  if (!Array.isArray(entries)) return 'bad-request';
+  const allowed = new Set(keys);
+  const seen = new Set();
+  let total = 0;
+  for (const entry of entries) {
+    if (!allowed.has(entry?.key) || seen.has(entry.key)) return 'unknown-ticket';
+    seen.add(entry.key);
+    if (!isMinutes(entry.minutes)) return 'bad-minutes';
+    total += entry.minutes;
+    const github = entry.github ?? [];
+    if (!Array.isArray(github)) return 'bad-request';
+    let githubTotal = 0;
+    for (const item of github) {
+      if (typeof item?.url !== 'string' || githubWork([item.url]).length !== 1) return 'bad-github';
+      if (!isMinutes(item.minutes)) return 'bad-minutes';
+      githubTotal += item.minutes;
+    }
+    if (githubTotal > entry.minutes) return 'github-over';
+  }
+  return total > budget ? 'over-budget' : null;
+}
