@@ -109,8 +109,12 @@ export function assigneeOptions(tickets: UnifiedTicket[]): FilterOption[] {
   );
 }
 
-export function containerOptions(tickets: UnifiedTicket[]): FilterOption[] {
-  const seen = new Map<string, string>();
+/** `known` are options kept even when no loaded ticket carries them, e.g. a team with no tickets yet. */
+export function containerOptions(
+  tickets: UnifiedTicket[],
+  known: readonly FilterOption[] = [],
+): FilterOption[] {
+  const seen = new Map<string, string>(known.map((option) => [option.value, option.label]));
   for (const ticket of tickets) {
     if (ticket.container) {
       seen.set(`${ticket.sourceId}:${ticket.container.id}`, ticket.container.name);

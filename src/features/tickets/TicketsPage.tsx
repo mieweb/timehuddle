@@ -113,6 +113,7 @@ const viewText = {
   allSources: 'All Sources',
   myWeek: 'My Week',
   emptyBoardHint: 'Find tickets in All Sources and move them here.',
+  emptyTeamNotice: 'Tickets from your other teams are hidden. Clear filters to include them.',
   browseAllSources: 'Browse All Sources',
   switcherLabel: 'Tickets view',
   newTicket: 'New Ticket',
@@ -499,7 +500,12 @@ export const TicketsPage: React.FC = () => {
   // Filter/sort/paginate/select — one independent pipeline per tab.
   // Resolves the assignee filter's "Me" option across both id namespaces.
   const meKeys = useMeAssigneeKeys(redmineStatus);
-  const ticketsView = useTicketTableView(allTickets, meKeys);
+  // The Tickets tab opens on the team the user is on; My Board is already theirs.
+  const currentTeamContainers = useMemo(
+    () => (selectedTeam ? [{ value: `huddle:${selectedTeam.id}`, label: selectedTeam.name }] : []),
+    [selectedTeam],
+  );
+  const ticketsView = useTicketTableView(allTickets, meKeys, currentTeamContainers);
   const boardView = useTicketTableView(boardTickets, meKeys);
 
   // Leaving selection mode drops the selection: with the checkboxes gone there
@@ -1285,6 +1291,9 @@ export const TicketsPage: React.FC = () => {
                     closed: 'No closed tickets',
                     hint: 'Create one to get started.',
                   }}
+                  emptyNotice={
+                    ticketsView.filters.containers.length ? viewText.emptyTeamNotice : null
+                  }
                 />
               </section>
             )}
