@@ -66,13 +66,15 @@ export function useTicketTableView(
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   // The team filter follows the team the user is on. Only a change of that team
-  // resets it, so a filter the user cleared or edited stays as they left it.
+  // resets it, so a filter the user cleared or edited stays as they left it. The
+  // selection goes too: a bulk action must not reach the rows the new team hid.
   const defaultContainersKey = defaultContainers.map((option) => option.value).join(',');
   useEffect(() => {
     setFilters((current) => ({
       ...current,
       containers: defaultContainersKey ? defaultContainersKey.split(',') : [],
     }));
+    setSelectedKeys((current) => (current.size ? new Set() : current));
   }, [defaultContainersKey]);
 
   const clearFilters = useCallback(() => setFilters(EMPTY_FILTERS), []);
