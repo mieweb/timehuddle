@@ -385,24 +385,42 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect((await forPeriod(id)).result.budget).toBe(60);
   });
 
-  it('skips a ticket-day the push dialog already sent after the session started', async () => {
-    const id = await session(at(16, 0), at(16, 30), [['redmine:926', at(16, 0), at(16, 30)]]);
-    await (await getDb()).collection('redmine_time_syncs').insertOne({
-      userId,
-      ticketId: '926',
-      date,
-      source: 'redmine',
-      redmineTimeEntryId: ++lastEntryId,
-      syncedSeconds: 30 * 60,
-      syncedHours: 0.5,
-      lastAttemptAt: new Date(),
-      failureReason: null,
-    });
-    const res = await send(id, [{ key: 'redmine:926', minutes: 30, github: [] }]);
-    expect(res.result.results).toEqual([
-      expect.objectContaining({ key: 'redmine:926', ok: false, reason: 'sent-from-panel' }),
+  it('leaves out a ticket-day the push dialog already sent, and skips one it sends after a freeze', async () => {
+    const legacyEntry = (ticketId: string) =>
+      getDb().then((db) =>
+        db.collection('redmine_time_syncs').insertOne({
+          userId,
+          ticketId,
+          date,
+          source: 'redmine',
+          redmineTimeEntryId: ++lastEntryId,
+          syncedSeconds: 30 * 60,
+          syncedHours: 0.5,
+          lastAttemptAt: new Date(),
+          failureReason: null,
+        }),
+      );
+    // Sent from the dialog before anything froze: not this log's to send.
+    const id = await session(at(16, 0), at(16, 30), [
+      ['redmine:926', at(16, 0), at(16, 15)],
+      ['redmine:927', at(16, 15), at(16, 30)],
     ]);
-    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    await legacyEntry('926');
+    const read = (await forPeriod(id)).result;
+    expect(read.tickets.map((t) => t.key)).toEqual(['redmine:927']);
+    expect(read.budget).toBe(15);
+
+    // Frozen by a send that failed, then sent from the dialog: skipped on retry.
+    refusing.add(927);
+    const first = await send(id, [{ key: 'redmine:927', minutes: 15, github: [] }]);
+    expect(first.result.sentToRedmineAt).toBeNull();
+    await legacyEntry('927');
+    refusing.clear();
+    const retry = await send(id);
+    expect(retry.result.results).toEqual([
+      expect.objectContaining({ key: 'redmine:927', ok: false, reason: 'sent-from-panel' }),
+    ]);
+    expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
     expect(created).toEqual([]);
   });
 
@@ -521,6 +539,63 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       ['redmine:961', 60],
       ['redmine:962', 180],
     ]);
+  });
+
+  it('leaves out time the push dialog marked Never send, and keeps what came after', async () => {
+    const day6 = dateOf(6);
+    await session(
+      atDay(6, 8, 0),
+      atDay(6, 9, 0),
+      [
+        ['redmine:971', atDay(6, 8, 0), atDay(6, 8, 30)],
+        ['redmine:972', atDay(6, 8, 30), atDay(6, 9, 0)],
+      ],
+      day6,
+    );
+    // 971's half hour was marked "Never send" in the push dialog after the session.
+    await (await getDb()).collection('redmine_time_syncs').insertOne({
+      userId,
+      ticketId: '971',
+      date: day6,
+      source: 'redmine',
+      redmineTimeEntryId: null,
+      syncedSeconds: 1800,
+      syncedHours: 0,
+      discardedAt: new Date(atDay(6, 9, 30)),
+      lastAttemptAt: null,
+      failureReason: null,
+    });
+    const read = (await forDay(day6)).result;
+    expect(read.tickets.map((t) => t.key)).toEqual(['redmine:972']);
+    expect(read.budget).toBe(30);
+  });
+
+  it('lists a mid-session send that didn’t finish once its session ended', async () => {
+    const day1 = dateOf(1);
+    const id = await session(
+      atDay(1, 15, 0),
+      atDay(1, 16, 0),
+      [['redmine:981', atDay(1, 15, 0), atDay(1, 16, 0)]],
+      day1,
+    );
+    const cutAt = atDay(1, 15, 30);
+    await (await getDb()).collection('timelogs').insertOne({
+      userId,
+      clockEventId: id,
+      teamId: TEAM,
+      cutAt,
+      entries: [{ key: 'redmine:981', minutes: 30, github: [] }],
+      savedAt: cutAt,
+      sendStartedAt: cutAt,
+      sentToRedmineAt: null,
+      createdAt: cutAt,
+    });
+    const days = await wormhole<{ cuts: { clockEventId: string; cutAt: number; date: string }[] }>(
+      'timeLog.days',
+      {},
+      jwt,
+    );
+    expect(days.result.cuts).toContainEqual({ clockEventId: id, cutAt, date: day1 });
   });
 
   it('refuses a day’s split over its budget, and retries a day with its entries frozen', async () => {

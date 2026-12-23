@@ -157,6 +157,26 @@ export function ledgerSecondsIn(timer, start, end) {
 }
 
 /**
+ * The timers whose time the push dialog already handled outside session logs:
+ * sent there, or marked "Never send". The dialog takes every closed run of a
+ * ticket-day at once, so a run that ended by the dialog's last action on its
+ * ticket-day is handled.
+ *
+ * @param {Array<{startTime: number, endTime: number|null, date?: string}>} timers
+ * @param {(timer: object) => string|null} issueOf the Redmine issue a timer's time goes to
+ * @param {Map<string, number>} handledAt by `issueId|date`, the dialog's last action on it
+ * @returns {Array<object>} the handled timers
+ */
+export function handledOutsideLogs(timers, issueOf, handledAt) {
+  return timers.filter((timer) => {
+    const issueId = issueOf(timer);
+    if (!issueId || timer.endTime == null) return false;
+    const at = handledAt.get(`${issueId}|${timer.date}`);
+    return at != null && timer.endTime <= at;
+  });
+}
+
+/**
  * The period's tickets in the order first worked, each with its own timer
  * seconds in the period (overlap and all, for reference), those seconds per
  * day as the ledger counts them (`days`, in day order), and the Redmine issue

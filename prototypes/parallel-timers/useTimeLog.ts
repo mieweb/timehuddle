@@ -94,7 +94,7 @@ export function useTimeLog(team: TeamId, t: TeamState, act: Act, period: Period)
   // A typed time applies once it's finished (Enter or leaving the box).
   const commitTyped = (index: number, typed: string) => {
     const minutes = parseDuration(typed);
-    if (minutes === null || Number.isNaN(minutes) || rows.length < 2) return;
+    if (minutes === null || Number.isNaN(minutes)) return;
     slide(index, Math.min(minutes, budget));
   };
 

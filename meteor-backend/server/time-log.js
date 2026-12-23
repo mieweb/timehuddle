@@ -31,6 +31,7 @@
  */
 import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
+import { coveredSeconds } from '@timehuddle/time-spans';
 
 import { requireIdentity } from './auth-bridge';
 import { findBreaksForEvent } from './clock-core';
@@ -47,6 +48,7 @@ import {
   earlierSends,
   entriesProblem,
   evenSplit,
+  handledOutsideLogs,
   mergeTickets,
   periodBounds,
   periodDay,
@@ -146,11 +148,46 @@ async function githubByKey(userId, keys) {
 }
 
 /**
+ * When the push dialog last sent or discarded each of these timers' ticket-days
+ * outside session logs up to `before`, by `issueId|date`. A row with no time
+ * recorded (from before times were kept) counts as covering the whole day.
+ */
+async function dialogHandledAt(userId, sessionTimers, issueOf, before) {
+  const days = new Map();
+  for (const timer of sessionTimers) {
+    const issueId = issueOf(timer);
+    if (issueId)
+      days.set(`${issueId}|${timer.date}`, { ticketId: String(issueId), date: timer.date });
+  }
+  if (!days.size) return new Map();
+  const rows = await RedmineTimeSyncs.find(
+    {
+      userId,
+      timeLogId: { $exists: false },
+      $and: [
+        { $or: [{ redmineTimeEntryId: { $type: 'number' } }, { discardedAt: { $type: 'date' } }] },
+        { $or: [...days.values()] },
+      ],
+    },
+    { fields: { ticketId: 1, date: 1, lastAttemptAt: 1, discardedAt: 1 } },
+  ).fetchAsync();
+  const handledAt = new Map();
+  for (const row of rows) {
+    const recorded = (row.discardedAt ?? row.lastAttemptAt)?.getTime();
+    if (recorded > before) continue;
+    const at = recorded ?? Infinity;
+    const day = `${row.ticketId}|${row.date}`;
+    handledAt.set(day, Math.max(handledAt.get(day) ?? -Infinity, at));
+  }
+  return handledAt;
+}
+
+/**
  * Everything about one period: its bounds, budget and tickets, and its saved
  * row if any. Throws when the period can't exist (an open session's final
  * period, or a cut that isn't pending or sent).
  */
-export async function loadPeriod(userId, clockEventId, rawCutAt) {
+export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = {}) {
   const cutAt = cutTime(rawCutAt);
   const session = await ownSession(userId, clockEventId);
   const [logs, breaks, sessionTimers, account] = await Promise.all([
@@ -183,15 +220,42 @@ export async function loadPeriod(userId, clockEventId, rawCutAt) {
   if (!bounds) throw new Meteor.Error('session-open', 'Clock out to log this session');
 
   const keyOf = await keysByWorkItem(sessionTimers.map((timer) => timer.workItemId));
-  const worked = periodTickets(sessionTimers, bounds.start, bounds.end, (timer) =>
-    keyOf.get(timer.workItemId),
+  const key = (timer) => keyOf.get(timer.workItemId);
+  // Time the push dialog already sent or marked "Never send" isn't this log's
+  // to share: its runs are left out, and the time they took off the budget.
+  const issueOf = (timer) =>
+    key(timer)
+      ? redmineIssueOf({ key: key(timer), redmineIssueId: timer.redmineIssueId }, account)
+      : null;
+  // A log frozen by a send keeps what it froze: the dialog's later actions are
+  // reported when it is sent again (`sent-from-panel`), not dropped here.
+  const handledBefore = row?.sendStartedAt ?? frozenAt ?? Infinity;
+  const handled = new Set(
+    handledOutsideLogs(
+      sessionTimers,
+      issueOf,
+      await dialogHandledAt(userId, sessionTimers, issueOf, handledBefore),
+    ),
+  );
+  const ownTimers = sessionTimers.filter((timer) => !handled.has(timer));
+  const worked = periodTickets(ownTimers, bounds.start, bounds.end, key);
+  const handledSeconds = coveredSeconds(
+    [...handled]
+      .map((timer) => ({
+        start: Math.max(timer.startTime, session.startTime),
+        end: Math.min(timer.endTime, bounds.end),
+      }))
+      .filter((span) => span.end > span.start),
   );
   const step = account
     ? (await roundingStepByShift([clockEventId], account)).get(clockEventId)
     : undefined;
   const sentMinutes = sentMinutesBefore(logs, bounds.start);
   const budget = periodBudget({
-    sessionWorkedSeconds: workedSeconds(session.startTime, bounds.end, breaks),
+    sessionWorkedSeconds: Math.max(
+      0,
+      workedSeconds(session.startTime, bounds.end, breaks) - handledSeconds,
+    ),
     step,
     sentMinutes,
   });
@@ -448,6 +512,40 @@ async function settleEmptyPeriod(userId, period, now) {
 }
 
 /**
+ * The caller's mid-session sends that started and didn't finish, from sessions
+ * ended in the last week, oldest first: `{clockEventId, cutAt, date}`. They are
+ * offered on their own, so one stays retryable whatever happens to its day.
+ */
+async function unfinishedCuts(userId, now) {
+  const rows = await timeLogs()
+    .find(
+      { userId, cutAt: { $ne: null }, sendStartedAt: { $ne: null }, sentToRedmineAt: null },
+      { projection: { clockEventId: 1, cutAt: 1 } },
+    )
+    .toArray();
+  if (!rows.length) return [];
+  const ended = await clockEvents()
+    .find(
+      {
+        _id: { $in: toObjectIds(rows.map((row) => row.clockEventId)) },
+        endTime: { $gte: now - UNSENT_WINDOW_MS },
+      },
+      { projection: { _id: 1 } },
+    )
+    .toArray();
+  const endedIds = new Set(ended.map((session) => session._id.toHexString()));
+  const cuts = await Promise.all(
+    rows
+      .filter((row) => endedIds.has(row.clockEventId))
+      .map(async (row) => {
+        const period = await loadPeriod(userId, row.clockEventId, row.cutAt);
+        return { clockEventId: row.clockEventId, cutAt: row.cutAt, date: periodDay(period.worked) };
+      }),
+  );
+  return cuts.sort((a, b) => a.cutAt - b.cutAt);
+}
+
+/**
  * The days with clocked-out time not sent yet, oldest first: `{date, sessions}`.
  * A day whose send started and didn't finish stands for its date until it does.
  */
@@ -478,7 +576,11 @@ export async function loadDay(userId, date, now) {
   }
   const row = await timeLogDays().findOne({ userId, date, sentToRedmineAt: null });
   const periods = row
-    ? await Promise.all(row.clockEventIds.map((id) => loadPeriod(userId, id, null)))
+    ? await Promise.all(
+        row.clockEventIds.map((id) =>
+          loadPeriod(userId, id, null, { frozenAt: row.sendStartedAt }),
+        ),
+      )
     : (await unsentPeriods(userId, now)).filter((period) => period.date === date);
   if (!periods.length) throw new Meteor.Error('not-found', 'Nothing left to send for that day');
   const worked = mergeTickets(periods.map((period) => period.worked));
@@ -618,11 +720,16 @@ Meteor.methods({
     };
   },
 
-  /** The days with clocked-out time not sent to Redmine yet, oldest first. */
+  /**
+   * The days with clocked-out time not sent to Redmine yet, oldest first, and
+   * the mid-session sends of ended sessions that didn't finish (`cuts`).
+   */
   async 'timeLog.days'() {
     const { userId } = await requireIdentity(this);
-    if (!(await findRedmineAccount(userId))) return { days: [] };
-    return { days: await unsentDays(userId, Date.now()) };
+    if (!(await findRedmineAccount(userId))) return { days: [], cuts: [] };
+    const now = Date.now();
+    const [days, cuts] = await Promise.all([unsentDays(userId, now), unfinishedCuts(userId, now)]);
+    return { days, cuts };
   },
 
   /**

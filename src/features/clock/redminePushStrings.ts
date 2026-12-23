@@ -46,6 +46,7 @@ const FAILURE_TEXT: Record<string, string> = {
   'billable-required': 'Choose a Billable status: Redmine requires one',
   'invalid-billable': 'Redmine does not offer that Billable status. Choose another',
   'sent-from-panel': 'This day’s time on the issue was already sent from the Clock page',
+  'discarded-from-panel': 'This day’s time on the issue was marked Never send on the Clock page',
 };
 
 /**

@@ -8,6 +8,7 @@ import {
   earlierSends,
   entriesProblem,
   evenSplit,
+  handledOutsideLogs,
   ledgerSecondsIn,
   mergeTickets,
   periodBounds,
@@ -307,5 +308,20 @@ describe('a day of periods', () => {
       { date: '2026-12-22', seconds: 60 },
     ]);
     expect(merged[0].redmineIssueId).toBe('7');
+  });
+});
+
+describe('handledOutsideLogs', () => {
+  it('takes the runs that ended by the push dialog’s last action on their ticket-day', () => {
+    const early = { startTime: at(9, 0), endTime: at(10, 0), date: '2026-12-21', issue: '5' };
+    const late = { startTime: at(11, 0), endTime: at(12, 0), date: '2026-12-21', issue: '5' };
+    const other = { startTime: at(9, 0), endTime: at(10, 0), date: '2026-12-21', issue: '6' };
+    const running = { startTime: at(9, 0), endTime: null, date: '2026-12-21', issue: '5' };
+    const handled = handledOutsideLogs(
+      [early, late, other, running],
+      (timer: { issue: string }) => timer.issue,
+      new Map([['5|2026-12-21', at(10, 30)]]),
+    );
+    expect(handled).toEqual([early]);
   });
 });

@@ -3581,6 +3581,13 @@ export interface TimeLogSendChoice {
 type PeriodRef = { clockEventId: string; cutAt?: number | null };
 
 /** A day with clocked-out time not sent to Redmine yet. */
+/** A mid-session send of an ended session that started and didn't finish (#981). */
+export interface UnfinishedTimeLogCut {
+  clockEventId: string;
+  cutAt: number;
+  date: string | null;
+}
+
 export interface UnsentTimeLogDay {
   date: string;
   sessions: number;
@@ -3611,7 +3618,8 @@ export const timeLogApi = {
     sends: TimeLogSendChoice[],
   ): Promise<TimeLogSendResult> => wormholeCall('timeLog.send', { ...ref, entries, sends }),
   /** The days with clocked-out time not sent to Redmine yet, oldest first. */
-  days: (): Promise<{ days: UnsentTimeLogDay[] }> => wormholeCall('timeLog.days', {}),
+  days: (): Promise<{ days: UnsentTimeLogDay[]; cuts: UnfinishedTimeLogCut[] }> =>
+    wormholeCall('timeLog.days', {}),
   /** One day's clocked-out sessions as one log: tickets merged, budgets added up. */
   forDay: (date: string): Promise<TimeLogPeriod> => wormholeCall('timeLog.forDay', { date }),
   /** Irreversible: one Redmine entry per ticket for the day. Retrying sends what failed. */

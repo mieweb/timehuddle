@@ -7,8 +7,9 @@
  * and through the same per-entry checks as the push dialog (`sendRow`), and
  * each entry lands in the same ledger, carrying the period's `timeLogId` and
  * the ticket's own timer seconds. So the push dialog never offers that time
- * again, and the time it already sent is never sent from here: a ticket-day
- * the dialog sent after the session started is skipped (`sent-from-panel`).
+ * again, and the time it already sent or marked "Never send" is never sent
+ * from here: it is left out of the log, and a ticket-day the dialog handles
+ * after a log was frozen is skipped (`sent-from-panel`, `discarded-from-panel`).
  *
  * The first send freezes the entries (`sendStartedAt`). Anything that fails
  * stays unsent and is retried by sending again, which skips what already went.
@@ -46,6 +47,9 @@ import {
   writeEntries,
 } from './time-log';
 
+/** Why an entry can't go from a log: the push dialog already handled its time. */
+const HANDLED_BY_DIALOG = new Set(['sent-from-panel', 'discarded-from-panel']);
+
 /** What the user confirmed for each ticket, by key, checked before anything is sent. */
 function requireChoices(sends) {
   if (!Array.isArray(sends)) throw new Meteor.Error('bad-request', 'sends must be a list.');
@@ -68,23 +72,37 @@ function requireChoices(sends) {
 }
 
 /**
- * The ticket-days the push dialog (or the prompt when a timer stopped) sent
- * after `since` (the first session's start), as `issueId|date`: they may hold
- * this log's time already.
+ * The ticket-days the push dialog sent or marked "Never send" since the log
+ * was frozen (`since`), as `issueId|date` → `sent-from-panel` or
+ * `discarded-from-panel`: their time may be in this log's frozen entries.
+ * What the dialog handled before then is already left out of the log
+ * (`loadPeriod`).
  */
-async function sentOutsideLog(userId, since, rows) {
-  if (!rows.length) return new Set();
+async function handledOutsideLog(userId, since, rows) {
+  if (!rows.length) return new Map();
+  const after = new Date(since);
   const found = await RedmineTimeSyncs.find(
     {
       userId,
       timeLogId: { $exists: false },
-      redmineTimeEntryId: { $type: 'number' },
-      lastAttemptAt: { $gte: new Date(since) },
-      $or: rows.map((row) => ({ ticketId: row.ticketId, date: row.date })),
+      $and: [
+        {
+          $or: [
+            { redmineTimeEntryId: { $type: 'number' }, lastAttemptAt: { $gte: after } },
+            { discardedAt: { $gte: after } },
+          ],
+        },
+        { $or: rows.map((row) => ({ ticketId: row.ticketId, date: row.date })) },
+      ],
     },
-    { fields: { ticketId: 1, date: 1 } },
+    { fields: { ticketId: 1, date: 1, discardedAt: 1 } },
   ).fetchAsync();
-  return new Set(found.map((row) => `${row.ticketId}|${row.date}`));
+  return new Map(
+    found.map((row) => [
+      `${row.ticketId}|${row.date}`,
+      row.discardedAt ? 'discarded-from-panel' : 'sent-from-panel',
+    ]),
+  );
 }
 
 /**
@@ -96,24 +114,25 @@ async function sentOutsideLog(userId, since, rows) {
  * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
  *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
  */
-async function sendLog(userId, account, stillHeld, { log, worked, since, choices }) {
+async function sendLog(userId, account, stillHeld, { log, worked, choices }) {
   const timeLogId = log._id.toHexString();
   const shares = datedShares(account, worked, log.entries);
   const handled = await handledShares(timeLogId);
   const toSend = shares.filter((share) => share.minutes > 0 && !handled.has(shareKey(share)));
   const { byShare } = await redmineRowsFor(userId, account, toSend);
-  const elsewhere = await sentOutsideLog(userId, since, [...byShare.values()]);
+  const elsewhere = await handledOutsideLog(userId, log.sendStartedAt, [...byShare.values()]);
 
   const results = [];
   for (const share of toSend) {
     const row = byShare.get(shareKey(share));
-    if (elsewhere.has(`${row.ticketId}|${row.date}`)) {
+    const handledBy = elsewhere.get(`${row.ticketId}|${row.date}`);
+    if (handledBy) {
       results.push({
         key: share.key,
         ticketId: row.ticketId,
         date: row.date,
         ok: false,
-        reason: 'sent-from-panel',
+        reason: handledBy,
       });
       continue;
     }
@@ -129,9 +148,9 @@ async function sendLog(userId, account, stillHeld, { log, worked, since, choices
   }
 
   // Done once every entry went (an entry that exists but read back wrong
-  // went too) or can't go from here because the dialog sent its time.
+  // went too) or can't go from here because the dialog handled its time.
   const left = results.some(
-    (result) => !result.ok && result.entryId == null && result.reason !== 'sent-from-panel',
+    (result) => !result.ok && result.entryId == null && !HANDLED_BY_DIALOG.has(result.reason),
   );
   if (left) return { results, sentToRedmineAt: null };
   const sentToRedmineAt = Date.now();
@@ -168,7 +187,6 @@ Meteor.methods({
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
         worked: period.worked,
-        since: period.session.startTime,
         choices,
       });
       if (sentToRedmineAt) {
@@ -199,7 +217,6 @@ Meteor.methods({
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
         worked: day.worked,
-        since: Math.min(...day.periods.map((period) => period.session.startTime)),
         choices,
       });
       if (sentToRedmineAt) {
