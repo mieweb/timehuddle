@@ -6,7 +6,7 @@
  * or leak the other tab's filters, sort, or selection. The search bar does not
  * filter the table: its results are in its own dropdown (#736c).
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   applyFilters,
@@ -51,12 +51,26 @@ export interface TicketTableView {
 export function useTicketTableView(
   tickets: UnifiedTicket[],
   meKeys: readonly string[] = [],
+  defaultContainers: readonly string[] = [],
 ): TicketTableView {
-  const [filters, setFilters] = useState<TicketFilters>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<TicketFilters>({
+    ...EMPTY_FILTERS,
+    containers: [...defaultContainers],
+  });
   const [sort, setSort] = useState<SortSpec>(DEFAULT_SORT);
   const [showClosed, setShowClosed] = useState(false);
   const [openFilterMenu, setOpenFilterMenu] = useState<string | null>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+
+  // The team filter follows the team the user is on. Only a change of that team
+  // resets it, so a filter the user cleared or edited stays as they left it.
+  const defaultContainersKey = defaultContainers.join(',');
+  useEffect(() => {
+    setFilters((current) => ({
+      ...current,
+      containers: defaultContainersKey ? defaultContainersKey.split(',') : [],
+    }));
+  }, [defaultContainersKey]);
 
   const clearFilters = useCallback(() => setFilters(EMPTY_FILTERS), []);
   const clearSelection = useCallback(() => setSelectedKeys(new Set()), []);

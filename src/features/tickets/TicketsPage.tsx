@@ -499,7 +499,12 @@ export const TicketsPage: React.FC = () => {
   // Filter/sort/paginate/select — one independent pipeline per tab.
   // Resolves the assignee filter's "Me" option across both id namespaces.
   const meKeys = useMeAssigneeKeys(redmineStatus);
-  const ticketsView = useTicketTableView(allTickets, meKeys);
+  // The Tickets tab opens on the team the user is on; My Board is already theirs.
+  const currentTeamContainers = useMemo(
+    () => (selectedTeamId ? [`huddle:${selectedTeamId}`] : []),
+    [selectedTeamId],
+  );
+  const ticketsView = useTicketTableView(allTickets, meKeys, currentTeamContainers);
   const boardView = useTicketTableView(boardTickets, meKeys);
 
   // Leaving selection mode drops the selection: with the checkboxes gone there
