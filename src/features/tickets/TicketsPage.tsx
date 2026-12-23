@@ -113,6 +113,7 @@ const viewText = {
   allSources: 'All Sources',
   myWeek: 'My Week',
   emptyBoardHint: 'Find tickets in All Sources and move them here.',
+  emptyTeamNotice: 'Tickets from your other teams are hidden. Clear filters to include them.',
   browseAllSources: 'Browse All Sources',
   switcherLabel: 'Tickets view',
   newTicket: 'New Ticket',
@@ -1290,6 +1291,9 @@ export const TicketsPage: React.FC = () => {
                     closed: 'No closed tickets',
                     hint: 'Create one to get started.',
                   }}
+                  emptyNotice={
+                    ticketsView.filters.containers.length ? viewText.emptyTeamNotice : null
+                  }
                 />
               </section>
             )}
