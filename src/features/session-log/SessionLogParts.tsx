@@ -2,7 +2,19 @@
  * The pieces of a session time log shared by the GitHub card and, from
  * Milestone 3, the Send time to Redmine prompt (#981).
  */
-import { Alert, AlertDescription, Input, Progress, Slider, Text, Tooltip } from '@mieweb/ui';
+import {
+  Accordion,
+  Alert,
+  AlertDescription,
+  CircleDotIcon,
+  Input,
+  Progress,
+  Slider,
+  Text,
+  Tooltip,
+} from '@mieweb/ui';
+// @mieweb/ui has an issue icon but no pull request one.
+import { GitPullRequest } from 'lucide-react';
 import React from 'react';
 
 import { sessionLogText as text } from './sessionLogStrings';
@@ -122,6 +134,78 @@ export const ShareControls: React.FC<{ log: SessionLog; row: SessionLogRow }> = 
     </div>
   </div>
 );
+
+/**
+ * A Redmine ticket's linked GitHub pull requests and issues, in a dropdown
+ * closed by default: open it to say how much of the ticket's time went to each.
+ */
+export const LinkedGithubWork: React.FC<{ log: SessionLog; row: SessionLogRow }> = ({
+  log,
+  row,
+}) =>
+  row.github.length === 0 ? null : (
+    <Accordion
+      className="session-log-github"
+      headingLevel="h4"
+      items={[
+        {
+          id: `github-${row.key}`,
+          title: (
+            <Text as="span" size="xs" variant={row.githubOver ? 'destructive' : 'muted'}>
+              {text.linkedGithub(row.github.length, row.githubMinutes, row.minutes)}
+            </Text>
+          ),
+          content: (
+            <div className="session-log-github-content flex flex-col gap-2">
+              <ul className="session-log-github-items flex flex-col gap-2">
+                {row.github.map((item) => (
+                  <li key={item.url} className="session-log-github-item flex items-center gap-2">
+                    {item.isPR ? (
+                      <GitPullRequest
+                        aria-label={text.githubPR}
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
+                    ) : (
+                      <CircleDotIcon
+                        aria-label={text.githubIssue}
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
+                    )}
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-w-0 flex-1 truncate text-sm text-primary hover:underline"
+                    >
+                      {item.label}
+                    </a>
+                    <div className="session-log-github-time w-24 shrink-0">
+                      <Input
+                        label={text.timeForGithub(item.label, row.label)}
+                        hideLabel
+                        size="sm"
+                        placeholder="0:00"
+                        value={item.typed}
+                        disabled={log.locked}
+                        error={item.invalid ? text.badTime : undefined}
+                        onChange={(e) => log.setGithubTyped(row.key, item.url, e.target.value)}
+                        className="text-end tabular-nums"
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {row.githubOver && (
+                <Text size="sm" variant="destructive" role="alert">
+                  {text.githubOver}
+                </Text>
+              )}
+            </div>
+          ),
+        },
+      ]}
+    />
+  );
 
 export const OverAlert: React.FC<{ log: SessionLog }> = ({ log }) =>
   log.over > 0 ? (

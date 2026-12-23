@@ -44,13 +44,14 @@ import {
   refreshTicketTimes,
 } from '../clock/redminePushStrings';
 import { ticketTimerText } from '../timers/ticketTimerStrings';
-import { LogSummary, OverAlert, ShareControls } from './SessionLogParts';
+import { LinkedGithubWork, LogSummary, OverAlert, ShareControls } from './SessionLogParts';
 import { sessionLogText as text } from './sessionLogStrings';
 import type { SessionLog, SessionLogRow } from './useSessionLog';
 
 /** What the user chose for one ticket's entry. */
 interface Choice {
   activityId?: number;
+  /** What the user typed; until then the comment is the ticket's GitHub split. */
   comment?: string;
   billableValue?: RedmineBillable['value'];
 }
@@ -130,7 +131,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
           const choice = choices[row.key] ?? {};
           return {
             key: row.key,
-            comment: choice.comment?.trim() || undefined,
+            comment: (choice.comment ?? row.githubComment).trim() || undefined,
             // The activity shown, even the default: the server checks it is still allowed.
             activityId: choice.activityId ?? row.redmine?.activityId ?? undefined,
             // The Billable value shown, null for none: refused if it moved since.
@@ -226,6 +227,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
                     <RedmineEntryField label={text.share}>
                       <ShareControls log={log} row={row} />
                     </RedmineEntryField>
+                    <LinkedGithubWork log={log} row={row} />
                     {row.sent ? (
                       <Badge variant="success" className="redmine-send-sent self-start">
                         {text.sentBadge}
@@ -346,7 +348,7 @@ const EntryChoices: React.FC<{
           size="sm"
           placeholder={entryCardText.commentPlaceholder}
           maxLength={REDMINE_COMMENT_MAX_LENGTH}
-          value={choice.comment ?? ''}
+          value={choice.comment ?? row.githubComment}
           onChange={(e) => onChange({ comment: e.target.value })}
           disabled={disabled}
         />

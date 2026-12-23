@@ -54,6 +54,12 @@ export const sessionLogText = {
   notRedmine: 'Not a Redmine issue: kept in TimeHuddle, not sent.',
   sentBadge: 'Sent',
   share: 'Share',
+  linkedGithub: (n: number, assigned: number, of: number) =>
+    `Linked GitHub work (${n}) · ${formatHmm(assigned)} of ${formatHmm(of)} assigned`,
+  githubPR: 'Pull request',
+  githubIssue: 'Issue',
+  timeForGithub: (item: string, ticket: string) => `Time on ${item} under ${ticket}`,
+  githubOver: 'Its GitHub items add up to more than the ticket.',
   activityFor: (label: string) => `Activity for ${label}`,
   commentFor: (label: string) => `Comment for ${label}`,
   send: (n: number, time: string) => `Send ${n} ${n === 1 ? 'entry' : 'entries'} · ${time}`,

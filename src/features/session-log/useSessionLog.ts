@@ -11,13 +11,31 @@ import { formatHmm, parseDuration, rebalance } from './durations';
 
 /** Each ticket's typed share, by ticket key. */
 type Typed = Record<string, string>;
+/** Each ticket's typed time per linked GitHub item: ticket key → url → typed. */
+type GithubTyped = Record<string, Typed>;
 
 const typedFrom = (entries: { key: string; minutes: number }[]): Typed =>
   Object.fromEntries(entries.map((entry) => [entry.key, formatHmm(entry.minutes)]));
 
+const githubTypedFrom = (entries: TimeLogEntry[]): GithubTyped =>
+  Object.fromEntries(
+    entries.map((entry) => [
+      entry.key,
+      Object.fromEntries(entry.github.map((item) => [item.url, formatHmm(item.minutes)])),
+    ]),
+  );
+
+/** A typed time as minutes: empty is 0, unreadable is flagged. */
+function readTyped(typed: string) {
+  const parsed = parseDuration(typed);
+  const invalid = parsed !== null && Number.isNaN(parsed);
+  return { invalid, minutes: invalid || parsed === null ? 0 : parsed };
+}
+
 export function useSessionLog(clockEventId: string | null, cutAt: number | null = null) {
   const [period, setPeriod] = useState<TimeLogPeriod | null>(null);
   const [typed, setTyped] = useState<Typed>({});
+  const [githubTyped, setGithubTyped] = useState<GithubTyped>({});
   const [saving, setSaving] = useState(false);
   // Bumped to read the period again, after a send or a refused one.
   const [reads, setReads] = useState(0);
@@ -32,6 +50,7 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
         if (cancelled) return;
         setPeriod(loaded);
         setTyped(typedFrom(loaded.entries));
+        setGithubTyped(githubTypedFrom(loaded.entries));
       })
       // No period (another team's session, a cancelled cut): nothing to show.
       .catch(() => !cancelled && setPeriod(null));
@@ -45,6 +64,12 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
     const parsed = parseDuration(typed[ticket.key] ?? '');
     const invalid = parsed === null || Number.isNaN(parsed);
     const minutes = invalid ? 0 : parsed;
+    // The ticket's linked GitHub work, each with the time typed against it.
+    const github = ticket.github.map((item) => {
+      const itemTyped = githubTyped[ticket.key]?.[item.url] ?? '';
+      return { ...item, typed: itemTyped, ...readTyped(itemTyped) };
+    });
+    const githubMinutes = github.reduce((sum, item) => sum + item.minutes, 0);
     return {
       ...ticket,
       index,
@@ -53,6 +78,15 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
       invalid,
       minutes,
       percent: budget ? Math.round((minutes / budget) * 100) : 0,
+      github,
+      githubMinutes,
+      githubOver: !invalid && githubMinutes > minutes,
+      githubInvalid: github.some((item) => item.invalid),
+      /** The GitHub split as an entry comment: `mieweb/timehuddle#981 1:00, …`. */
+      githubComment: github
+        .filter((item) => item.minutes > 0)
+        .map((item) => `${item.label} ${formatHmm(item.minutes)}`)
+        .join(', '),
     };
   });
   const total = rows.reduce((sum, row) => sum + row.minutes, 0);
@@ -82,7 +116,9 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
   const entries: TimeLogEntry[] = rows.map((row) => ({
     key: row.key,
     minutes: row.minutes,
-    github: [],
+    github: row.github
+      .filter((item) => item.minutes > 0)
+      .map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
 
   const save = async () => {
@@ -105,12 +141,14 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
     rows,
     total,
     over,
-    blocked: over > 0 || rows.some((row) => row.invalid),
+    blocked: over > 0 || rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
     entries,
     // Once a send has started the split is what Redmine was told.
     locked: period?.sendStartedAt != null,
     saving,
     setTyped: (key: string, value: string) => setTyped((t) => ({ ...t, [key]: value })),
+    setGithubTyped: (key: string, url: string, value: string) =>
+      setGithubTyped((t) => ({ ...t, [key]: { ...t[key], [url]: value } })),
     slide,
     commitTyped,
     splitEvenly: () => setShares(rows.map((row) => row.evenMinutes)),

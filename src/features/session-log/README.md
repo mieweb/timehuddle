@@ -8,8 +8,8 @@ The plan is [`docs/parallel-timers-981-plan.md`](../../../docs/parallel-timers-9
 
 | File                    | What it is                                                                                    |
 | ----------------------- | --------------------------------------------------------------------------------------------- |
-| `useSessionLog.ts`      | One period's split state: loads it, keeps typed shares, slides/rebalances, Split evenly, save |
-| `SessionLogParts.tsx`   | The shared pieces: progress, neutral split bar, a ticket's share row, the over-budget alert   |
+| `useSessionLog.ts`      | One period's split state: typed shares and GitHub times, rebalancing, Split evenly, save      |
+| `SessionLogParts.tsx`   | Shared pieces: progress, split bar, share row, Linked GitHub work dropdown, over-budget alert |
 | `SessionTimeLog.tsx`    | What the Clock page mounts for the session just clocked out: the card, or the Redmine line    |
 | `GithubTimeLogCard.tsx` | "Log your session's time" on the Clock page after clock-out, for users without Redmine        |
 | `SendTimeSoFar.tsx`     | "Send time so far" while clocked in: cuts the period at now and opens the prompt for it       |
