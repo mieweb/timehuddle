@@ -3540,7 +3540,14 @@ export interface TimeLogPeriod {
   sentMinutes: number;
   /** The minutes this period shares across its tickets. */
   budget: number;
-  earlierSends: { cutAt: number; sentAt: number; minutes: number }[];
+  /** Mid-session sends before this log; `unfinished` until every entry went. */
+  earlierSends: {
+    clockEventId: string;
+    cutAt: number;
+    sentAt: number;
+    minutes: number;
+    unfinished: boolean;
+  }[];
   tickets: {
     key: string;
     title: string | null;

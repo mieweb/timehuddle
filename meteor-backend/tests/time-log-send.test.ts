@@ -120,11 +120,11 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     );
   }
 
-  /** An ended session with a timer per ticket: `[ticketKey, from, to]`. */
+  /** An ended session with a timer per ticket: `[ticketKey, from, to, date?]`. */
   async function session(
     start: number,
     end: number,
-    runs: [string, number, number][],
+    runs: [string, number, number, string?][],
     onDate = date,
   ) {
     const db = await getDb();
@@ -132,16 +132,16 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       .collection('clockevents')
       .insertOne({ userId, teamId: TEAM, startTime: start, endTime: end, accumulatedTime: 0 });
     const clockEventId = insertedId.toHexString();
-    for (const [key, from, to] of runs) {
+    for (const [key, from, to, runDate = onDate] of runs) {
       const [source, ticketId] = key.split(':');
       const item = await db
         .collection('workitems')
-        .insertOne({ userId, source, ticketId, date: onDate, createdAt: new Date() });
+        .insertOne({ userId, source, ticketId, date: runDate, createdAt: new Date() });
       await db.collection('timers').insertOne({
         workItemId: item.insertedId.toHexString(),
         userId,
         clockEventId,
-        date: onDate,
+        date: runDate,
         startTime: from,
         endTime: to,
         durationSeconds: (to - from) / 1000,
@@ -445,6 +445,82 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     const alone = await send(first, [{ key: 'redmine:931', minutes: 40, github: [] }]);
     expect(alone.error).toMatch(/only be changed in Redmine/);
     expect(created).toHaveLength(1);
+  });
+
+  it('covers a ticket given no minutes, so the push dialog doesn’t offer it again', async () => {
+    const day4 = dateOf(4);
+    await session(
+      atDay(4, 9, 0),
+      atDay(4, 10, 0),
+      [
+        ['redmine:941', atDay(4, 9, 0), atDay(4, 10, 0)],
+        ['redmine:942', atDay(4, 9, 0), atDay(4, 10, 0)],
+      ],
+      day4,
+    );
+    const res = await sendDay(day4, [
+      { key: 'redmine:941', minutes: 60, github: [] },
+      { key: 'redmine:942', minutes: 0, github: [] },
+    ]);
+    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => c.issue_id)).toEqual([941]);
+    const [covered] = await ledger({ ticketId: '942' });
+    expect(covered).toMatchObject({
+      redmineTimeEntryId: null,
+      syncedSeconds: 3600,
+      coveredAt: expect.any(Date),
+    });
+    const preview = await wormhole<{ rows: { ticketId: string }[] }>(
+      'redmine.timeEntries.preview',
+      {},
+      jwt,
+    );
+    expect(preview.result.rows.map((row) => row.ticketId)).not.toContain('942');
+  });
+
+  it('splits a ticket worked across midnight into an entry per day', async () => {
+    const [before, after] = [dateOf(6), dateOf(5)];
+    await session(
+      atDay(6, 23, 0),
+      atDay(5, 1, 0),
+      [
+        ['redmine:951', atDay(6, 23, 0), atDay(5, 0, 0), before],
+        ['redmine:951', atDay(5, 0, 0), atDay(5, 1, 0), after],
+      ],
+      before,
+    );
+    const res = await sendDay(before, [{ key: 'redmine:951', minutes: 120, github: [] }]);
+    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => [c.issue_id, c.hours, c.spent_on])).toEqual([
+      [951, 1, before],
+      [951, 1, after],
+    ]);
+    const rows = await ledger({ ticketId: '951' });
+    expect(rows.map((r) => [r.date, r.syncedSeconds, r.syncedHours])).toEqual([
+      [before, 3600, 1],
+      [after, 3600, 1],
+    ]);
+  });
+
+  it('starts a day’s split from each session’s own even split', async () => {
+    const day5 = dateOf(5);
+    await session(
+      atDay(5, 9, 0),
+      atDay(5, 10, 0),
+      [['redmine:961', atDay(5, 9, 0), atDay(5, 10, 0)]],
+      day5,
+    );
+    await session(
+      atDay(5, 11, 0),
+      atDay(5, 14, 0),
+      [['redmine:962', atDay(5, 11, 0), atDay(5, 14, 0)]],
+      day5,
+    );
+    const read = (await forDay(day5)).result;
+    expect(read.entries.map((entry) => [entry.key, entry.minutes])).toEqual([
+      ['redmine:961', 60],
+      ['redmine:962', 180],
+    ]);
   });
 
   it('refuses a day’s split over its budget, and retries a day with its entries frozen', async () => {

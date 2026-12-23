@@ -143,7 +143,7 @@ export function hoursAgree(sent, stored) {
  * covered is kept with no minutes to send, so they count once the day passes
  * what Redmine holds.
  *
- * @param {Map<string, {seconds: number, discardedSeconds: number, minutes: number}>} ledgerByKey
+ * @param {Map<string, {seconds: number, discardedSeconds: number, minutes: number, sessions?: Map<string, {seconds: number, minutes: number}>}>} ledgerByKey
  *   what has been handled per `ticketId|date` — see `pushLedgerFor`
  * @param {Map<string, number>} [stepByKey] the minutes each ticket-day rounds up to; none is exact
  *
@@ -158,8 +158,15 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
       const key = ticketDayKey(total.ticketId, total.date);
       const held = ledgerByKey.get(key) ?? NOTHING_HANDLED;
       const step = stepByKey.get(key);
+      // Session time logs (#981) logged their part at minutes of their own, so
+      // only the rest of the day is rounded, against the rest of what Redmine holds.
+      const session = sessionsHeld(held.sessions);
       // Discarded time is never owed to Redmine, so it is left out of the target.
-      const owed = owedMinutes(total.seconds, held.discardedSeconds, step);
+      const owed = owedMinutes(
+        Math.max(0, total.seconds - session.seconds),
+        held.discardedSeconds,
+        step,
+      );
       const seconds = Math.max(0, total.seconds - held.seconds);
       // The time worked since the last send. Not owed minutes less what was
       // sent: an earlier entry rounded up would make the new work look shorter.
@@ -169,7 +176,7 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
         date: total.date,
         seconds,
         alreadySentSeconds: held.seconds,
-        minutes: Math.max(0, owed - held.minutes),
+        minutes: Math.max(0, owed - (held.minutes - session.minutes)),
         ...(step ? { rounding: { step, exactMinutes } } : {}),
         runSeconds: unsentRuns(total.runSeconds, seconds),
       };
@@ -178,6 +185,17 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
 }
 
 const NOTHING_HANDLED = { seconds: 0, discardedSeconds: 0, minutes: 0 };
+
+/** What session time logs hold of a ticket-day, all their tickets together. */
+export function sessionsHeld(sessions) {
+  let seconds = 0;
+  let minutes = 0;
+  for (const sent of sessions?.values() ?? []) {
+    seconds += sent.seconds;
+    minutes += sent.minutes;
+  }
+  return { seconds, minutes };
+}
 
 /**
  * The timer runs that make up a ticket-day's unsent seconds. The ledger holds

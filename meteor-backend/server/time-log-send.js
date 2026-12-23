@@ -14,7 +14,8 @@
  * stays unsent and is retried by sending again, which skips what already went.
  *
  * A mid-session send goes by period (`timeLog.send`); clocked-out sessions go
- * by day (`timeLog.sendDay`), one entry per ticket for the whole day.
+ * by day (`timeLog.sendDay`), one entry per ticket for the whole day. A ticket
+ * worked across midnight goes as one entry per day it ran on.
  */
 import { Meteor } from 'meteor/meteor';
 
@@ -32,10 +33,13 @@ import {
 import { requireRedmineAccount } from './redmine-account';
 import { bustUserCaches } from './redmine-cache';
 import {
+  coverZeroShares,
+  datedShares,
+  handledShares,
   loadDay,
   loadPeriod,
   redmineRowsFor,
-  sentKeys,
+  shareKey,
   startDaySend,
   timeLogDays,
   timeLogs,
@@ -84,28 +88,28 @@ async function sentOutsideLog(userId, since, rows) {
 }
 
 /**
- * Sends a frozen log's entries not sent yet, one Redmine entry per ticket with
- * minutes and an issue, each through `sendRow` into the ledger under the log's
- * `_id`. Run under the push lock.
+ * Sends a frozen log's entries not sent yet: one Redmine entry per ticket and
+ * day with minutes (a ticket worked across midnight is shared across its days,
+ * `datedShares`), each through `sendRow` into the ledger under the log's
+ * `_id`. Once nothing is left, its ticket-days with no minutes are covered in
+ * the ledger (`coverZeroShares`). Run under the push lock.
  * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
  *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
  */
 async function sendLog(userId, account, stillHeld, { log, worked, since, choices }) {
   const timeLogId = log._id.toHexString();
-  const sent = await sentKeys(timeLogId);
-  const rows = await redmineRowsFor(
-    userId,
-    account,
-    worked,
-    log.entries.filter((entry) => entry.minutes > 0 && !sent.has(entry.key)),
-  );
-  const elsewhere = await sentOutsideLog(userId, since, [...rows.values()]);
+  const shares = datedShares(account, worked, log.entries);
+  const handled = await handledShares(timeLogId);
+  const toSend = shares.filter((share) => share.minutes > 0 && !handled.has(shareKey(share)));
+  const { byShare } = await redmineRowsFor(userId, account, toSend);
+  const elsewhere = await sentOutsideLog(userId, since, [...byShare.values()]);
 
   const results = [];
-  for (const [key, row] of rows) {
+  for (const share of toSend) {
+    const row = byShare.get(shareKey(share));
     if (elsewhere.has(`${row.ticketId}|${row.date}`)) {
       results.push({
-        key,
+        key: share.key,
         ticketId: row.ticketId,
         date: row.date,
         ok: false,
@@ -113,16 +117,15 @@ async function sendLog(userId, account, stillHeld, { log, worked, since, choices
       });
       continue;
     }
-    const ticket = worked.find((each) => each.key === key);
     const outcome = await sendRow(
       userId,
       account,
       row,
       stillHeld,
-      choices.get(key) ?? { comment: '' },
-      { timeLogId, ticketKey: key, otherDays: ticket.days.slice(1) },
+      choices.get(share.key) ?? { comment: '' },
+      { timeLogId, ticketKey: share.key },
     );
-    results.push({ key, ...outcome });
+    results.push({ key: share.key, ...outcome });
   }
 
   // Done once every entry went (an entry that exists but read back wrong
@@ -130,7 +133,10 @@ async function sendLog(userId, account, stillHeld, { log, worked, since, choices
   const left = results.some(
     (result) => !result.ok && result.entryId == null && result.reason !== 'sent-from-panel',
   );
-  return { results, sentToRedmineAt: left ? null : Date.now() };
+  if (left) return { results, sentToRedmineAt: null };
+  const sentToRedmineAt = Date.now();
+  await coverZeroShares(userId, timeLogId, shares, sentToRedmineAt);
+  return { results, sentToRedmineAt };
 }
 
 Meteor.methods({

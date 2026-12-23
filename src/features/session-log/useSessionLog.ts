@@ -46,7 +46,13 @@ function readTyped(typed: string) {
 export function useSessionLog(ref: LogRef | null) {
   // The ref by value, so a new object for the same log doesn't read it again.
   const refKey = ref && JSON.stringify(ref);
-  const [period, setPeriod] = useState<TimeLogPeriod | null>(null);
+  // The log as loaded, with the ref it was loaded for. Another day picked keeps
+  // the last one on screen until it loads, but nothing is saved or sent from
+  // a log that isn't the one asked for (`ready`).
+  const [loaded, setLoaded] = useState<{ key: string; period: TimeLogPeriod } | null>(null);
+  const period = refKey ? (loaded?.period ?? null) : null;
+  const ready = period != null && loaded?.key === refKey;
+  const setPeriod = (next: TimeLogPeriod) => refKey && setLoaded({ key: refKey, period: next });
   const [typed, setTyped] = useState<Typed>({});
   const [githubTyped, setGithubTyped] = useState<GithubTyped>({});
   const [saving, setSaving] = useState(false);
@@ -55,17 +61,17 @@ export function useSessionLog(ref: LogRef | null) {
   const reload = useCallback(() => setReads((n) => n + 1), []);
 
   useEffect(() => {
-    if (!refKey) return setPeriod(null);
+    if (!refKey) return setLoaded(null);
     let cancelled = false;
     load(JSON.parse(refKey) as LogRef)
-      .then((loaded) => {
+      .then((next) => {
         if (cancelled) return;
-        setPeriod(loaded);
-        setTyped(typedFrom(loaded.entries));
-        setGithubTyped(githubTypedFrom(loaded.entries));
+        setLoaded({ key: refKey, period: next });
+        setTyped(typedFrom(next.entries));
+        setGithubTyped(githubTypedFrom(next.entries));
       })
       // No period (another team's session, a cancelled cut): nothing to show.
-      .catch(() => !cancelled && setPeriod(null));
+      .catch(() => !cancelled && setLoaded(null));
     return () => {
       cancelled = true;
     };
@@ -121,7 +127,7 @@ export function useSessionLog(ref: LogRef | null) {
   /** A typed time applies once it's finished (Enter or leaving the box). */
   const commitTyped = (index: number, value: string) => {
     const minutes = parseDuration(value);
-    if (minutes === null || Number.isNaN(minutes) || rows.length < 2) return;
+    if (minutes === null || Number.isNaN(minutes)) return;
     slide(index, Math.min(minutes, budget));
   };
 
@@ -135,7 +141,7 @@ export function useSessionLog(ref: LogRef | null) {
 
   /** Saves a period's split (the GitHub card); a day is only ever sent. */
   const save = async () => {
-    if (!period?.clockEventId) return;
+    if (!ready || !period.clockEventId) return;
     setSaving(true);
     try {
       const { savedAt } = await timeLogApi.save(
@@ -154,7 +160,9 @@ export function useSessionLog(ref: LogRef | null) {
     rows,
     total,
     over,
-    blocked: over > 0 || rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
+    ready,
+    blocked:
+      !ready || over > 0 || rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
     entries,
     // Once a send has started the split is what Redmine was told.
     locked: period?.sendStartedAt != null,
@@ -167,14 +175,16 @@ export function useSessionLog(ref: LogRef | null) {
     splitEvenly: () => setShares(rows.map((row) => row.evenMinutes)),
     save,
     /** Irreversible: sends the split to Redmine, with what was chosen per entry. */
-    sendToRedmine: (sends: TimeLogSendChoice[]) =>
-      period?.date
+    sendToRedmine: (sends: TimeLogSendChoice[]) => {
+      if (!ready) return Promise.reject(new Error('The log is still loading'));
+      return period.date
         ? timeLogApi.sendDay(period.date, entries, sends)
         : timeLogApi.send(
-            { clockEventId: period!.clockEventId!, cutAt: period!.cutAt },
+            { clockEventId: period.clockEventId!, cutAt: period.cutAt },
             entries,
             sends,
-          ),
+          );
+    },
     reload,
   };
 }

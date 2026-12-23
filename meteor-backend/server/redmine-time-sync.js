@@ -24,9 +24,12 @@
  *                       the ticket (`source:ticketId`) it was sent for. Its
  *                       `syncedSeconds` are that ticket's timer seconds in the
  *                       period, so every reader of the ledger counts them as sent.
- *   coveredByEntryId    instead of `redmineTimeEntryId`, on a session ticket's
- *                       time on another day (a session across midnight): handled
- *                       by that entry, with no hours of its own.
+ *   coveredAt           instead of `redmineTimeEntryId`, on a session ticket's
+ *                       time its log gave no minutes (a zero share, or a day of
+ *                       it that rounds to none): handled, with no entry and no
+ *                       hours, so the push dialog never offers it again.
+ *   coveredByEntryId    the same, written by earlier builds for a session's
+ *                       time on another day; still read, no longer written.
  *
  * **Why one row per entry, not per ticket-day.** Entries are create-only, so
  * with one entry per ticket-day any work done after a mid-day push could never
@@ -116,6 +119,7 @@ export async function pushLedgerFor(userId, only) {
       $or: [
         { redmineTimeEntryId: { $type: 'number' } },
         { discardedAt: { $type: 'date' } },
+        { coveredAt: { $type: 'date' } },
         { coveredByEntryId: { $type: 'number' } },
       ],
     },
@@ -179,17 +183,14 @@ export async function pushedEntryIdsFor(userId, ticketId) {
 
 /**
  * Record an entry Redmine has just created. A session send (#981) adds its
- * `timeLogId` and `ticketKey`, and `otherDays`: the ticket's seconds on other
- * days of the period, recorded as covered by this entry.
+ * `timeLogId` and `ticketKey`.
  */
 export async function recordEntry(
   userId,
   ticketId,
   date,
-  { redmineTimeEntryId, seconds, hours, timeLogId, ticketKey, otherDays = [] },
+  { redmineTimeEntryId, seconds, hours, timeLogId, ticketKey },
 ) {
-  const now = new Date();
-  const fromLog = timeLogId ? { timeLogId, ticketKey } : {};
   await RedmineTimeSyncs.insertAsync({
     userId,
     ticketId,
@@ -198,25 +199,31 @@ export async function recordEntry(
     redmineTimeEntryId,
     syncedSeconds: seconds,
     syncedHours: hours,
-    lastAttemptAt: now,
+    lastAttemptAt: new Date(),
     failureReason: null,
-    ...fromLog,
+    ...(timeLogId ? { timeLogId, ticketKey } : {}),
   });
-  for (const day of otherDays) {
-    await RedmineTimeSyncs.insertAsync({
-      userId,
-      ticketId,
-      date: day.date,
-      source: 'redmine',
-      redmineTimeEntryId: null,
-      coveredByEntryId: redmineTimeEntryId,
-      syncedSeconds: day.seconds,
-      syncedHours: 0,
-      lastAttemptAt: now,
-      failureReason: null,
-      ...fromLog,
-    });
-  }
+}
+
+/**
+ * Record a session ticket-day its log (#981) gave no minutes as handled: its
+ * `seconds` count as covered, with no entry in Redmine.
+ */
+export function recordCovered(userId, ticketId, date, { seconds, timeLogId, ticketKey, at }) {
+  return RedmineTimeSyncs.insertAsync({
+    userId,
+    ticketId,
+    date,
+    source: 'redmine',
+    redmineTimeEntryId: null,
+    coveredAt: at,
+    syncedSeconds: seconds,
+    syncedHours: 0,
+    lastAttemptAt: null,
+    failureReason: null,
+    timeLogId,
+    ticketKey,
+  });
 }
 
 /**

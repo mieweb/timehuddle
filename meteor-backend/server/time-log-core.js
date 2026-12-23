@@ -66,15 +66,18 @@ export function sentMinutesBefore(logs, start) {
     .reduce((sum, log) => sum + logMinutes(log), 0);
 }
 
-/** The mid-session sends before `start`, oldest first: `{cutAt, sentAt, minutes}`. */
+/** The mid-session sends before `start`, oldest first: `{clockEventId, cutAt, sentAt, minutes, unfinished}`. */
 export function earlierSends(logs, start) {
   return logs
     .filter((log) => isSentCut(log) && log.cutAt <= start)
     .sort((a, b) => a.cutAt - b.cutAt)
     .map((log) => ({
+      clockEventId: log.clockEventId,
       cutAt: log.cutAt,
       sentAt: log.sentToRedmineAt ?? log.sendStartedAt,
       minutes: logMinutes(log),
+      // Started but an entry still hasn't gone: sending the cut again retries it.
+      unfinished: log.sentToRedmineAt == null,
     }));
 }
 
@@ -93,6 +96,34 @@ export function evenSplit(total, n) {
   return Array.from({ length: n }, (_, i) => base + (i < total - base * n ? 1 : 0));
 }
 
+/**
+ * A ticket's minutes shared across the days it ran on (a period across
+ * midnight), in proportion to its seconds on each, the leftover minutes to the
+ * days with the largest remainders. Days with no seconds get the minutes only
+ * when no day has any, all to the first.
+ *
+ * @param {number} minutes
+ * @param {Array<{date: string, seconds: number}>} days in day order
+ * @returns {number[]} minutes per day, adding up to `minutes`
+ */
+export function splitByDays(minutes, days) {
+  if (!days.length) return [];
+  const totalSeconds = days.reduce((sum, day) => sum + day.seconds, 0);
+  if (totalSeconds <= 0) return days.map((_, i) => (i === 0 ? minutes : 0));
+  const exact = days.map((day) => (minutes * day.seconds) / totalSeconds);
+  const shares = exact.map(Math.floor);
+  let left = minutes - shares.reduce((sum, share) => sum + share, 0);
+  const byRemainder = exact
+    .map((value, i) => ({ i, remainder: value - shares[i] }))
+    .sort((a, b) => b.remainder - a.remainder || a.i - b.i);
+  for (const { i } of byRemainder) {
+    if (left <= 0) break;
+    shares[i] += 1;
+    left -= 1;
+  }
+  return shares;
+}
+
 /** Whether a timer ran inside the period. */
 export const ranIn = (timer, start, end) =>
   timer.startTime < end && (timer.endTime ?? Infinity) > start;
@@ -105,15 +136,24 @@ export function secondsIn(timer, start, end) {
 }
 
 /**
- * A timer's seconds in the period as the Redmine ledger counts them: its
- * recorded `durationSeconds` when it ran wholly inside, else the part inside.
- * Recording a sent ticket's time this way zeroes it in every ledger reader.
+ * A timer's seconds from its start up to `at` as the ledger counts them: its
+ * recorded `durationSeconds` once it has ended by then, else the seconds run.
+ */
+function ledgerSecondsUpTo(timer, at) {
+  const ended = timer.endTime != null && timer.endTime <= at;
+  if (ended && timer.durationSeconds != null) return timer.durationSeconds;
+  const to = Math.min(timer.endTime ?? at, at);
+  return Math.max(0, Math.floor((to - timer.startTime) / 1000));
+}
+
+/**
+ * A timer's seconds in the period as the Redmine ledger counts them. Counted
+ * from the timer's start, so the parts on each side of a cut add up to its
+ * recorded `durationSeconds` exactly: recording a sent ticket's time this way
+ * zeroes it in every ledger reader.
  */
 export function ledgerSecondsIn(timer, start, end) {
-  const inside = timer.startTime >= start && timer.endTime != null && timer.endTime <= end;
-  return inside && timer.durationSeconds != null
-    ? timer.durationSeconds
-    : secondsIn(timer, start, end);
+  return Math.max(0, ledgerSecondsUpTo(timer, end) - ledgerSecondsUpTo(timer, start));
 }
 
 /**

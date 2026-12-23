@@ -7,7 +7,8 @@
  * The Clock page's Redmine card opens the prompt (`open`) while any day is
  * unsent. It also opens by itself right after clock-out (`promptFor`, the
  * session just ended) on the latest day. With more than one day unsent it has
- * a day picker, and once a day has gone it moves on to the next.
+ * a day picker, and once a day has gone it moves on to the next. A mid-session
+ * send of the day that didn't finish can be reopened from it and sent again.
  */
 import { Select } from '@mieweb/ui';
 import React, { useEffect, useRef, useState } from 'react';
@@ -29,7 +30,10 @@ export function useUnsentRedmineDays(promptFor: string | null) {
   const [reads, setReads] = useState(0);
   // The day the prompt shows; null while it is closed.
   const [date, setDate] = useState<string | null>(null);
-  const log = useSessionLog(date ? { date } : null);
+  // An earlier mid-session send that didn't finish, reopened from the day's
+  // prompt to send again; the day comes back once it closes.
+  const [retrying, setRetrying] = useState<{ clockEventId: string; cutAt: number } | null>(null);
+  const log = useSessionLog(retrying ?? (date ? { date } : null));
   const days = connected ? loaded.days : [];
   const latest = days.at(-1)?.date ?? null;
 
@@ -54,6 +58,11 @@ export function useUnsentRedmineDays(promptFor: string | null) {
   }, [promptFor, loaded.after, latest]);
 
   const done = (sent: boolean) => {
+    if (retrying) {
+      setRetrying(null);
+      setReads((n) => n + 1);
+      return;
+    }
     // A day sent: on to the next one left, newest first.
     const rest = sent ? days.filter((day) => day.date !== date) : [];
     setDate(rest.at(-1)?.date ?? null);
@@ -61,7 +70,7 @@ export function useUnsentRedmineDays(promptFor: string | null) {
   };
 
   const dayPicker =
-    days.length > 1 && date ? (
+    days.length > 1 && date && !retrying ? (
       <Select
         label={text.dayLabel}
         size="sm"
@@ -82,7 +91,14 @@ export function useUnsentRedmineDays(promptFor: string | null) {
     open: () => setDate(latest),
     prompt:
       date && log.period ? (
-        <RedmineSendPrompt log={log} onDone={done} dayPicker={dayPicker} />
+        <RedmineSendPrompt
+          log={log}
+          onDone={done}
+          dayPicker={dayPicker}
+          onRetrySend={
+            retrying ? undefined : ({ clockEventId, cutAt }) => setRetrying({ clockEventId, cutAt })
+          }
+        />
       ) : null,
   };
 }

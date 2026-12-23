@@ -6,6 +6,7 @@ import {
   Accordion,
   Alert,
   AlertDescription,
+  Button,
   Input,
   Progress,
   Slider,
@@ -15,32 +16,53 @@ import {
 import { GithubWorkIcon } from '@ui/GithubWorkIcon';
 import React from 'react';
 
+import type { TimeLogPeriod } from '../../lib/api';
 import { sessionLogText as text } from './sessionLogStrings';
 import type { SessionLog, SessionLogRow } from './useSessionLog';
 
+type EarlierSend = TimeLogPeriod['earlierSends'][number];
+/** Reopens an unfinished mid-session send, to retry what didn't go. */
+export type RetrySend = (send: EarlierSend) => void;
+
 /** The session's earlier sends to Redmine, oldest first. */
-export const EarlierSends: React.FC<{
-  sends: { cutAt: number; sentAt: number; minutes: number }[];
-}> = ({ sends }) =>
+export const EarlierSends: React.FC<{ sends: EarlierSend[]; onRetry?: RetrySend }> = ({
+  sends,
+  onRetry,
+}) =>
   sends.length === 0 ? null : (
     <ul
       aria-label={text.earlierSendsLabel}
       className="session-log-earlier-sends flex flex-col gap-1"
     >
       {sends.map((send) => (
-        <li key={send.cutAt}>
+        <li key={send.cutAt} className="session-log-earlier-send flex items-center gap-2">
           <Text variant="muted" size="sm" className="tabular-nums">
-            {text.earlierSend(send.minutes, send.sentAt)}
+            {send.unfinished
+              ? text.unfinishedSend(send.minutes, send.sentAt)
+              : text.earlierSend(send.minutes, send.sentAt)}
           </Text>
+          {send.unfinished && onRetry && (
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => onRetry(send)}
+              aria-label={text.retrySendLabel(send.sentAt)}
+            >
+              {text.retrySend}
+            </Button>
+          )}
         </li>
       ))}
     </ul>
   );
 
 /** Earlier sends, "nothing left", the logged progress, the split bar and how to use them. */
-export const LogSummary: React.FC<{ log: SessionLog }> = ({ log }) => (
+export const LogSummary: React.FC<{ log: SessionLog; onRetry?: RetrySend }> = ({
+  log,
+  onRetry,
+}) => (
   <div className="session-log-summary flex flex-col gap-3">
-    <EarlierSends sends={log.period?.earlierSends ?? []} />
+    <EarlierSends sends={log.period?.earlierSends ?? []} onRetry={onRetry} />
     {log.budget === 0 && (
       <Alert variant="default">
         <AlertDescription>{text.nothingLeft}</AlertDescription>

@@ -106,6 +106,22 @@ async function parallelTimersIn(shift) {
 }
 
 /**
+ * The caller's timer running on `entry`'s ticket, whichever day's work item it
+ * runs under (a timer started yesterday runs on yesterday's), or null.
+ */
+async function runningOnTicket(userId, entry) {
+  const sourceOf = (item) => item.source || 'huddle';
+  const items = await WorkItems.find(
+    { userId, ticketId: entry.ticketId },
+    { fields: { source: 1 } },
+  ).fetchAsync();
+  const ids = items
+    .filter((item) => sourceOf(item) === sourceOf(entry))
+    .map((item) => item._id.toHexString());
+  return Timers.findOneAsync({ userId, workItemId: { $in: ids }, endTime: null });
+}
+
+/**
  * Start a timer on `entry` inside the caller's shift, at `now`, and tell
  * Huddle. Without parallel timers every running timer closes first and the
  * newest of them is `previous`, as before #981. With them nothing else stops,
@@ -116,7 +132,7 @@ async function startTimer(userId, entry, now, discardSessionId) {
   const workItemId = entry._id.toHexString();
   const parallel = await parallelTimersIn(shift);
   if (parallel) {
-    const running = await Timers.findOneAsync({ userId, workItemId, endTime: null });
+    const running = await runningOnTicket(userId, entry);
     if (running) return { started: running, previous: null, update: null };
   }
   const previous = parallel ? null : ((await closeAllForUser(userId, now))[0] ?? null);

@@ -138,6 +138,22 @@ describe('parallel timers on', () => {
     expect((await wormhole('clock.stop', { teamId }, jwt)).ok).toBe(true);
     expect((await running()).sessions).toEqual([]);
   });
+
+  it('gives back a ticket’s timer still running from an earlier day', async () => {
+    await setParallel(true);
+    expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
+    const a = await start(ticketIds[0]);
+    // Past midnight: the running timer's work item is yesterday's.
+    const db = await getDb();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    await db
+      .collection('workitems')
+      .updateOne({ _id: new ObjectId(a.workItemId) }, { $set: { date: yesterday } });
+
+    expect((await start(ticketIds[0])).id).toBe(a.id);
+    expect((await running()).sessions.map((s) => s.id)).toEqual([a.id]);
+    expect((await wormhole('clock.stop', { teamId }, jwt)).ok).toBe(true);
+  });
 });
 
 describe('parallel timers off', () => {

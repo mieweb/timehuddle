@@ -8,12 +8,14 @@ import {
   earlierSends,
   entriesProblem,
   evenSplit,
+  ledgerSecondsIn,
   mergeTickets,
   periodBounds,
   periodDay,
   periodBudget,
   periodTickets,
   sentMinutesBefore,
+  splitByDays,
   workedSeconds,
 } from '../server/time-log-core';
 
@@ -98,6 +100,60 @@ describe('sends before a period', () => {
     expect(earlierSends(logs, at(12, 0)).map((s: { minutes: number }) => s.minutes)).toEqual([
       90, 90,
     ]);
+  });
+
+  it('flags a send that started and did not finish, to send again', () => {
+    const unfinished = { ...sentCut(10, 0, [30]), sentToRedmineAt: null };
+    expect(
+      earlierSends([unfinished, sentCut(11, 0, [30])], at(12, 0)).map(
+        (s: { unfinished: boolean }) => s.unfinished,
+      ),
+    ).toEqual([true, false]);
+  });
+});
+
+describe('ledgerSecondsIn', () => {
+  it('splits a timer across a cut into parts that add up to its recorded seconds', () => {
+    // 7,201.8 s run, cut at 3,600.9 s: flooring each part on its own loses a second.
+    const timer = { startTime: 0, endTime: 7_201_800, durationSeconds: 7201 };
+    const before = ledgerSecondsIn(timer, 0, 3_600_900);
+    const after = ledgerSecondsIn(timer, 3_600_900, 8_000_000);
+    expect(before + after).toBe(7201);
+  });
+
+  it('counts a timer wholly inside as its recorded seconds', () => {
+    const timer = { startTime: 1000, endTime: 61_900, durationSeconds: 61 };
+    expect(ledgerSecondsIn(timer, 0, 100_000)).toBe(61);
+  });
+});
+
+describe('splitByDays', () => {
+  it('shares a ticket’s minutes across its days by the time on each', () => {
+    // 23:00–01:00, two hours logged: one on each day.
+    expect(
+      splitByDays(120, [
+        { date: '2026-12-21', seconds: 3600 },
+        { date: '2026-12-22', seconds: 3600 },
+      ]),
+    ).toEqual([60, 60]);
+  });
+
+  it('gives the leftover minutes to the largest remainders and keeps the total', () => {
+    const shares = splitByDays(10, [
+      { date: 'a', seconds: 100 },
+      { date: 'b', seconds: 200 },
+    ]);
+    expect(shares).toEqual([3, 7]);
+    expect(splitByDays(0, [{ date: 'a', seconds: 100 }])).toEqual([0]);
+  });
+
+  it('puts everything on the first day when no day has time', () => {
+    expect(
+      splitByDays(15, [
+        { date: 'a', seconds: 0 },
+        { date: 'b', seconds: 0 },
+      ]),
+    ).toEqual([15, 0]);
   });
 });
 

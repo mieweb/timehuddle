@@ -55,6 +55,10 @@ export const sessionLogText = {
   earlierSend: (minutes: number, sentAt: number) =>
     `${formatHmm(minutes)} sent to Redmine at ${clock(sentAt)}`,
   earlierSendsLabel: 'Sent earlier in this session',
+  unfinishedSend: (minutes: number, sentAt: number) =>
+    `${formatHmm(minutes)} sent at ${clock(sentAt)}, but not every entry went to Redmine`,
+  retrySend: 'Send again',
+  retrySendLabel: (sentAt: number) => `Send again what didn’t go at ${clock(sentAt)}`,
   nothingLeft: 'Nothing left to send: what you already sent covers this session’s rounded time.',
   sendSoFar: 'Send time so far',
   sendSoFarOnBreak: 'Resume from your break to send time so far',
@@ -74,6 +78,8 @@ export const sessionLogText = {
   send: (n: number, time: string) => `Send ${n} ${n === 1 ? 'entry' : 'entries'} · ${time}`,
   sent: (minutes: number, n: number) =>
     `Sent ${formatHmm(minutes)} to Redmine as ${n} ${n === 1 ? 'entry' : 'entries'}.`,
+  /** Sent, but an entry needs a look (unconfirmed, other hours, sent from the Clock page). */
+  sentToCheck: (checks: string[]) => `Sent to Redmine. To check: ${checks.join('; ')}.`,
   someNotSent: 'Some entries didn’t go to Redmine. Check them below, then send again.',
   sendFailed: 'Couldn’t send the time to Redmine. Try again, or close this to send it later.',
 

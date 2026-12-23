@@ -46,7 +46,13 @@ import {
   refreshTicketTimes,
 } from '../clock/redminePushStrings';
 import { ticketTimerText } from '../timers/ticketTimerStrings';
-import { LinkedGithubWork, LogSummary, OverAlert, ShareControls } from './SessionLogParts';
+import {
+  LinkedGithubWork,
+  LogSummary,
+  OverAlert,
+  type RetrySend,
+  ShareControls,
+} from './SessionLogParts';
 import { sessionLogText as text } from './sessionLogStrings';
 import type { SessionLog, SessionLogRow } from './useSessionLog';
 
@@ -70,6 +76,8 @@ interface RedmineSendPromptProps {
   onDone: (sent: boolean) => void;
   /** Picks which unsent day the prompt shows, when there is more than one. */
   dayPicker?: React.ReactNode;
+  /** Reopens an earlier mid-session send that didn't finish. */
+  onRetrySend?: RetrySend;
 }
 
 /** How the budget was reached: each session rounded once, less what was sent before it. */
@@ -96,7 +104,12 @@ function budgetLine(period: TimeLogPeriod): string {
   );
 }
 
-export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDone, dayPicker }) => {
+export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
+  log,
+  onDone,
+  dayPicker,
+  onRetrySend,
+}) => {
   const toast = useToast();
   const period = log.period!;
   const [choices, setChoices] = useState<Record<string, Choice>>({});
@@ -161,7 +174,15 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
       );
       const failed = results.filter((result) => !result.ok && result.entryId == null);
       if (sentToRedmineAt) {
-        toast.success(text.sent(minutesToSend, results.length - failed.length));
+        // Nothing left to retry, but not every entry is as sent: say which.
+        const checks = results
+          .filter((result) => !result.ok)
+          .map((result) => {
+            const label = log.rows.find((row) => row.key === result.key)?.label ?? result.key;
+            return `${label}: ${failureText(result)}`;
+          });
+        if (checks.length) toast.warning(text.sentToCheck(checks));
+        else toast.success(text.sent(minutesToSend, results.length));
         finish(true);
         return;
       }
@@ -227,7 +248,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
             )}
           </div>
 
-          <LogSummary log={log} />
+          <LogSummary log={log} onRetry={onRetrySend} />
 
           <ul aria-label={text.entriesLabel} className="redmine-send-entries flex flex-col gap-2">
             {log.rows.map((row) => (

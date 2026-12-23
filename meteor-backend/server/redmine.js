@@ -72,6 +72,7 @@ import {
   MAX_COMMENT_LENGTH,
   PUSH_COMMENT,
   loggedDaySeconds,
+  sessionsHeld,
   unsentTotals,
 } from './redmine-time-entries';
 import {
@@ -392,22 +393,11 @@ export async function roundedIssueSeconds(userId, issueIds) {
       total.seconds,
       held?.discardedSeconds ?? 0,
       steps.get(key),
-      held && sumSessions(held.sessions.values()),
+      held && sessionsHeld(held.sessions),
     );
     byIssue.set(String(total.ticketId), (byIssue.get(String(total.ticketId)) ?? 0) + seconds);
   }
   return byIssue;
-}
-
-/** What session time logs sent for a day, all tickets together. */
-function sumSessions(sends) {
-  let seconds = 0;
-  let minutes = 0;
-  for (const sent of sends) {
-    seconds += sent.seconds;
-    minutes += sent.minutes;
-  }
-  return { seconds, minutes };
 }
 
 /**

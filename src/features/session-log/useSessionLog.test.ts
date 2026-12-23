@@ -131,4 +131,40 @@ describe('useSessionLog for a day', () => {
       [{ key: 'huddle:a' }],
     );
   });
+
+  it('sends nothing for another day picked until that day has loaded', async () => {
+    const day = (date: string): TimeLogPeriod => ({ ...period(), clockEventId: null, date });
+    let finishSecond: (value: TimeLogPeriod) => void = () => {};
+    forDay.mockImplementation((date) =>
+      date === '2026-12-21'
+        ? Promise.resolve(day(date))
+        : new Promise((resolve) => (finishSecond = resolve)),
+    );
+    sendDay.mockResolvedValue({ results: [], sentToRedmineAt: 1 });
+    const { result, rerender } = renderHook(({ date }) => useSessionLog({ date }), {
+      initialProps: { date: '2026-12-21' },
+    });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    rerender({ date: '2026-12-22' });
+    // The last day stays on screen, but it can't be sent as the new one.
+    expect(result.current.period?.date).toBe('2026-12-21');
+    expect(result.current.ready).toBe(false);
+    expect(result.current.blocked).toBe(true);
+    await expect(result.current.sendToRedmine([])).rejects.toThrow();
+    expect(sendDay).not.toHaveBeenCalled();
+
+    await act(async () => finishSecond(day('2026-12-22')));
+    expect(result.current.ready).toBe(true);
+    await act(() => result.current.sendToRedmine([]));
+    expect(sendDay).toHaveBeenCalledWith('2026-12-22', expect.any(Array), []);
+  });
+});
+
+describe('useSessionLog with one ticket', () => {
+  it('puts a typed time back to the whole budget', async () => {
+    const { result } = await load();
+    act(() => result.current.commitTyped(0, '0:30'));
+    expect(result.current.rows[0].minutes).toBe(90);
+  });
 });

@@ -202,6 +202,28 @@ const sent = (key: string, seconds: number, minutes = Math.round(seconds / 60)) 
   new Map([[key, { seconds, discardedSeconds: 0, minutes }]]);
 
 describe('unsentTotals (D5 — pushing a ticket-day more than once)', () => {
+  it('rounds only the time a session log has not sent (#981)', () => {
+    // 15 legacy minutes plus 20 session minutes logged as 16: only the
+    // legacy 15 is left, and at a 15-minute step it is 15, not 29.
+    const ledger = new Map([
+      [
+        '15|2026-12-21',
+        {
+          seconds: 1200,
+          discardedSeconds: 0,
+          minutes: 16,
+          sessions: new Map([['huddle:a', { seconds: 1200, minutes: 16 }]]),
+        },
+      ],
+    ]);
+    const [row] = unsentTotals(
+      [{ ticketId: '15', date: '2026-12-21', seconds: 2100 }],
+      ledger,
+      new Map([['15|2026-12-21', 15]]),
+    );
+    expect(row).toMatchObject({ seconds: 900, minutes: 15 });
+  });
+
   it('sends only the work done after an earlier push', () => {
     // The case that surfaced this: #15 pushed mid-day at 4546s, then worked
     // another 2215s. Only the 2215s may go up, as its own entry.

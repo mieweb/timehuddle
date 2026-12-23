@@ -3,7 +3,7 @@
  * Redmine linked: freezes a cut at now (`timeLog.cut`) and opens the Send time
  * to Redmine prompt for the time up to it. The clock and timers keep running.
  * Closing the prompt without sending drops the cut. The session's earlier sends
- * are listed under the button.
+ * are listed under the button, and one that didn't finish can be sent again.
  */
 import { Button, Text, useToast } from '@mieweb/ui';
 import React, { useEffect, useState } from 'react';
@@ -53,7 +53,11 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
   };
 
   const done = (sent: boolean) => {
-    if (!sent && cutAt != null) void timeLogApi.cancelCut(clockEventId, cutAt).catch(() => {});
+    // A new cut closed unsent is dropped; one whose send started stays to retry.
+    const started = sends.some((send) => send.cutAt === cutAt);
+    if (!sent && !started && cutAt != null) {
+      void timeLogApi.cancelCut(clockEventId, cutAt).catch(() => {});
+    }
     setCutAt(null);
     setReads((n) => n + 1);
   };
@@ -76,7 +80,7 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
           </Text>
         )}
       </div>
-      <EarlierSends sends={sends} />
+      <EarlierSends sends={sends} onRetry={(send) => setCutAt(send.cutAt)} />
       {cutAt != null && log.period && <RedmineSendPrompt log={log} onDone={done} />}
     </div>
   );
