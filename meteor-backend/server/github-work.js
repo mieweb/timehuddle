@@ -6,7 +6,8 @@
  * Only the links are read out of a Redmine description; its text goes nowhere.
  * Each state is asked with the member's own GitHub token when they connected
  * GitHub, else of GitHub's public API, and kept for a few minutes so a busy
- * feed doesn't spend GitHub's rate limit. Everything here is best-effort: an
+ * feed doesn't spend GitHub's rate limit: per member when read with their
+ * token (it may be a private repo's), shared when read from the public API. Everything here is best-effort: an
  * unreachable Redmine reads as no description, an unreadable state as open.
  */
 import { GithubLinks } from './collections';
@@ -17,14 +18,21 @@ import { listIssuesByIds, optionalRedmineBaseUrl } from './redmine-client';
 import { hostOf } from './ticket-ids';
 
 const STATE_TTL_MS = 10 * 60 * 1000;
+/**
+ * What GitHub said, by who asked and the url. An answer read with a member's
+ * token may be a private repo's, so it is kept for that member alone; one
+ * read from the public API is anyone's.
+ */
 const states = new Map();
+const stateKey = (userId, url, connected) => `${connected ? userId : 'public'}|${url}`;
 
 /**
  * What GitHub says of an item: `{ state: 'open' | 'closed', isPR }`, or null
  * when it couldn't say.
  */
 async function lookUp(userId, url, connected, timeoutMs) {
-  const kept = states.get(url);
+  const key = stateKey(userId, url, connected);
+  const kept = states.get(key);
   if (kept && kept.expiresAt > Date.now()) return kept.found;
   const path = githubStatePath(url);
   if (!path) return null;
@@ -37,7 +45,7 @@ async function lookUp(userId, url, connected, timeoutMs) {
       // A link's /pull/ or /issues/ path is only what someone typed; GitHub knows.
       isPR: Boolean(answer?.pull_request),
     };
-    states.set(url, { found, expiresAt: Date.now() + STATE_TTL_MS });
+    states.set(key, { found, expiresAt: Date.now() + STATE_TTL_MS });
     return found;
   } catch {
     // Not kept: a private repo, a rate limit or an outage may clear by the next look.
