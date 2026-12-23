@@ -9,6 +9,7 @@ import {
   entriesProblem,
   evenSplit,
   handledOutsideLogs,
+  handledSpans,
   ledgerSecondsIn,
   mergeTickets,
   periodBounds,
@@ -323,5 +324,30 @@ describe('handledOutsideLogs', () => {
       new Map([['5|2026-12-21', at(10, 30)]]),
     );
     expect(handled).toEqual([early]);
+  });
+});
+
+describe('handledSpans', () => {
+  // A 09:00–11:00, its first hour sent by a cut at 10:00; the dialog sent the rest later.
+  const run = { startTime: at(9, 0), endTime: at(11, 0) };
+  const cut = {
+    cutAt: at(10, 0),
+    sendStartedAt: at(10, 0),
+    sentToRedmineAt: at(10, 0),
+    entries: [],
+  };
+  const period = { sessionStart: at(9, 0), start: at(10, 0), end: at(12, 0), logs: [cut] };
+
+  it('takes off only the part the cut didn’t send', () => {
+    expect(handledSpans([run], () => at(12, 30), period)).toEqual([
+      { start: at(10, 0), end: at(11, 0) },
+    ]);
+  });
+
+  it('takes off the part before the cut too when the dialog acted before it froze', () => {
+    const early = { startTime: at(9, 0), endTime: at(9, 30) };
+    expect(handledSpans([early], () => at(9, 45), period)).toEqual([
+      { start: at(9, 0), end: at(9, 30) },
+    ]);
   });
 });

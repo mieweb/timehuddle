@@ -685,7 +685,9 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ]);
     expect(first.result.sentToRedmineAt).toBeNull();
     // 937's timer is edited to 50 minutes after the split froze.
-    await (await getDb())
+    await (
+      await getDb()
+    )
       .collection('timers')
       .updateOne(
         { userId, startTime: atDay(2, 15, 30) },
@@ -700,6 +702,42 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ]);
     const [row] = await ledger({ ticketId: '937' });
     expect(row.syncedSeconds).toBe(30 * 60);
+  });
+
+  it('keeps a frozen ticket to retry after its work entry is deleted', async () => {
+    const day3 = dateOf(3);
+    await session(
+      atDay(3, 15, 0),
+      atDay(3, 16, 0),
+      [
+        ['redmine:938', atDay(3, 15, 0), atDay(3, 15, 30)],
+        ['redmine:939', atDay(3, 15, 30), atDay(3, 16, 0)],
+      ],
+      day3,
+    );
+    refusing.add(939);
+    const first = await sendDay(day3, [
+      { key: 'redmine:938', minutes: 30, github: [] },
+      { key: 'redmine:939', minutes: 30, github: [] },
+    ]);
+    expect(first.result.sentToRedmineAt).toBeNull();
+    const db = await getDb();
+    const item = await db.collection('workitems').findOne({ userId, ticketId: '939' });
+    await db.collection('timers').deleteMany({ workItemId: item!._id.toHexString() });
+    await db.collection('workitems').deleteOne({ _id: item!._id });
+
+    const read = (await forDay(day3)).result;
+    expect(read.tickets.map((t) => [t.key, t.sent])).toEqual([
+      ['redmine:938', true],
+      ['redmine:939', false],
+    ]);
+    refusing.clear();
+    const retry = await sendDay(day3);
+    expect(retry.result.results.map((r) => [r.key, r.ok])).toEqual([['redmine:939', true]]);
+    expect(created.map((c) => [c.issue_id, c.hours])).toEqual([
+      [938, 0.5],
+      [939, 0.5],
+    ]);
   });
 
   it('refuses a day that changed since the prompt read it', async () => {

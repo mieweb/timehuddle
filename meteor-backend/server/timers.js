@@ -115,8 +115,11 @@ async function startTimer(userId, entry, now, discardSessionId) {
   const shift = await requireActiveShift(userId);
   const workItemId = entry._id.toHexString();
   const parallel = await parallelTimersIn(shift);
-  const insert = async () =>
-    Timers.insertAsync({
+  // Inserted, then the shift read again: a clock-out that finished meanwhile
+  // (its closing pass already ran) gets this timer closed at its end, and the
+  // start is refused, before anything is announced.
+  const insert = async () => {
+    const sessionId = await Timers.insertAsync({
       workItemId,
       userId,
       clockEventId: shift._id.toHexString(),
@@ -126,6 +129,17 @@ async function startTimer(userId, entry, now, discardSessionId) {
       createdAt: new Date(now),
       ...(await redmineStampFor(entry)),
     });
+    const current = await ClockEvents.findOneAsync(shift._id, { fields: { endTime: 1 } });
+    if (current?.endTime != null) {
+      const endTime = Math.max(now, current.endTime);
+      await Timers.updateAsync(
+        { _id: sessionId, endTime: null },
+        { $set: { endTime, durationSeconds: Math.floor((endTime - now) / 1000) } },
+      );
+      throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
+    }
+    return sessionId;
+  };
   if (parallel) {
     // Two devices starting the same ticket at once: the second waits for the
     // first and gets its running timer back, rather than a second one.

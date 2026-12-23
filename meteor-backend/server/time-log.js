@@ -53,6 +53,7 @@ import {
   entriesProblem,
   evenSplit,
   handledOutsideLogs,
+  handledSpans,
   mergeTickets,
   periodBounds,
   periodDay,
@@ -238,22 +239,17 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
   // A log frozen by a send keeps what it froze: the dialog's later actions are
   // reported when it is sent again (`sent-from-panel`), not dropped here.
   const handledBefore = row?.sendStartedAt ?? frozenAt ?? Infinity;
-  const handled = new Set(
-    handledOutsideLogs(
-      sessionTimers,
-      issueOf,
-      await dialogHandledAt(userId, sessionTimers, issueOf, handledBefore),
-    ),
-  );
+  const handledAt = await dialogHandledAt(userId, sessionTimers, issueOf, handledBefore);
+  const handled = new Set(handledOutsideLogs(sessionTimers, issueOf, handledAt));
   const ownTimers = sessionTimers.filter((timer) => !handled.has(timer));
   const worked = periodTickets(ownTimers, bounds.start, bounds.end, key);
   const handledSeconds = coveredSeconds(
-    [...handled]
-      .map((timer) => ({
-        start: Math.max(timer.startTime, session.startTime),
-        end: Math.min(timer.endTime, bounds.end),
-      }))
-      .filter((span) => span.end > span.start),
+    handledSpans([...handled], (timer) => handledAt.get(`${issueOf(timer)}|${timer.date}`), {
+      sessionStart: session.startTime,
+      start: bounds.start,
+      end: bounds.end,
+      logs,
+    }),
   );
   const step = account
     ? (await roundingStepByShift([clockEventId], account)).get(clockEventId)
@@ -515,12 +511,7 @@ async function settleEmptyPeriod(userId, period, now) {
     if (error?.code === 11000) return true;
     throw error;
   }
-  await coverZeroShares(
-    userId,
-    log._id.toHexString(),
-    shares,
-    now,
-  );
+  await coverZeroShares(userId, log._id.toHexString(), shares, now);
   return true;
 }
 
@@ -661,7 +652,30 @@ export async function startDaySend(userId, day, entries, now, shown) {
  * tickets with their titles, timer time, linked GitHub work, even share and
  * Redmine entry, and the entries as saved or split evenly.
  */
-async function logView(userId, { worked, budget, row, account, even: given }) {
+/**
+ * A frozen log's tickets: those worked now, plus any its frozen entries still
+ * hold that are gone from the timers (a work entry deleted after a partial
+ * send), so what is left to retry stays on screen. Their days come from the
+ * frozen shares; they have no timer time now.
+ */
+function withFrozenTickets(worked, row) {
+  if (row?.sendStartedAt == null || !row.entries) return worked;
+  const present = new Set(worked.map((ticket) => ticket.key));
+  const gone = row.entries
+    .filter((entry) => !present.has(entry.key))
+    .map((entry) => ({
+      key: entry.key,
+      timerSeconds: 0,
+      days: (row.shares ?? [])
+        .filter((share) => share.key === entry.key)
+        .map((share) => ({ date: share.date, seconds: share.seconds })),
+      redmineIssueId: null,
+    }));
+  return [...worked, ...gone];
+}
+
+async function logView(userId, { worked: live, budget, row, account, even: given }) {
+  const worked = withFrozenTickets(live, row);
   const keys = worked.map((ticket) => ticket.key);
   const even = given ?? evenSplit(budget, worked.length);
   const entries = entriesOf(row, worked, even);

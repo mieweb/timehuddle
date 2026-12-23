@@ -177,6 +177,39 @@ export function handledOutsideLogs(timers, issueOf, handledAt) {
 }
 
 /**
+ * The stretches of the push dialog's handled runs (`handledOutsideLogs`) that
+ * come off a period's budget, as `{start, end}` spans: the part inside the
+ * period, and the part inside an earlier sent cut only when the dialog acted
+ * before that cut froze (then the cut's budget left it out too). A part the
+ * cut froze first was in what the cut sent, already in `sentMinutes`.
+ *
+ * @param {Array<{startTime: number, endTime: number}>} handled
+ * @param {(timer: object) => number} actedAt when the dialog handled a run's ticket-day
+ * @param {{sessionStart: number, start: number, end: number, logs: object[]}} period
+ */
+export function handledSpans(handled, actedAt, { sessionStart, start, end, logs }) {
+  const cuts = logs
+    .filter((log) => isSentCut(log) && log.cutAt <= start)
+    .sort((a, b) => a.cutAt - b.cutAt);
+  return handled.flatMap((timer) => {
+    const at = actedAt(timer);
+    const stretches = [];
+    let from = sessionStart;
+    for (const cut of cuts) {
+      if (at <= cut.sendStartedAt) stretches.push({ start: from, end: cut.cutAt });
+      from = cut.cutAt;
+    }
+    stretches.push({ start: from, end });
+    return stretches
+      .map((stretch) => ({
+        start: Math.max(stretch.start, timer.startTime),
+        end: Math.min(stretch.end, timer.endTime),
+      }))
+      .filter((span) => span.end > span.start);
+  });
+}
+
+/**
  * The period's tickets in the order first worked, each with its own timer
  * seconds in the period (overlap and all, for reference), those seconds per
  * day as the ledger counts them (`days`, in day order), and the Redmine issue
