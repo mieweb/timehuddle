@@ -116,7 +116,8 @@ async function handledOutsideLog(userId, since, rows) {
  */
 async function sendLog(userId, account, stillHeld, { log, worked, choices }) {
   const timeLogId = log._id.toHexString();
-  const shares = datedShares(account, worked, log.entries);
+  // As frozen at the first send; a log frozen before shares were kept works them out.
+  const shares = log.shares ?? datedShares(account, worked, log.entries);
   const handled = await handledShares(timeLogId);
   const toSend = shares.filter((share) => share.minutes > 0 && !handled.has(shareKey(share)));
   const { byShare } = await redmineRowsFor(userId, account, toSend);
@@ -182,7 +183,12 @@ Meteor.methods({
       const log =
         period.row?.sendStartedAt != null
           ? period.row
-          : await writeEntries(userId, period, entries, { savedAt: now, sendStartedAt: now });
+          : await writeEntries(userId, period, entries, {
+              savedAt: now,
+              sendStartedAt: now,
+              // Frozen with the entries: what each ticket-day is sent as on every retry.
+              shares: datedShares(account, period.worked, Array.isArray(entries) ? entries : []),
+            });
 
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,

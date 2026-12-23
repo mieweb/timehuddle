@@ -12,6 +12,10 @@
  *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
  *                    entries are frozen from then, and a cut sent is where the
  *                    session's next period starts
+ *   shares           written with sendStartedAt: each Redmine ticket-day the
+ *                    send covers, [{ key, issueId, date, seconds, minutes }]
+ *                    (`datedShares`), reused by every retry so a timer edited
+ *                    or deleted since can't change what goes
  *   sentToRedmineAt  when every entry for a Redmine issue had gone
  *   createdAt
  *
@@ -23,7 +27,7 @@
  * entry per ticket. Mid-session sends stay one period. A day send is one
  * `timelogdays` row, whose `_id` its ledger rows carry as `timeLogId`:
  *   userId, date, clockEventIds  the day and the sessions it covers, oldest first
- *   entries, savedAt, sendStartedAt, sentToRedmineAt, createdAt  as above; the
+ *   entries, shares, savedAt, sendStartedAt, sentToRedmineAt, createdAt  as above; the
  *                    row is written when the send starts
  *
  * Titles, budgets, defaults and timer totals are worked out at read time, never
@@ -488,6 +492,7 @@ async function unsentPeriods(userId, now) {
  */
 async function settleEmptyPeriod(userId, period, now) {
   const entries = period.worked.map((ticket) => ({ key: ticket.key, minutes: 0, github: [] }));
+  const shares = datedShares(period.account, period.worked, entries);
   let log;
   try {
     log = await timeLogs().findOneAndUpdate(
@@ -499,6 +504,7 @@ async function settleEmptyPeriod(userId, period, now) {
           savedAt: now,
           sendStartedAt: now,
           sentToRedmineAt: now,
+          shares,
         },
         $setOnInsert: { createdAt: now },
       },
@@ -512,7 +518,7 @@ async function settleEmptyPeriod(userId, period, now) {
   await coverZeroShares(
     userId,
     log._id.toHexString(),
-    datedShares(period.account, period.worked, entries),
+    shares,
     now,
   );
   return true;
@@ -639,6 +645,8 @@ export async function startDaySend(userId, day, entries, now, shown) {
     date: day.date,
     clockEventIds: day.periods.map((period) => period.clockEventId),
     entries: cleanEntries(entries),
+    // Frozen with the entries: what each ticket-day is sent as on every retry.
+    shares: datedShares(day.account, day.worked, entries),
     savedAt: now,
     sendStartedAt: now,
     sentToRedmineAt: null,
@@ -657,7 +665,7 @@ async function logView(userId, { worked, budget, row, account, even: given }) {
   const keys = worked.map((ticket) => ticket.key);
   const even = given ?? evenSplit(budget, worked.length);
   const entries = entriesOf(row, worked, even);
-  const shares = account ? datedShares(account, worked, entries) : [];
+  const shares = account ? (row?.shares ?? datedShares(account, worked, entries)) : [];
   const [display, github, redmine, handled] = await Promise.all([
     resolveTicketRefs(
       userId,

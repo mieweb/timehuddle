@@ -9,6 +9,7 @@
  * land in the oplog and the `timers.liveForUser` publication stays reactive —
  * no explicit broadcast needed (the Fastify version pinged a WebSocket here).
  */
+import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
 import { rawDb, isValidId } from './collections';
 import { normalizeSource, refKey, resolveTicketRefs, sourceSelector } from './ticket-refs';
@@ -198,6 +199,56 @@ export async function redmineClosedSecondsUntil(userId, ticketId, date, cutoffMs
 }
 
 /**
+ * The caller's timer running on `entry`'s ticket, whichever day's work item it
+ * runs under (a timer started yesterday runs on yesterday's), or null.
+ */
+export async function runningOnTicket(userId, entry) {
+  const sourceOf = (item) => item.source || 'huddle';
+  const items = await workItems()
+    .find({ userId, ticketId: entry.ticketId }, { projection: { source: 1 } })
+    .toArray();
+  const ids = items
+    .filter((item) => sourceOf(item) === sourceOf(entry))
+    .map((item) => item._id.toHexString());
+  return timers().findOne({ userId, workItemId: { $in: ids }, endTime: null });
+}
+
+const timerStartLocks = () => rawDb().collection('timerstartlocks');
+/** A start lock older than this was left by a crash, and is taken over. */
+const START_LOCK_STALE_MS = 10_000;
+const START_LOCK_WAIT_MS = 100;
+const START_LOCK_TRIES = 50;
+
+/**
+ * Runs `work` holding the caller's lock on `entry`'s ticket (any day's work
+ * item for it), across server instances: a row in `timerstartlocks` whose
+ * unique `_id` is the user and ticket. A second start, or a resume, waits for
+ * the first.
+ */
+export async function withTicketStartLock(userId, entry, work) {
+  const _id = `${userId}|${entry.source || 'huddle'}|${entry.ticketId}`;
+  for (let tries = 0; ; tries += 1) {
+    try {
+      await timerStartLocks().insertOne({ _id, at: new Date() });
+      break;
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const stale = new Date(Date.now() - START_LOCK_STALE_MS);
+      await timerStartLocks().deleteOne({ _id, at: { $lt: stale } });
+      if (tries >= START_LOCK_TRIES) {
+        throw new Meteor.Error('start-in-progress', 'This ticket is already starting. Try again.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, START_LOCK_WAIT_MS));
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await timerStartLocks().deleteOne({ _id });
+  }
+}
+
+/**
  * Restart a timer on each of `workItemIds` at `now` (a break's resume), in the
  * shift `clockEventId`, then tell Huddle. Every timer is started before any
  * post (a post can wait seconds on GitHub), and the shift is read again
@@ -218,20 +269,27 @@ export async function restartTimersForWorkItems(userId, workItemIds, now, clockE
     .filter(Boolean);
   const sessions = [];
   for (const workItem of items) {
-    sessions.push({
-      _id: new ObjectId(),
-      workItemId: workItem._id.toHexString(),
-      userId,
-      clockEventId,
-      date: workItem.date,
-      startTime: now,
-      endTime: null,
-      createdAt: new Date(),
-      ...(await redmineStampFor(workItem)),
+    // As an ordinary start would: under the ticket's lock, and not when another
+    // device already started it again since the break.
+    const session = await withTicketStartLock(userId, workItem, async () => {
+      if (await runningOnTicket(userId, workItem)) return null;
+      const fresh = {
+        _id: new ObjectId(),
+        workItemId: workItem._id.toHexString(),
+        userId,
+        clockEventId,
+        date: workItem.date,
+        startTime: now,
+        endTime: null,
+        createdAt: new Date(),
+        ...(await redmineStampFor(workItem)),
+      };
+      await timers().insertOne(fresh);
+      return fresh;
     });
+    if (session) sessions.push(session);
   }
   if (!sessions.length) return [];
-  await timers().insertMany(sessions);
 
   const shift = await rawDb()
     .collection('clockevents')

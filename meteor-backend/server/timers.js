@@ -35,7 +35,7 @@ import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
 import { coveredSeconds } from '@timehuddle/time-spans';
-import { closeAllForUser, redmineStampFor } from './timer-core';
+import { closeAllForUser, redmineStampFor, runningOnTicket, withTicketStartLock } from './timer-core';
 import { resolveSettings } from './settings';
 import { discardTimerUpdate, postCheckedOff, postTimerUpdate } from './timer-updates';
 import { TimerUpdate, startAction } from './timer-updates-core';
@@ -106,22 +106,6 @@ async function parallelTimersIn(shift) {
 }
 
 /**
- * The caller's timer running on `entry`'s ticket, whichever day's work item it
- * runs under (a timer started yesterday runs on yesterday's), or null.
- */
-async function runningOnTicket(userId, entry) {
-  const sourceOf = (item) => item.source || 'huddle';
-  const items = await WorkItems.find(
-    { userId, ticketId: entry.ticketId },
-    { fields: { source: 1 } },
-  ).fetchAsync();
-  const ids = items
-    .filter((item) => sourceOf(item) === sourceOf(entry))
-    .map((item) => item._id.toHexString());
-  return Timers.findOneAsync({ userId, workItemId: { $in: ids }, endTime: null });
-}
-
-/**
  * Start a timer on `entry` inside the caller's shift, at `now`, and tell
  * Huddle. Without parallel timers every running timer closes first and the
  * newest of them is `previous`, as before #981. With them nothing else stops,
@@ -160,39 +144,6 @@ async function startTimer(userId, entry, now, discardSessionId) {
   return { started, previous, update };
 }
 
-const timerStartLocks = () => rawDb().collection('timerstartlocks');
-/** A start lock older than this was left by a crash, and is taken over. */
-const START_LOCK_STALE_MS = 10_000;
-const START_LOCK_WAIT_MS = 100;
-const START_LOCK_TRIES = 50;
-
-/**
- * Runs `work` holding the caller's lock on `entry`'s ticket (any day's work
- * item for it), across server instances: a row in `timerstartlocks` whose
- * unique `_id` is the user and ticket. A second start waits for the first.
- */
-async function withTicketStartLock(userId, entry, work) {
-  const _id = `${userId}|${entry.source || 'huddle'}|${entry.ticketId}`;
-  for (let tries = 0; ; tries += 1) {
-    try {
-      await timerStartLocks().insertOne({ _id, at: new Date() });
-      break;
-    } catch (error) {
-      if (error?.code !== 11000) throw error;
-      const stale = new Date(Date.now() - START_LOCK_STALE_MS);
-      await timerStartLocks().deleteOne({ _id, at: { $lt: stale } });
-      if (tries >= START_LOCK_TRIES) {
-        throw new Meteor.Error('start-in-progress', 'This ticket is already starting. Try again.');
-      }
-      await new Promise((resolve) => setTimeout(resolve, START_LOCK_WAIT_MS));
-    }
-  }
-  try {
-    return await work();
-  } finally {
-    await timerStartLocks().deleteOne({ _id });
-  }
-}
 
 /**
  * Tell the team's Huddle about a session that just started (#681): "Started",

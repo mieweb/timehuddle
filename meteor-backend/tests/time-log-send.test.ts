@@ -667,6 +667,41 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       .updateOne({ _id: insertedId }, { $set: { endTime: Date.now() } });
   });
 
+  it('retries a day with its frozen shares after a timer is edited', async () => {
+    const day2 = dateOf(2);
+    await session(
+      atDay(2, 15, 0),
+      atDay(2, 16, 0),
+      [
+        ['redmine:936', atDay(2, 15, 0), atDay(2, 15, 30)],
+        ['redmine:937', atDay(2, 15, 30), atDay(2, 16, 0)],
+      ],
+      day2,
+    );
+    refusing.add(937);
+    const first = await sendDay(day2, [
+      { key: 'redmine:936', minutes: 30, github: [] },
+      { key: 'redmine:937', minutes: 30, github: [] },
+    ]);
+    expect(first.result.sentToRedmineAt).toBeNull();
+    // 937's timer is edited to 50 minutes after the split froze.
+    await (await getDb())
+      .collection('timers')
+      .updateOne(
+        { userId, startTime: atDay(2, 15, 30) },
+        { $set: { endTime: atDay(2, 16, 20), durationSeconds: 50 * 60 } },
+      );
+    refusing.clear();
+    const retry = await sendDay(day2);
+    expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => [c.issue_id, c.hours])).toEqual([
+      [936, 0.5],
+      [937, 0.5],
+    ]);
+    const [row] = await ledger({ ticketId: '937' });
+    expect(row.syncedSeconds).toBe(30 * 60);
+  });
+
   it('refuses a day that changed since the prompt read it', async () => {
     const day1 = dateOf(1);
     const shown = (await forDay(day1)).result as unknown as ShownDay;
