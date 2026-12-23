@@ -294,7 +294,8 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
           )}
         </div>
       </ModalBody>
-      <ModalFooter>
+      {/* Wraps on a phone, so all three buttons stay on screen. */}
+      <ModalFooter className="redmine-send-footer flex-wrap">
         {/* The keys, beside the buttons they stand for. Not on touch, where there are none. */}
         <Text
           as="span"
@@ -304,7 +305,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
         >
           {ticketTimerText.redmineSendShortcuts}
         </Text>
-        <ButtonGroup>
+        <ButtonGroup className="flex-wrap justify-end">
           {!log.locked && (
             <Button variant="outline" onClick={log.splitEvenly} disabled={sending}>
               {text.splitEvenly}
