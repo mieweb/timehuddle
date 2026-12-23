@@ -1,4 +1,4 @@
-# Connect GitHub
+# Bringing GitHub Issues to TimeHuddle
 
 TimeHuddle works with GitHub in two ways. A member connects their own GitHub account to search issues and pull requests they can already open. An organization owner links a repository to a team, and its open issues become that team's tickets.
 
@@ -6,10 +6,10 @@ TimeHuddle works with GitHub in two ways. A member connects their own GitHub acc
 
 | Who                                                      | Does                                                                             | Where                      | Section                                                                                        |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------- |
-| Whoever runs the TimeHuddle server                       | Registers the OAuth app and the GitHub App, once                                 | On GitHub, then the server | [Setting Up a Deployment](#setting-up-a-deployment)                                            |
-| An owner of the GitHub organization (for example mieweb) | Approves the OAuth app, and installs the GitHub App on the repositories to share | On GitHub                  | [Org Approval](#org-approval), [Linking Repositories to Teams](#linking-repositories-to-teams) |
-| An owner of the TimeHuddle organization                  | Links each repository to a team                                                  | In TimeHuddle              | [Linking Repositories to Teams](#linking-repositories-to-teams)                                |
 | Every member                                             | Connects their own GitHub account                                                | In TimeHuddle, then GitHub | [Connect Your Account](#connect-your-account)                                                  |
+| An owner of the GitHub organization (for example mieweb) | Installs the GitHub App on the repositories to share, and approves the OAuth app | On GitHub                  | [Linking Repositories to Teams](#linking-repositories-to-teams), [Org Approval](#org-approval) |
+| An owner of the TimeHuddle organization                  | Links each repository to a team                                                  | In TimeHuddle              | [Linking Repositories to Teams](#linking-repositories-to-teams)                                |
+| Whoever runs the TimeHuddle server                       | Registers the OAuth app and the GitHub App, once                                 | On GitHub, then the server | [Setting Up a Deployment](#setting-up-a-deployment)                                            |
 
 Only an owner of the TimeHuddle organization sees **Settings → Organization → GitHub repositories**. Organization admins and team admins don't.
 
