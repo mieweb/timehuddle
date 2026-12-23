@@ -24,12 +24,12 @@ People work on several tickets at once (waiting on a build for one while reviewi
 | Clock page dialog                    | **Send work entries to Redmine** (`RedminePushPanel`) **stays as it is**. Time sent from a session never shows up in it again.                                                                                                                                                      |
 | Linked GitHub work                   | A collapsed dropdown under each Redmine ticket in the prompt: "Linked GitHub work (2) · 1:00 of 1:25 assigned".                                                                                                                                                                     |
 | Parallel timers                      | **Organization setting**, off by default. With it off, starting a ticket still switches, as today. The session log, per-session rounding and Send time so far apply to everyone.                                                                                                    |
-| Huddle                               | One "Working on …" post per timer start, in time order. No "Stopped …" or "Switched to …" posts.                                                                                                                                                                                    |
+| Huddle                               | One "Working on …" post per timer start, in time order; stops keep their "Stopped …" post.                                                                                                                                                                                          |
 | Split bar                            | Neutral segments labelled with the ticket and its share; no per-ticket colours.                                                                                                                                                                                                     |
 
 ## Current State
 
-- One running timer per person; starting a ticket switches and stops the previous one (#95), posting "Switched to …". The server assumes one open timer per user (`closeRunningForUser`, `timers.getRunning`, `findOne({ userId, endTime: null })`).
+- One running timer per person; starting a ticket switches and stops the previous one (#95), posting "Working on …" for the new ticket (no "Stopped …" for the one left). The server assumes one open timer per user (`closeRunningForUser`, `timers.getRunning`, `findOne({ userId, endTime: null })`).
 - Each timer start posts "Working on …"; each stop posts "Stopped …" (`timer-updates-core.js`).
 - Redmine time is rounded **per ticket per day** (`owedMinutes`, `unsentTotals` in `redmine-time-entries.js`), with the org's step per Redmine server in `organizations.sourcePrefixes[].rounding` (`up5` / `up10` / `up15`). Three tickets × 7 minutes at a 15-minute step sends 45 minutes for 21 minutes of work.
 - Time is sent from the **Redmine time ready to send** panel on the Clock page (only when clocked out with no timer running) and from a prompt after each stopped Redmine timer (`RedmineSendPrompt`). Every entry sent is a row in the `redmine-time-sync` ledger (`syncedSeconds`), which later sends subtract.
@@ -51,7 +51,7 @@ People work on several tickets at once (waiting on a build for one while reviewi
 ### 2. Huddle Updates in Time Order
 
 - Every timer start posts its own "_Working on [RM-4512: Parallel ticket timers]_" update with a live time pill.
-- Stopping freezes the pill on its post; no "Stopped …" post. No "Switched to …" post.
+- Stopping keeps its "Stopped …" post.
 - Discarding a short stint deletes its post.
 - Resume posts one update per resumed ticket; each pill counts on from the ticket's earlier time this session. Restarting a stopped ticket does the same.
 
@@ -95,7 +95,6 @@ The **Send time to Redmine** prompt keeps what it has today (title, `RedmineEntr
 
 - Opening the **Send time to Redmine** prompt after each stopped Redmine timer: it opens at clock-out and from **Send time so far** instead.
 - Per-ticket-day rounding for session time.
-- "Stopped …" and "Switched to …" Huddle updates.
 
 ### 8. Data Model and API
 
@@ -159,7 +158,9 @@ Backend only; no user-visible change.
 - Daily totals, Work week, usage and timesheet approvals count overlapping time once.
 - **Done when:** with the setting on, three timers run at once and every total still equals clocked time; with it off, today's switch behaviour is unchanged.
 
-### Milestone 6: Huddle Posts in Time Order
+### Milestone 6: Huddle Posts in Time Order (Dropped)
+
+Dropped: today's posts already give one "Working on …" per start, including each ticket on Resume, with no "Switched to …" post, and a discarded short stint already removes its post. Stopping a timer keeps posting "Stopped …".
 
 - One "Working on …" post per start, including each ticket on Resume; pills count on from earlier time this session.
 - Stop posts nothing and freezes the pill; no "Switched to …" post; discarding a short stint deletes its post.
@@ -177,7 +178,7 @@ Order: 1 → 2 → 3 → 4 deliver per-session logging to everyone; 5 → 6 add 
 
 - [ ] With parallel timers on, ▶ on three tickets runs three timers; each row and the Clock page show their own times. With it off, starting a ticket still switches.
 - [ ] Day totals, Work week, usage and timesheets count overlapping timer time once.
-- [ ] Three starts at different times post three "Working on …" updates in time order; stopping adds no post and freezes the pill; discarding a short stint removes its post.
+- [ ] Three starts at different times post three "Working on …" updates in time order; discarding a short stint removes its post.
 - [ ] A break pauses all timers; Resume restarts them all, each with its own post.
 - [ ] After clock-out the prompt (Redmine) or card (GitHub) shares the period's budget equally across its tickets.
 - [ ] Sliders and typed times rebalance the other tickets so the total equals the budget; Split evenly restores the equal split.

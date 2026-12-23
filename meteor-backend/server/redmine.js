@@ -21,7 +21,6 @@ import {
   RedmineLinks,
   Teams,
   Timers,
-  WorkItems,
   isObjectIdHex,
   rawDb,
 } from './collections';
@@ -73,7 +72,6 @@ import {
   MAX_COMMENT_LENGTH,
   PUSH_COMMENT,
   loggedDaySeconds,
-  sendableForTicketDay,
   unsentTotals,
 } from './redmine-time-entries';
 import {
@@ -85,7 +83,7 @@ import {
 } from './redmine-time-sync';
 import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
-import { HUDDLE, REDMINE, normalizeSource, refKey } from './ticket-refs';
+import { HUDDLE, refKey } from './ticket-refs';
 import { redmineTicketDaysFor } from './timer-core';
 
 /**
@@ -540,46 +538,6 @@ export async function ownRedmineOnlySeconds(userId, issueId, host = null) {
   const own = await ownRedmineOnlyByIssue(userId);
   if (host && host !== own.host) return 0;
   return own.byIssue.get(String(issueId)) ?? 0;
-}
-
-/** The Redmine issue a timer session's time belongs to, as a string id, or null. */
-async function redmineIssueOf(session, account) {
-  // A link names an issue on the deployment's own Redmine (see `redmineStampFor`).
-  if (session.redmineIssueId) return onDefaultRedmine(account) ? session.redmineIssueId : null;
-  // `isValidId` also passes legacy Meteor ids, which `Mongo.ObjectID` throws on.
-  if (!isObjectIdHex(session.workItemId)) return null;
-  const workItem = await WorkItems.findOneAsync(new Mongo.ObjectID(session.workItemId), {
-    fields: { source: 1, ticketId: 1 },
-  });
-  return normalizeSource(workItem?.source) === REDMINE ? workItem.ticketId : null;
-}
-
-/**
- * What a session that has just closed left to send to Redmine: its issue-day
- * and the hours not yet sent, or null when there is nothing worth sending (not
- * a Redmine issue, no linked account, or time an earlier entry already covers).
- *
- * The answer to "should the user be asked for a comment now?" (#688). Local
- * data only, and never a reason for the stop that asked to fail.
- * @returns {Promise<{ticketId: string, date: string, hours: number} | null>}
- */
-export async function unsentRedmineFor(userId, session) {
-  if (!session) return null;
-  try {
-    const account = await findRedmineAccount(userId);
-    if (!account) return null;
-    const ticketId = await redmineIssueOf(session, account);
-    if (!ticketId) return null;
-    const only = { ticketId, date: session.date };
-    return sendableForTicketDay(
-      await unsentTicketDays(userId, account, only),
-      ticketId,
-      session.date,
-    );
-  } catch (err) {
-    console.error('[redmine] could not work out unsent time for a closed session:', err);
-    return null;
-  }
 }
 
 /** Refuse anything that is not one ticket-day: a Redmine issue id and a day. */
@@ -1060,54 +1018,6 @@ Meteor.methods({
       // now out of date about the issues this push covered.
       bustUserCaches(userId);
       return { results };
-    });
-  },
-
-  /**
-   * Send one ticket-day's unsent time as a single entry, with the user's own
-   * comment: what the prompt shown when a ticket timer ends calls (#688).
-   *
-   * **Irreversible**, like `push`, and built from the same parts: the hours are
-   * recomputed here, under the same lock and against the same ledger, so the
-   * two can never send the same time twice. Unlike `push` it is allowed while
-   * clocked in or with another timer running. Only closed sessions are ever
-   * summed, so neither can put partial time in the entry. The activity is the
-   * one the issue's project rules choose, unless `activityId` names another
-   * that the project allows.
-   */
-  async 'redmine.timeEntries.sendTicketDay'({
-    ticketId,
-    date,
-    comment,
-    activityId,
-    billable,
-    billableValue,
-    hours,
-  } = {}) {
-    const { userId } = await requireIdentity(this);
-    enforceRedmineLimit(accountLimiter, userId);
-    requireTicketDay(ticketId, date);
-    const text = requireComment(comment);
-    if (activityId != null && !Number.isInteger(activityId)) {
-      throw new Meteor.Error('bad-request', 'The activity must be an id.');
-    }
-    const shownBillable = requireShownBillable(billable);
-    requireBillableValue(billableValue);
-    const account = await requireRedmineAccount(userId);
-
-    return withPushLock(userId, async (stillHeld) => {
-      const [row] = await buildPreviewRows(userId, account, { only: { ticketId, date } });
-      if (!row) return { ticketId, date, ok: false, reason: 'already-synced-or-gone' };
-      const outcome = await sendRow(userId, account, row, stillHeld, {
-        comment: text,
-        activityId,
-        billable: shownBillable,
-        billableValue,
-        hours,
-      });
-      // As in `push`: logged time is one of the relevant list's signals.
-      bustUserCaches(userId);
-      return outcome;
     });
   },
 });

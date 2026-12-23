@@ -196,18 +196,6 @@ function unsentRuns(runSeconds = [], unsentSeconds) {
 }
 
 /**
- * What one ticket-day has left to send, out of `unsentTotals`' result:
- * `{ ticketId, date, hours }`, or null when it has nothing unsent or only time
- * an earlier entry already covers.
- */
-export function sendableForTicketDay(unsent, ticketId, date) {
-  const key = ticketDayKey(ticketId, date);
-  const total = unsent.find((each) => ticketDayKey(each.ticketId, each.date) === key);
-  const hours = total ? hoursToSend(total) : 0;
-  return isPushable(hours) ? { ticketId: String(ticketId), date, hours } : null;
-}
-
-/**
  * Build the confirmation-dialog rows for a set of unsynced ticket-days.
  *
  * Pure: the caller supplies the already-computed net seconds, the issues it

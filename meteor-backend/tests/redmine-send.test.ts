@@ -4,8 +4,7 @@
  *
  * A sent entry is permanent, so these cover what no stub at the browser can:
  * what the server actually posts (hours, activity, comment), that it records
- * the entry, and that the two ways of sending — one ticket-day when a timer
- * ends, and the bulk push — cannot both send the same time.
+ * the entry, and that two sends at once cannot both send the same time.
  *
  * The stand-in is a small HTTP server in this process. The test backend must
  * be started pointing at it, and able to read the test's stored key:
@@ -184,12 +183,15 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
     });
   }
 
-  const send = (ticketId: string, extra: Record<string, unknown> = {}, asJwt = jwt) =>
-    wormhole<Outcome>(
-      'redmine.timeEntries.sendTicketDay',
-      { ticketId, date: today, ...extra },
+  /** One ticket-day sent through the push, answered with its own outcome. */
+  const send = async (ticketId: string, extra: Record<string, unknown> = {}, asJwt = jwt) => {
+    const res = await wormhole<{ results: Outcome[] }>(
+      'redmine.timeEntries.push',
+      { entries: [{ ticketId, date: today, ...extra }] },
       asJwt,
     );
+    return res.ok ? { ...res, result: res.result.results[0] } : res;
+  };
 
   /** A member with a key of their own, signed in. */
   async function connectedMember(email: string) {
@@ -473,29 +475,6 @@ describe.skipIf(!KEY || !BASE_URL)('sending time to Redmine', () => {
 
     expect(res.ok).toBe(false);
     expect(created).toHaveLength(0);
-  });
-
-  it('a send and a bulk push at the same moment create one entry between them', async () => {
-    await loggedTime('913');
-    // Long enough for the second request to arrive while the first holds the lock.
-    createDelayMs = 400;
-
-    const [one, bulk] = await Promise.all([
-      send('913', { comment: 'From the prompt' }),
-      wormhole<{ results: Outcome[] }>(
-        'redmine.timeEntries.push',
-        { entries: [{ ticketId: '913', date: today, comment: 'From the dialog' }] },
-        jwt,
-      ),
-    ]);
-
-    // Exactly one of them wrote it. The other was turned away by the lock, or
-    // found nothing left once it got in.
-    expect(created).toHaveLength(1);
-    expect(await ledger('913')).toHaveLength(1);
-    const sentByOne = one.ok && one.result.ok === true;
-    const sentByBulk = bulk.ok && bulk.result.results[0]?.ok === true;
-    expect([sentByOne, sentByBulk].filter(Boolean)).toHaveLength(1);
   });
 
   it('two sends of the same ticket-day at the same moment create one entry', async () => {

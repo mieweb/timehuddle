@@ -2513,17 +2513,6 @@ export interface TimerUpdateRef {
   teamId: string;
 }
 
-/**
- * What a timer session that just closed left to send to Redmine: its issue-day
- * and the hours not yet sent. Null when there is nothing worth sending (not a
- * Redmine issue, no linked account, or time an earlier entry already covers).
- */
-export interface UnsentRedmineTime {
-  ticketId: string;
-  date: string;
-  hours: number;
-}
-
 export const timerApi = {
   /**
    * Create a WorkItem for the given ticket + date. Optionally start a timer.
@@ -2547,8 +2536,6 @@ export const timerApi = {
       entry: WorkItem;
       session: Timer | null;
       update?: TimerUpdateRef | null;
-      /** From the session this start closed, if any. */
-      unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.createEntry', { ...data, tz: clientTz() }),
 
   /**
@@ -2560,7 +2547,6 @@ export const timerApi = {
       session: Timer;
       closedSessionId?: string | null;
       update?: TimerUpdateRef | null;
-      unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.startSession', {
       entryId,
       tz: clientTz(),
@@ -2576,7 +2562,6 @@ export const timerApi = {
     wormholeCall<{
       session: Timer;
       update?: TimerUpdateRef | null;
-      unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.stopSession', {
       sessionId,
       discardUpdate,

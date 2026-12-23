@@ -30,7 +30,6 @@ import {
   ownRedmineOnlyByIssue,
   ownRedmineOnlySeconds,
   roundedIssueSeconds,
-  unsentRedmineFor,
 } from './redmine';
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
@@ -839,15 +838,12 @@ Meteor.methods({
 
     let session = null;
     let update = null;
-    // What the session this start closed left to send to Redmine (#688).
-    let unsentRedmine = null;
     if (startNow) {
       if (isPreviousDate(date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
       // One time for the session closed, the one started and their updates (#959).
       const result = await startTimer(userId, entry, Date.now(), discardSessionId);
       session = toPublicSession(result.started);
       update = result.update;
-      unsentRedmine = await unsentRedmineFor(userId, result.previous);
     }
 
     // Only notify admins if we actually created a new entry (not when reusing existing)
@@ -855,7 +851,7 @@ Meteor.methods({
       notifyTimesheetAdmins(userId, ticketId, date, 'added').catch(() => {});
     }
 
-    return { entry: toPublicEntry(entry, display), session, update, unsentRedmine };
+    return { entry: toPublicEntry(entry, display), session, update };
   },
 
   /**
@@ -878,17 +874,14 @@ Meteor.methods({
       session: toPublicSession(started),
       closedSessionId: previous?._id.toHexString() ?? null,
       update,
-      unsentRedmine: await unsentRedmineFor(userId, previous),
     };
   },
 
   /**
    * Stop a running timer session, and say so in Huddle. `discardUpdate` is for
    * a stint its owner chose not to keep: the session's own "Started" update is
-   * removed instead, and nothing is posted. `unsentRedmine` is what the session
-   * left to send to Redmine, if anything (see `unsentRedmineFor`). The time is
-   * the server's (#959), shared with the update; a `now` older apps still send
-   * is ignored.
+   * removed instead, and nothing is posted. The time is the server's (#959),
+   * shared with the update; a `now` older apps still send is ignored.
    */
   async 'timers.stopSession'({ sessionId, discardUpdate = false } = {}) {
     const now = Date.now();
@@ -910,11 +903,7 @@ Meteor.methods({
     let update = null;
     if (discardUpdate === true) await discardTimerUpdate(userId, session);
     else update = await postTimerUpdate(TimerUpdate.STOPPED, session, { at: now });
-    return {
-      session: toPublicSession(updated),
-      update,
-      unsentRedmine: await unsentRedmineFor(userId, updated),
-    };
+    return { session: toPublicSession(updated), update };
   },
 
   /** Update a WorkItem's note, duration, and/or ticket. */
