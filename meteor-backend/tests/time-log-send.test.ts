@@ -156,8 +156,16 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     wormhole<Sent>('timeLog.send', { clockEventId, entries, sends }, jwt);
   const forDay = (day: string) =>
     wormhole<Period & { sessions: number }>('timeLog.forDay', { date: day }, jwt);
-  const sendDay = (day: string, entries?: unknown, sends: unknown[] = []) =>
-    wormhole<Sent>('timeLog.sendDay', { date: day, entries, sends }, jwt);
+  type ShownDay = { clockEventIds?: string[]; budget?: number };
+  /** Sends a day as the prompt would, with the day as just read unless `shown`. */
+  const sendDay = async (day: string, entries?: unknown, sends: unknown[] = [], shown?: ShownDay) => {
+    const read: ShownDay = shown ?? (await forDay(day)).result ?? {};
+    return wormhole<Sent>(
+      'timeLog.sendDay',
+      { date: day, entries, sends, clockEventIds: read.clockEventIds, budget: read.budget },
+      jwt,
+    );
+  };
   const unsentDays = async () =>
     (await wormhole<{ days: { date: string; sessions: number }[] }>('timeLog.days', {}, jwt)).result
       .days;
@@ -596,6 +604,21 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       jwt,
     );
     expect(days.result.cuts).toContainEqual({ clockEventId: id, cutAt, date: day1 });
+  });
+
+  it('refuses a day that changed since the prompt read it', async () => {
+    const day1 = dateOf(1);
+    const shown = (await forDay(day1)).result as unknown as ShownDay;
+    // Another session of the day ends after the prompt opened.
+    await session(
+      atDay(1, 18, 0),
+      atDay(1, 19, 0),
+      [['redmine:991', atDay(1, 18, 0), atDay(1, 19, 0)]],
+      day1,
+    );
+    const stale = await sendDay(day1, [], [], shown);
+    expect(stale.error).toMatch(/changed since you opened it/);
+    expect(created).toEqual([]);
   });
 
   it('refuses a day’s split over its budget, and retries a day with its entries frozen', async () => {

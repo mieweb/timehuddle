@@ -3528,6 +3528,8 @@ export interface TimeLogPeriod {
   /** A day's date (YYYY-MM-DD) and how many sessions it covers; a period has neither. */
   date?: string;
   sessions?: number;
+  /** A day's sessions, sent back with its send. */
+  clockEventIds?: string[];
   start: number;
   end: number;
   final: boolean;
@@ -3623,11 +3625,14 @@ export const timeLogApi = {
   /** One day's clocked-out sessions as one log: tickets merged, budgets added up. */
   forDay: (date: string): Promise<TimeLogPeriod> => wormholeCall('timeLog.forDay', { date }),
   /** Irreversible: one Redmine entry per ticket for the day. Retrying sends what failed. */
+  /** `shown` is the day as the prompt showed it; a day that changed since is refused. */
   sendDay: (
     date: string,
     entries: TimeLogEntry[],
     sends: TimeLogSendChoice[],
-  ): Promise<TimeLogSendResult> => wormholeCall('timeLog.sendDay', { date, entries, sends }),
+    shown: { clockEventIds: string[]; budget: number },
+  ): Promise<TimeLogSendResult> =>
+    wormholeCall('timeLog.sendDay', { date, entries, sends, ...shown }),
 };
 
 export const redmineApi = {

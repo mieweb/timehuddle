@@ -69,8 +69,11 @@ export function useTimeLog(team: TeamId, t: TeamState, act: Act, period: Period)
 
   const total = rows.reduce((a, r) => a + r.minutes, 0);
   const over = total - budget;
+  // Typed lower and not yet rebalanced (Enter or leaving the box): not sendable.
   const blocked =
-    over > 0 || rows.some((r) => r.invalid || r.githubOver || r.github.some((g) => g.invalid));
+    over > 0 ||
+    total < budget ||
+    rows.some((r) => r.invalid || r.githubOver || r.github.some((g) => g.invalid));
 
   const edit = (fn: (draft: TimeLog) => void) =>
     act((x) => {

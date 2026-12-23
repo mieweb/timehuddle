@@ -603,11 +603,25 @@ export async function loadDay(userId, date, now) {
 }
 
 /**
- * Starts a day's send: checks the entries against the day and writes its row,
+ * Starts a day's send: checks the entries against the day as the prompt
+ * showed it (`shown`: its `clockEventIds` and `budget`) and writes its row,
  * frozen from now. Runs under the push lock, so a day is only started once.
  * @returns the row as written
  */
-export async function startDaySend(userId, day, entries, now) {
+export async function startDaySend(userId, day, entries, now, shown) {
+  // The split was made for the day as the prompt showed it: a session ended
+  // or a budget moved since, and it would cover time it never saw.
+  const ids = day.periods.map((period) => period.clockEventId);
+  const sameSessions =
+    Array.isArray(shown?.clockEventIds) &&
+    shown.clockEventIds.length === ids.length &&
+    ids.every((id) => shown.clockEventIds.includes(id));
+  if (!sameSessions || shown.budget !== day.budget) {
+    throw new Meteor.Error(
+      'day-changed',
+      'This day changed since you opened it. Check the split again, then send.',
+    );
+  }
   const problem = entriesProblem(entries, {
     keys: day.worked.map((ticket) => ticket.key),
     budget: day.budget,
@@ -743,6 +757,8 @@ Meteor.methods({
     return {
       date,
       sessions: periods.length,
+      // Sent back with the day's first send, so a day that changed since is refused.
+      clockEventIds: periods.map((period) => period.clockEventId),
       clockEventId: null,
       cutAt: null,
       start: periods[0].bounds.start,

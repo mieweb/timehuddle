@@ -200,11 +200,12 @@ Meteor.methods({
 
   /**
    * Send a day's clocked-out sessions to Redmine: one entry per ticket for the
-   * day, `entries` and `sends` as for `timeLog.send`. The first send writes
+   * day, `entries` and `sends` as for `timeLog.send`, with the `clockEventIds`
+   * and `budget` the prompt showed (a day that changed since is refused). The first send writes
    * the day's row and freezes its entries; sending again retries what failed.
    * @returns {{results: object[], sentToRedmineAt: number|null}}
    */
-  async 'timeLog.sendDay'({ date, entries, sends = [] } = {}) {
+  async 'timeLog.sendDay'({ date, entries, sends = [], clockEventIds, budget } = {}) {
     const { userId } = await requireIdentity(this);
     enforceRedmineLimit(accountLimiter, userId);
     const choices = requireChoices(sends);
@@ -213,7 +214,8 @@ Meteor.methods({
     return withPushLock(userId, async (stillHeld) => {
       const now = Date.now();
       const day = await loadDay(userId, date, now);
-      const log = day.row ?? (await startDaySend(userId, day, entries, now));
+      const log =
+        day.row ?? (await startDaySend(userId, day, entries, now, { clockEventIds, budget }));
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
         worked: day.worked,

@@ -193,6 +193,8 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
     } catch (err) {
       // Nothing was decided (a push already running, the network): stay open.
       setError(err instanceof ApiError && err.message ? err.message : text.sendFailed);
+      // The day changed since it opened: show it as it is now.
+      if (err instanceof ApiError && err.code === 'day-changed') log.reload();
     } finally {
       busyRef.current = false;
       setSending(false);

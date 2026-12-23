@@ -109,6 +109,9 @@ export function useSessionLog(ref: LogRef | null) {
   });
   const total = rows.reduce((sum, row) => sum + row.minutes, 0);
   const over = total - budget;
+  // A share typed lower is rebalanced once it's finished (Enter or leaving the
+  // box); until then the split doesn't add up and can't be sent or saved.
+  const under = total < budget;
 
   const setShares = (minutes: number[]) =>
     setTyped(typedFrom(rows.map((row, i) => ({ key: row.key, minutes: minutes[i] }))));
@@ -162,7 +165,10 @@ export function useSessionLog(ref: LogRef | null) {
     over,
     ready,
     blocked:
-      !ready || over > 0 || rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
+      !ready ||
+      over > 0 ||
+      under ||
+      rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
     entries,
     // Once a send has started the split is what Redmine was told.
     locked: period?.sendStartedAt != null,
@@ -178,7 +184,10 @@ export function useSessionLog(ref: LogRef | null) {
     sendToRedmine: (sends: TimeLogSendChoice[]) => {
       if (!ready) return Promise.reject(new Error('The log is still loading'));
       return period.date
-        ? timeLogApi.sendDay(period.date, entries, sends)
+        ? timeLogApi.sendDay(period.date, entries, sends, {
+            clockEventIds: period.clockEventIds ?? [],
+            budget: period.budget,
+          })
         : timeLogApi.send(
             { clockEventId: period.clockEventId!, cutAt: period.cutAt },
             entries,

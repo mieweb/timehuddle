@@ -118,6 +118,7 @@ describe('useSessionLog for a day', () => {
       clockEventId: null,
       date: '2026-12-21',
       sessions: 2,
+      clockEventIds: ['clock-1', 'clock-2'],
     });
     sendDay.mockResolvedValue({ results: [], sentToRedmineAt: 1 });
     const { result } = renderHook(() => useSessionLog({ date: '2026-12-21' }));
@@ -129,6 +130,7 @@ describe('useSessionLog for a day', () => {
       '2026-12-21',
       [{ key: 'huddle:a', minutes: 90, github: [] }],
       [{ key: 'huddle:a' }],
+      { clockEventIds: ['clock-1', 'clock-2'], budget: 90 },
     );
   });
 
@@ -157,7 +159,17 @@ describe('useSessionLog for a day', () => {
     await act(async () => finishSecond(day('2026-12-22')));
     expect(result.current.ready).toBe(true);
     await act(() => result.current.sendToRedmine([]));
-    expect(sendDay).toHaveBeenCalledWith('2026-12-22', expect.any(Array), []);
+    expect(sendDay).toHaveBeenCalledWith('2026-12-22', expect.any(Array), [], expect.anything());
+  });
+});
+
+describe('useSessionLog under the budget', () => {
+  it('blocks a split typed lower until it is rebalanced', async () => {
+    const { result } = await load();
+    act(() => result.current.setTyped('huddle:a', '0:30'));
+    expect(result.current.blocked).toBe(true);
+    act(() => result.current.commitTyped(0, '0:30'));
+    expect(result.current.blocked).toBe(false);
   });
 });
 
