@@ -25,7 +25,7 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
   const [starting, setStarting] = useState(false);
   const [sends, setSends] = useState<TimeLogPeriod['earlierSends']>([]);
   const [reads, setReads] = useState(0);
-  const log = useSessionLog(cutAt == null ? null : clockEventId, cutAt);
+  const log = useSessionLog(cutAt == null ? null : { clockEventId, cutAt });
 
   useEffect(() => {
     if (!connected) return;

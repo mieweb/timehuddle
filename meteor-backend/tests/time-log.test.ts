@@ -159,7 +159,8 @@ describe('timeLog.forPeriod', () => {
     expect(period.budget).toBe(485);
     expect(period.tickets.map((t) => t.key)).toEqual(keys());
     expect(period.tickets[0]).toMatchObject({ title: 'Parallel timers', timerSeconds: 220 * 60 });
-    expect(period.tickets[0].github.map((g) => g.url)).toEqual([PR]);
+    // Not a Redmine user: the GitHub card lists no linked work, so none is looked up.
+    expect(period.tickets[0].github).toEqual([]);
     expect(period.entries.map((e) => e.minutes)).toEqual([243, 242]);
     expect(period.tickets.map((t) => t.evenMinutes)).toEqual([243, 242]);
     expect(period.savedAt).toBeNull();

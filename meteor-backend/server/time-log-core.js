@@ -12,6 +12,7 @@
  * than one step above what was worked.
  */
 import { computeDeductedBreakSeconds } from './break-time-core';
+import { githubWork } from './github-work-core';
 import { roundUpMinutes, wholeMinutes } from './redmine-time-entries';
 
 /**
@@ -145,22 +146,6 @@ export function periodTickets(timers, start, end, keyOf) {
   return [...byKey.values()];
 }
 
-const GITHUB_WORK = /https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(pull|issues)\/(\d+)/g;
-
-/**
- * The GitHub pull requests and issues linked in a ticket's descriptions, each
- * once, in the order first linked: `{url, label: 'owner/repo#12', isPR}`.
- */
-export function githubWork(texts) {
-  const found = new Map();
-  for (const match of texts.filter(Boolean).join('\n').matchAll(GITHUB_WORK)) {
-    const url = `https://github.com/${match[1]}/${match[2]}/${match[3]}`;
-    if (!found.has(url))
-      found.set(url, { url, label: `${match[1]}#${match[3]}`, isPR: match[2] === 'pull' });
-  }
-  return [...found.values()];
-}
-
 const isMinutes = (value) => Number.isInteger(value) && value >= 0;
 
 /**
@@ -193,4 +178,35 @@ export function entriesProblem(entries, { keys, budget }) {
     if (githubTotal > entry.minutes) return 'github-over';
   }
   return total > budget ? 'over-budget' : null;
+}
+
+/** The day a period is logged under: the first date its timers ran on, or null with none. */
+export const periodDay = (worked) =>
+  worked.flatMap((ticket) => ticket.days.map((each) => each.date)).sort()[0] ?? null;
+
+/**
+ * One day's periods, oldest first, as one list of tickets (`periodTickets`'
+ * shape): in the order first worked, a ticket worked in several periods once,
+ * with its timer seconds and its seconds per day added up, days in date order.
+ */
+export function mergeTickets(workedLists) {
+  const byKey = new Map();
+  for (const ticket of workedLists.flat()) {
+    const into = byKey.get(ticket.key);
+    if (!into) {
+      byKey.set(ticket.key, { ...ticket, days: ticket.days.map((each) => ({ ...each })) });
+      continue;
+    }
+    into.timerSeconds += ticket.timerSeconds;
+    into.redmineIssueId ??= ticket.redmineIssueId;
+    for (const { date, seconds } of ticket.days) {
+      const same = into.days.find((each) => each.date === date);
+      if (same) same.seconds += seconds;
+      else into.days.push({ date, seconds });
+    }
+  }
+  return [...byKey.values()].map((ticket) => ({
+    ...ticket,
+    days: ticket.days.sort((a, b) => a.date.localeCompare(b.date)),
+  }));
 }

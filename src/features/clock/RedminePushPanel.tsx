@@ -14,6 +14,10 @@
  *   - The push is **manual**. Huddle holds the time until the user says so,
  *     which is what makes "is the day finished?" answerable at all.
  *
+ * While clocked-out sessions are waiting to go by day (#981), the card's
+ * button opens their Send time to Redmine prompt instead (`onSendDays`): that
+ * is the one way to send them, and it doesn't wait for timers to stop.
+ *
  * A row can also be marked **Never send** (e.g. one Redmine keeps rejecting):
  * nothing goes to Redmine, the time stays in TimeHuddle, and the row stops
  * being offered. Only time tracked on that day later comes back.
@@ -45,6 +49,7 @@ import {
   type RedmineTimeEntryPushOutcome,
   type RedmineTimeEntryRow,
 } from '../../lib/api';
+import { sessionLogText } from '../session-log/sessionLogStrings';
 
 import { RedmineEntryCard, RedmineEntryField } from './RedmineEntryCard';
 import { billableMissing } from './redmineBillable';
@@ -62,7 +67,19 @@ import {
 /** Stable row identity; mirrors the server's `{ticketId, date}` grain. */
 const rowKey = (row: { ticketId: string; date: string }) => `${row.ticketId}@${row.date}`;
 
-export const RedminePushPanel: React.FC<{ isClockedIn: boolean }> = ({ isClockedIn }) => {
+interface RedminePushPanelProps {
+  isClockedIn: boolean;
+  /** The days with clocked-out time not sent yet, oldest first (#981). */
+  unsentDays?: string[];
+  /** Opens the Send time to Redmine prompt for those days. */
+  onSendDays?: () => void;
+}
+
+export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
+  isClockedIn,
+  unsentDays = [],
+  onSendDays,
+}) => {
   const [preview, setPreview] = useState<RedmineTimeEntryPreview | null>(null);
   const [open, setOpen] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, number>>({});
@@ -196,7 +213,8 @@ export const RedminePushPanel: React.FC<{ isClockedIn: boolean }> = ({ isClocked
   // Nothing to offer: not linked, or nothing unsent beyond a few seconds. Kept
   // mounted while the dialog is open so a push that sends everything can still
   // show its results.
-  const hasSomethingToShow = sendable.length > 0 || blocked.length > 0;
+  const byDay = unsentDays.length > 0 && !!onSendDays;
+  const hasSomethingToShow = byDay || sendable.length > 0 || blocked.length > 0;
   if (!open && (!preview?.connected || !hasSomethingToShow)) return null;
   if (!preview) return null;
 
@@ -214,22 +232,30 @@ export const RedminePushPanel: React.FC<{ isClockedIn: boolean }> = ({ isClocked
           <div className="redmine-push-copy">
             <Text weight="medium">Redmine time ready to send</Text>
             <Text variant="muted" size="xs" aria-live="polite">
-              {sendable.length} ticket-day{sendable.length === 1 ? '' : 's'} · {asClock(totalHours)}
-              {blocked.length > 0 && ` · ${blocked.length} can’t be sent`}
-              {!idle && ' · clock out and stop all timers first'}
+              {byDay ? (
+                sessionLogText.notSentYet(unsentDays)
+              ) : (
+                <>
+                  {sendable.length} ticket-day{sendable.length === 1 ? '' : 's'} ·{' '}
+                  {asClock(totalHours)}
+                  {blocked.length > 0 && ` · ${blocked.length} can’t be sent`}
+                  {!idle && ' · clock out and stop all timers first'}
+                </>
+              )}
             </Text>
           </div>
 
           <Button
             variant="primary"
             onClick={() => {
+              if (byDay) return onSendDays();
               // Read again: the organization may have changed the rounding since.
               void load();
               setOpen(true);
             }}
-            disabled={!canOpen}
+            disabled={!byDay && !canOpen}
             title={
-              idle
+              idle || byDay
                 ? undefined
                 : 'Clock out and stop every ticket timer before sending time to Redmine'
             }

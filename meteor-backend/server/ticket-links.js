@@ -15,6 +15,7 @@ import { Mongo } from 'meteor/mongo';
 
 import { requireIdentity } from './auth-bridge';
 import { Teams, Tickets, Timers, WorkItems } from './collections';
+import { linkedGithubWork } from './github-work';
 import { requireTicketPermission } from './permissions';
 import { createNotification, userDisplayName } from './notify-core';
 import { createRateLimiter } from './rate-limit';
@@ -96,6 +97,8 @@ const linkLimiter = createRateLimiter({ limit: 20, windowMs: 60 * 1000 });
 const lockStatusLimiter = createRateLimiter({ limit: 60, windowMs: 60 * 1000 });
 /** Asked once each time a link dialog opens; it reads the caller's whole time history. */
 const linkStatusLimiter = createRateLimiter({ limit: 20, windowMs: 60 * 1000 });
+// The ticket page asks once when it opens; GitHub states are cached (github-work.js).
+const githubWorkLimiter = createRateLimiter({ limit: 30, windowMs: 60 * 1000 });
 
 const STALE_LINK = "This ticket's link was changed by someone else. Reload it and try again.";
 
@@ -324,5 +327,25 @@ Meteor.methods({
       // The same people `notifyLinkChange` tells, so the dialog's count is true.
       othersWithTime: timed.filter((uid) => uid !== userId && teamUserIds.has(uid)).length,
     };
+  },
+
+  /**
+   * The open GitHub pull requests and issues a ticket links to (#981), in its
+   * own description and its Redmine issue's.
+   */
+  async 'tickets.githubWork'({ ticketId } = {}) {
+    const { userId } = await requireIdentity(this);
+    enforceRedmineLimit(githubWorkLimiter, userId);
+    const ticket = await requireTicketPermission(userId, ticketId, 'read');
+    const linked = ticket.linkedIssue?.source === 'redmine' ? ticket.linkedIssue : null;
+    const key = ticket._id.toHexString();
+    const found = await linkedGithubWork(userId, [
+      {
+        key,
+        description: ticket.description ?? null,
+        redmineIssue: linked ? { id: linked.id, host: linked.host ?? null } : null,
+      },
+    ]);
+    return { items: found.get(key) ?? [] };
   },
 });

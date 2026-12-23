@@ -36,6 +36,7 @@ import {
   LinkRemovedNotReplacedError,
   applyTicketLink,
 } from './applyTicketLink';
+import { LinkedGithubWorkList } from './LinkedGithubWorkList';
 import { linkErrorMessage } from './linkErrors';
 import { linkWarnings, type LinkChange } from './linkWarnings';
 import { outsideFieldRows, type OutsideFieldRow } from './outsideFields';
@@ -342,6 +343,7 @@ export function LinkedIssueSection({
                   : undefined
               }
             />
+            <LinkedGithubWorkList ticketId={ticket.id} issueId={linked.id} />
           </div>
         )}
 

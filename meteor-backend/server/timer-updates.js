@@ -16,7 +16,14 @@ import { optionalRedmineBaseUrl } from './redmine-client';
 import { hostOf, ticketIdsForTeams } from './ticket-ids';
 import { huddleTicketLabel, redmineIssueLabel } from './ticket-label';
 import { normalizeSource } from './ticket-refs';
-import { PlanUpdate, planUpdateText, timerUpdateText } from './timer-updates-core';
+import { linkedGithubWork } from './github-work';
+import {
+  OPENS_STINT,
+  PlanUpdate,
+  linkedGithubText,
+  planUpdateText,
+  timerUpdateText,
+} from './timer-updates-core';
 import { conversationExists, currentWorkday } from './conversations';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -51,12 +58,27 @@ async function audienceFor(session, workItem) {
       .collection('tickets')
       .findOne(
         { _id: new ObjectId(workItem.ticketId) },
-        { projection: { teamId: 1, title: 1, number: 1, github: 1, linkIsIssue: 1, linkedIssue: 1 } },
+        {
+          projection: {
+            teamId: 1,
+            title: 1,
+            number: 1,
+            github: 1,
+            linkIsIssue: 1,
+            linkedIssue: 1,
+            description: 1,
+          },
+        },
       );
     if (!row?.teamId) return null;
+    const linked = row.linkedIssue?.source === 'redmine' ? row.linkedIssue : null;
     return {
       teamId: String(row.teamId),
       label: (ids, redmineHost) => huddleTicketLabel(row, ids, redmineHost),
+      work: {
+        description: row.description ?? null,
+        redmineIssue: linked ? { id: linked.id, host: linked.host ?? null } : null,
+      },
     };
   }
 
@@ -68,7 +90,31 @@ async function audienceFor(session, workItem) {
   return {
     teamId: String(shift.teamId),
     label: (ids, redmineHost) => redmineIssueLabel(workItem.ticketId, ids.sourcePrefixes, redmineHost),
+    work: { redmineIssue: { id: String(workItem.ticketId) } },
   };
+}
+
+/** How long a start waits for the ticket's GitHub work before posting without it. */
+const GITHUB_WORK_BUDGET_MS = 3000;
+
+/**
+ * The ticket's open linked GitHub work for its update, or none if Redmine or
+ * GitHub can't say within the budget: a timer start never waits longer.
+ */
+async function openWorkFor(userId, work) {
+  const key = 'ticket';
+  const lookup = linkedGithubWork(userId, [{ key, ...work }], { timeoutMs: GITHUB_WORK_BUDGET_MS })
+    .then((found) => found.get(key) ?? [])
+    .catch(() => []);
+  let timer;
+  const giveUp = new Promise((resolve) => {
+    timer = setTimeout(() => resolve([]), GITHUB_WORK_BUDGET_MS);
+  });
+  try {
+    return await Promise.race([lookup, giveUp]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -157,10 +203,11 @@ export async function postTimerUpdate(action, session, { remember = false, at } 
     if (!audience || !(await isOnTeam(audience.teamId, session.userId))) return null;
     const ids = (await ticketIdsForTeams(rawDb(), [audience.teamId])).get(audience.teamId);
     const label = audience.label(ids, hostOf(optionalRedmineBaseUrl()));
+    const work = OPENS_STINT.has(action) ? await openWorkFor(session.userId, audience.work) : [];
     const postId = await insertUpdatePost({
       teamId: audience.teamId,
       userId: session.userId,
-      text: timerUpdateText(action, label),
+      text: timerUpdateText(action, label) + linkedGithubText(work),
       at,
       clockEventId: isValidId(session.clockEventId) ? session.clockEventId : null,
     });

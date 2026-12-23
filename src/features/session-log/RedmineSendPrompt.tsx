@@ -1,10 +1,12 @@
 /**
  * RedmineSendPrompt — "Send time to Redmine" for a session period (#981).
  *
- * Opens after clock-out (and again from the Clock page after Later), and for
- * a cut from Send time so far: the period's time, rounded once for the session, shared across the tickets
- * worked, with one Redmine entry per Redmine ticket under the activity,
- * comment and Billable status chosen here. Tickets with no Redmine issue keep
+ * Opens after clock-out (and again from the Clock page after Later) for a day,
+ * and for a cut from Send time so far. A day is every clocked-out session of
+ * it not sent yet, each rounded once and added up, its tickets merged; a cut
+ * is the time up to it. That time is shared across the tickets worked, with
+ * one Redmine entry per Redmine ticket under the activity, comment and
+ * Billable status chosen here. Tickets with no Redmine issue keep
  * their share in TimeHuddle and send nothing.
  *
  * Nothing is sent until Send is pressed, and a sent entry is permanent. The
@@ -31,7 +33,7 @@ import {
 import { AppModal } from '@ui/AppModal';
 import React, { useEffect, useRef, useState } from 'react';
 
-import { ApiError, timeLogApi, type RedmineBillable, type TimeLogPeriod } from '../../lib/api';
+import { ApiError, type RedmineBillable, type TimeLogPeriod } from '../../lib/api';
 import { RedmineEntryCard, RedmineEntryField } from '../clock/RedmineEntryCard';
 import { billableMissing } from '../clock/redmineBillable';
 import {
@@ -66,11 +68,22 @@ interface RedmineSendPromptProps {
   log: SessionLog;
   /** The prompt is finished with: `sent` once nothing is left to send. */
   onDone: (sent: boolean) => void;
+  /** Picks which unsent day the prompt shows, when there is more than one. */
+  dayPicker?: React.ReactNode;
 }
 
-/** How the period's budget was reached: rounded once, less what was sent before it. */
+/** How the budget was reached: each session rounded once, less what was sent before it. */
 function budgetLine(period: TimeLogPeriod): string {
   if (!period.step) return text.explainRedmine;
+  if (period.date) {
+    return text.roundedDay(
+      period.sessionWorkedMinutes,
+      period.sessions ?? 1,
+      period.step,
+      period.sentMinutes,
+      period.budget,
+    );
+  }
   if (!period.sentMinutes) {
     return text.rounded(period.sessionWorkedMinutes, period.budget, period.step);
   }
@@ -83,7 +96,7 @@ function budgetLine(period: TimeLogPeriod): string {
   );
 }
 
-export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDone }) => {
+export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDone, dayPicker }) => {
   const toast = useToast();
   const period = log.period!;
   const [choices, setChoices] = useState<Record<string, Choice>>({});
@@ -92,6 +105,14 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
   const [sending, setSending] = useState(false);
   const busyRef = useRef(false);
   const [decimalHours, setDecimalHours] = useState(false);
+
+  // Another day picked: what was chosen and refused belongs to the last one.
+  const unit = period.date ?? `${period.clockEventId}|${period.cutAt}`;
+  useEffect(() => {
+    setChoices({});
+    setFailures({});
+    setError(null);
+  }, [unit]);
 
   const choose = (key: string, choice: Choice) =>
     setChoices((all) => ({ ...all, [key]: { ...all[key], ...choice } }));
@@ -124,9 +145,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
     setSending(true);
     setError(null);
     try {
-      const { results, sentToRedmineAt } = await timeLogApi.send(
-        { clockEventId: period.clockEventId, cutAt: period.cutAt },
-        log.entries,
+      const { results, sentToRedmineAt } = await log.sendToRedmine(
         toSend.map((row) => {
           const choice = choices[row.key] ?? {};
           return {
@@ -191,9 +210,12 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({ log, onDon
       </ModalHeader>
       <ModalBody>
         <div ref={bodyRef} className="redmine-send-body flex flex-col gap-4">
+          {dayPicker}
           <div className="redmine-send-period flex flex-col gap-1">
             <Text size="sm" weight="medium" className="tabular-nums">
-              {text.header(period.start, period.end, period.workedMinutes)}
+              {period.date
+                ? text.dayHeader(period.date, period.sessions ?? 1, period.workedMinutes)
+                : text.header(period.start, period.end, period.workedMinutes)}
             </Text>
             <Text size="sm" variant="muted" className="tabular-nums">
               {budgetLine(period)}

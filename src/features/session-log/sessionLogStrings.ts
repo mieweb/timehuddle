@@ -7,6 +7,9 @@ import { formatHmm } from './durations';
 
 const hm = (minutes: number) => formatDuration(minutes * 60);
 const clock = (ms: number) => formatTime(new Date(ms));
+/** A `YYYY-MM-DD` day as the user's own date, read as a local day. */
+const dayText = (date: string) => formatDate(new Date(`${date}T00:00:00`));
+const sessionsText = (n: number) => `${n} ${n === 1 ? 'session' : 'sessions'}`;
 
 export const sessionLogText = {
   title: 'Log your session’s time',
@@ -35,6 +38,14 @@ export const sessionLogText = {
   saveFailed: 'Couldn’t save the time log.',
 
   // The Send time to Redmine prompt (RedmineSendPrompt)
+  dayHeader: (date: string, sessions: number, workedMinutes: number) =>
+    `${dayText(date)} · ${sessionsText(sessions)} · ${hm(workedMinutes)} worked`,
+  roundedDay: (worked: number, sessions: number, step: number, sent: number, budget: number) =>
+    `${hm(worked)} worked over ${sessionsText(sessions)}, each rounded up to ${step}-minute steps${
+      sent ? `, less ${formatHmm(sent)} already sent` : ''
+    }: ${formatHmm(budget)} to share.`,
+  dayLabel: 'Day',
+  dayOption: (date: string, sessions: number) => `${dayText(date)} · ${sessionsText(sessions)}`,
   rounded: (worked: number, budget: number, step: number) =>
     `${hm(worked)} worked, rounded up once to ${formatHmm(budget)} (${step}-minute steps).`,
   roundedRunning: (worked: number, rounded: number, sent: number, budget: number, step: number) =>
@@ -56,8 +67,6 @@ export const sessionLogText = {
   share: 'Share',
   linkedGithub: (n: number, assigned: number, of: number) =>
     `Linked GitHub work (${n}) · ${formatHmm(assigned)} of ${formatHmm(of)} assigned`,
-  githubPR: 'Pull request',
-  githubIssue: 'Issue',
   timeForGithub: (item: string, ticket: string) => `Time on ${item} under ${ticket}`,
   githubOver: 'Its GitHub items add up to more than the ticket.',
   activityFor: (label: string) => `Activity for ${label}`,
@@ -68,7 +77,9 @@ export const sessionLogText = {
   someNotSent: 'Some entries didn’t go to Redmine. Check them below, then send again.',
   sendFailed: 'Couldn’t send the time to Redmine. Try again, or close this to send it later.',
 
-  // The Clock page line for a Redmine user's session
-  notSentYet: 'This session’s time hasn’t been sent to Redmine yet.',
-  sentToRedmineAt: (ms: number) => `Sent to Redmine at ${clock(ms)}`,
+  // The Clock page line for a Redmine user's unsent days
+  notSentYet: (dates: string[]) =>
+    dates.length === 1
+      ? `Your time from ${dayText(dates[0])} hasn’t been sent to Redmine yet.`
+      : `${dates.length} days of time haven’t been sent to Redmine yet.`,
 };

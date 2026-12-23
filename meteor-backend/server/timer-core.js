@@ -219,7 +219,8 @@ export async function restartTimerForWorkItem(userId, workItemId, now, clockEven
     ...(await redmineStampFor(workItem)),
   };
   await timers().insertOne(session);
-  await postTimerUpdate(TimerUpdate.RESUMED, session, { remember: true });
+  // The resume's own time: looking up the ticket's GitHub work must not make it read later.
+  await postTimerUpdate(TimerUpdate.RESUMED, session, { remember: true, at: now });
   return session;
 }
 

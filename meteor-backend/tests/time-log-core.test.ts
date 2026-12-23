@@ -8,8 +8,9 @@ import {
   earlierSends,
   entriesProblem,
   evenSplit,
-  githubWork,
+  mergeTickets,
   periodBounds,
+  periodDay,
   periodBudget,
   periodTickets,
   sentMinutesBefore,
@@ -160,18 +161,6 @@ describe('periodTickets', () => {
   });
 });
 
-describe('githubWork', () => {
-  it('finds each pull request and issue once', () => {
-    const pr = 'https://github.com/mieweb/timehuddle/pull/981';
-    expect(
-      githubWork([`PR: ${pr}.`, `${pr} and https://github.com/mieweb/ui/issues/612`, '']),
-    ).toEqual([
-      { url: pr, label: 'mieweb/timehuddle#981', isPR: true },
-      { url: 'https://github.com/mieweb/ui/issues/612', label: 'mieweb/ui#612', isPR: false },
-    ]);
-  });
-});
-
 describe('entriesProblem', () => {
   const period = { keys: ['a', 'b'], budget: 120 };
   const url = 'https://github.com/mieweb/timehuddle/pull/981';
@@ -219,5 +208,48 @@ describe('entriesProblem', () => {
       ),
     ).toBe('bad-github');
     expect(entriesProblem('nope' as never, period)).toBe('bad-request');
+  });
+});
+
+describe('a day of periods', () => {
+  const ticket = (key: string, days: [string, number][], redmineIssueId: string | null = null) => ({
+    key,
+    timerSeconds: days.reduce((sum, [, seconds]) => sum + seconds, 0),
+    days: days.map(([date, seconds]) => ({ date, seconds })),
+    redmineIssueId,
+  });
+
+  it('is logged under the first date its timers ran on', () => {
+    expect(periodDay([ticket('a', [['2026-12-22', 60]]), ticket('b', [['2026-12-21', 60]])])).toBe(
+      '2026-12-21',
+    );
+    expect(periodDay([])).toBeNull();
+  });
+
+  it('adds up a ticket worked in several periods, in the order first worked', () => {
+    const merged = mergeTickets([
+      [ticket('a', [['2026-12-21', 600]]), ticket('b', [['2026-12-21', 300]])],
+      [
+        ticket('c', [['2026-12-21', 120]]),
+        ticket(
+          'a',
+          [
+            ['2026-12-22', 60],
+            ['2026-12-21', 30],
+          ],
+          '7',
+        ),
+      ],
+    ]);
+    expect(merged.map((each) => [each.key, each.timerSeconds])).toEqual([
+      ['a', 690],
+      ['b', 300],
+      ['c', 120],
+    ]);
+    expect(merged[0].days).toEqual([
+      { date: '2026-12-21', seconds: 630 },
+      { date: '2026-12-22', seconds: 60 },
+    ]);
+    expect(merged[0].redmineIssueId).toBe('7');
   });
 });

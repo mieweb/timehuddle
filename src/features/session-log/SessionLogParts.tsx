@@ -6,15 +6,13 @@ import {
   Accordion,
   Alert,
   AlertDescription,
-  CircleDotIcon,
   Input,
   Progress,
   Slider,
   Text,
   Tooltip,
 } from '@mieweb/ui';
-// @mieweb/ui has an issue icon but no pull request one.
-import { GitPullRequest } from 'lucide-react';
+import { GithubWorkIcon } from '@ui/GithubWorkIcon';
 import React from 'react';
 
 import { sessionLogText as text } from './sessionLogStrings';
@@ -160,17 +158,7 @@ export const LinkedGithubWork: React.FC<{ log: SessionLog; row: SessionLogRow }>
               <ul className="session-log-github-items flex flex-col gap-2">
                 {row.github.map((item) => (
                   <li key={item.url} className="session-log-github-item flex items-center gap-2">
-                    {item.isPR ? (
-                      <GitPullRequest
-                        aria-label={text.githubPR}
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                    ) : (
-                      <CircleDotIcon
-                        aria-label={text.githubIssue}
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                    )}
+                    <GithubWorkIcon isPR={item.isPR} />
                     <a
                       href={item.url}
                       target="_blank"

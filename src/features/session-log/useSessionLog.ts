@@ -1,13 +1,24 @@
 /**
- * One period's time log as the views need it (#981): loads the period from the
- * server, keeps the typed shares, and works out each ticket's minutes, the
+ * One log as the views need it (#981), a session period's or, for Send time to
+ * Redmine after clock-out, a day's: loads it from the server, keeps the typed shares, and works out each ticket's minutes, the
  * total and what blocks saving. Sliding a share rebalances the others so the
  * tickets always add up to the budget. The server checks every save again.
  */
 import { useCallback, useEffect, useState } from 'react';
 
-import { timeLogApi, type TimeLogEntry, type TimeLogPeriod } from '../../lib/api';
+import {
+  timeLogApi,
+  type TimeLogEntry,
+  type TimeLogPeriod,
+  type TimeLogSendChoice,
+} from '../../lib/api';
 import { formatHmm, parseDuration, rebalance } from './durations';
+
+/** Which log: one period of a clock session, or a day's clocked-out sessions. */
+export type LogRef = { clockEventId: string; cutAt: number | null } | { date: string };
+
+const load = (ref: LogRef) =>
+  'date' in ref ? timeLogApi.forDay(ref.date) : timeLogApi.forPeriod(ref);
 
 /** Each ticket's typed share, by ticket key. */
 type Typed = Record<string, string>;
@@ -32,7 +43,9 @@ function readTyped(typed: string) {
   return { invalid, minutes: invalid || parsed === null ? 0 : parsed };
 }
 
-export function useSessionLog(clockEventId: string | null, cutAt: number | null = null) {
+export function useSessionLog(ref: LogRef | null) {
+  // The ref by value, so a new object for the same log doesn't read it again.
+  const refKey = ref && JSON.stringify(ref);
   const [period, setPeriod] = useState<TimeLogPeriod | null>(null);
   const [typed, setTyped] = useState<Typed>({});
   const [githubTyped, setGithubTyped] = useState<GithubTyped>({});
@@ -42,10 +55,9 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
   const reload = useCallback(() => setReads((n) => n + 1), []);
 
   useEffect(() => {
-    if (!clockEventId) return setPeriod(null);
+    if (!refKey) return setPeriod(null);
     let cancelled = false;
-    timeLogApi
-      .forPeriod({ clockEventId, cutAt })
+    load(JSON.parse(refKey) as LogRef)
       .then((loaded) => {
         if (cancelled) return;
         setPeriod(loaded);
@@ -57,7 +69,7 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
     return () => {
       cancelled = true;
     };
-  }, [clockEventId, cutAt, reads]);
+  }, [refKey, reads]);
 
   const budget = period?.budget ?? 0;
   const rows = (period?.tickets ?? []).map((ticket, index) => {
@@ -121,12 +133,13 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
       .map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
 
+  /** Saves a period's split (the GitHub card); a day is only ever sent. */
   const save = async () => {
-    if (!period) return;
+    if (!period?.clockEventId) return;
     setSaving(true);
     try {
       const { savedAt } = await timeLogApi.save(
-        { clockEventId: period.clockEventId, cutAt },
+        { clockEventId: period.clockEventId, cutAt: period.cutAt },
         entries,
       );
       setPeriod({ ...period, entries, savedAt });
@@ -153,6 +166,15 @@ export function useSessionLog(clockEventId: string | null, cutAt: number | null 
     commitTyped,
     splitEvenly: () => setShares(rows.map((row) => row.evenMinutes)),
     save,
+    /** Irreversible: sends the split to Redmine, with what was chosen per entry. */
+    sendToRedmine: (sends: TimeLogSendChoice[]) =>
+      period?.date
+        ? timeLogApi.sendDay(period.date, entries, sends)
+        : timeLogApi.send(
+            { clockEventId: period!.clockEventId!, cutAt: period!.cutAt },
+            entries,
+            sends,
+          ),
     reload,
   };
 }

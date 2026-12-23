@@ -1287,6 +1287,16 @@ Meteor.startup(async () => {
     },
   });
 
+  Wormhole.expose('tickets.githubWork', {
+    description:
+      "The open GitHub pull requests and issues a ticket links to, in its own description and its Redmine issue's",
+    inputSchema: {
+      type: 'object',
+      properties: { ticketId: { type: 'string' } },
+      required: ['ticketId'],
+    },
+  });
+
   Wormhole.expose('tickets.delete', {
     description: 'Soft-delete a ticket (sets status to deleted)',
     inputSchema: {
@@ -1822,30 +1832,55 @@ Meteor.startup(async () => {
     },
   });
 
+  const timeLogSends = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        comment: { type: 'string' },
+        activityId: { type: 'integer' },
+        billable: {},
+        billableValue: {},
+      },
+      required: ['key'],
+    },
+  };
+
   Wormhole.expose('timeLog.send', {
     description:
       "Send a period's entries to Redmine: one entry per ticket with minutes and an issue, under the activity, comment and Billable value confirmed for it. Irreversible; retrying sends only what failed",
     inputSchema: {
       ...periodInput,
-      properties: {
-        ...periodInput.properties,
-        entries: timeLogEntries,
-        sends: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              key: { type: 'string' },
-              comment: { type: 'string' },
-              activityId: { type: 'integer' },
-              billable: {},
-              billableValue: {},
-            },
-            required: ['key'],
-          },
-        },
-      },
+      properties: { ...periodInput.properties, entries: timeLogEntries, sends: timeLogSends },
       required: ['clockEventId'],
+    },
+  });
+
+  const dayInput = {
+    type: 'object',
+    properties: { date: { type: 'string', description: 'The day, YYYY-MM-DD' } },
+    required: ['date'],
+  };
+
+  Wormhole.expose('timeLog.days', {
+    description:
+      "The days with the caller's clocked-out time not sent to Redmine yet (last week), oldest first",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('timeLog.forDay', {
+    description:
+      "One day's clocked-out sessions not sent to Redmine yet, as one log: tickets merged, budgets added up",
+    inputSchema: dayInput,
+  });
+
+  Wormhole.expose('timeLog.sendDay', {
+    description:
+      "Send a day's clocked-out sessions to Redmine: one entry per ticket for the day. Irreversible; retrying sends only what failed",
+    inputSchema: {
+      ...dayInput,
+      properties: { ...dayInput.properties, entries: timeLogEntries, sends: timeLogSends },
     },
   });
 

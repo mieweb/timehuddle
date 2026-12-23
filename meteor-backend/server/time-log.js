@@ -18,6 +18,14 @@
  * The Redmine entries a send created are ledger rows (redmine-time-sync.js)
  * carrying this row's `_id` as `timeLogId`.
  *
+ * A **day** is how clocked-out sessions go to Redmine: every session of the
+ * day not sent yet, its tickets merged and its budgets added up, sent as one
+ * entry per ticket. Mid-session sends stay one period. A day send is one
+ * `timelogdays` row, whose `_id` its ledger rows carry as `timeLogId`:
+ *   userId, date, clockEventIds  the day and the sessions it covers, oldest first
+ *   entries, savedAt, sendStartedAt, sentToRedmineAt, createdAt  as above; the
+ *                    row is written when the send starts
+ *
  * Titles, budgets, defaults and timer totals are worked out at read time, never
  * stored. Every time written here is the server's, read once per call.
  */
@@ -27,6 +35,7 @@ import { MongoInternals } from 'meteor/mongo';
 import { requireIdentity } from './auth-bridge';
 import { findBreaksForEvent } from './clock-core';
 import { isValidId, rawDb } from './collections';
+import { linkedGithubWork } from './github-work';
 import { findRedmineAccount } from './redmine-account';
 import { issueDetails, roundingStepByShift } from './redmine';
 import { onDefaultRedmine } from './redmine-client';
@@ -37,8 +46,9 @@ import {
   earlierSends,
   entriesProblem,
   evenSplit,
-  githubWork,
+  mergeTickets,
   periodBounds,
+  periodDay,
   periodBudget,
   periodTickets,
   sentMinutesBefore,
@@ -48,6 +58,7 @@ import {
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
 export const timeLogs = () => rawDb().collection('timelogs');
+export const timeLogDays = () => rawDb().collection('timelogdays');
 const clockEvents = () => rawDb().collection('clockevents');
 const timers = () => rawDb().collection('timers');
 const workItems = () => rawDb().collection('workitems');
@@ -61,6 +72,10 @@ const ERRORS = {
   'over-budget': 'The tickets add up to more than the session.',
   'bad-request': 'entries must be a list.',
 };
+
+/** How far back clocked-out sessions are offered for sending by day. */
+const UNSENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const toObjectIds = (ids) => [...new Set(ids)].filter(isValidId).map((id) => new ObjectId(id));
 
@@ -93,17 +108,38 @@ async function keysByWorkItem(workItemIds) {
   );
 }
 
-/** The GitHub work linked in each TimeHuddle ticket's description, by key. */
-async function githubByKey(keys) {
+/**
+ * The open GitHub work each ticket links to, by key: from a TimeHuddle
+ * ticket's description and the Redmine issue it is linked to, or from a
+ * Redmine issue's own description (`github-work.js`).
+ */
+async function githubByKey(userId, keys) {
   const huddleIds = keys
     .filter((key) => key.startsWith(`${HUDDLE}:`))
     .map((key) => key.slice(HUDDLE.length + 1));
-  if (!huddleIds.length) return new Map();
-  const rows = await tickets()
-    .find({ _id: { $in: toObjectIds(huddleIds) } }, { projection: { description: 1 } })
-    .toArray();
-  return new Map(
-    rows.map((row) => [refKey(HUDDLE, row._id.toHexString()), githubWork([row.description])]),
+  const rows = huddleIds.length
+    ? await tickets()
+        .find(
+          { _id: { $in: toObjectIds(huddleIds) } },
+          { projection: { description: 1, linkedIssue: 1 } },
+        )
+        .toArray()
+    : [];
+  const byKey = new Map(rows.map((row) => [refKey(HUDDLE, row._id.toHexString()), row]));
+  return linkedGithubWork(
+    userId,
+    keys.map((key) => {
+      if (key.startsWith(`${REDMINE}:`)) {
+        return { key, redmineIssue: { id: key.slice(REDMINE.length + 1) } };
+      }
+      const row = byKey.get(key);
+      const linked = row?.linkedIssue?.source === REDMINE ? row.linkedIssue : null;
+      return {
+        key,
+        description: row?.description ?? null,
+        redmineIssue: linked ? { id: linked.id, host: linked.host ?? null } : null,
+      };
+    }),
   );
 }
 
@@ -184,7 +220,9 @@ function redmineIssueOf(ticket, account) {
   const [source, ...id] = ticket.key.split(':');
   if (source === REDMINE) return id.join(':');
   // A link names an issue on the deployment's own Redmine (see `redmineStampFor`).
-  return ticket.redmineIssueId && onDefaultRedmine(account) ? ticket.redmineIssueId : null;
+  return ticket.redmineIssueId && account && onDefaultRedmine(account)
+    ? ticket.redmineIssueId
+    : null;
 }
 
 /**
@@ -242,7 +280,7 @@ const cleanEntries = (entries) =>
  * @returns the period's row as written
  */
 export async function writeEntries(userId, period, entries, fields) {
-  if (period.row?.sendStartedAt != null) {
+  if (period.row?.sendStartedAt != null || (await sentByDay(userId, period))) {
     throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
   }
   const problem = entriesProblem(entries, {
@@ -260,9 +298,169 @@ export async function writeEntries(userId, period, entries, fields) {
   );
 }
 
+/** Whether a session's final period went with its day (a day send covers it). */
+async function sentByDay(userId, period) {
+  if (period.cutAt != null) return false;
+  return (await timeLogDays().countDocuments({ userId, clockEventIds: period.clockEventId })) > 0;
+}
+
+/**
+ * The caller's clocked-out periods not sent yet, from sessions ended in the
+ * last week, oldest first, each with its `date`. A session a day send covers,
+ * or whose final period was sent on its own, is left out, and so is a period
+ * with no Redmine ticket: nothing of it would go.
+ */
+async function unsentPeriods(userId, now) {
+  const sessions = await clockEvents()
+    .find({ userId, endTime: { $gte: now - UNSENT_WINDOW_MS } }, { projection: { _id: 1 } })
+    .toArray();
+  const ids = sessions.map((session) => session._id.toHexString());
+  const [sentAlone, days] = await Promise.all([
+    timeLogs()
+      .find(
+        { userId, clockEventId: { $in: ids }, cutAt: null, sendStartedAt: { $ne: null } },
+        { projection: { clockEventId: 1 } },
+      )
+      .toArray(),
+    timeLogDays()
+      .find({ userId, clockEventIds: { $in: ids } }, { projection: { clockEventIds: 1 } })
+      .toArray(),
+  ]);
+  const sent = new Set([
+    ...sentAlone.map((row) => row.clockEventId),
+    ...days.flatMap((day) => day.clockEventIds),
+  ]);
+  const periods = await Promise.all(
+    ids.filter((id) => !sent.has(id)).map((id) => loadPeriod(userId, id, null)),
+  );
+  return periods
+    .filter((period) => period.worked.some((ticket) => redmineIssueOf(ticket, period.account)))
+    .map((period) => ({ ...period, date: periodDay(period.worked) }))
+    .sort((a, b) => a.bounds.start - b.bounds.start);
+}
+
+/**
+ * The days with clocked-out time not sent yet, oldest first: `{date, sessions}`.
+ * A day whose send started and didn't finish stands for its date until it does.
+ */
+async function unsentDays(userId, now) {
+  const [started, periods] = await Promise.all([
+    timeLogDays().find({ userId, sentToRedmineAt: null }).toArray(),
+    unsentPeriods(userId, now),
+  ]);
+  const byDate = new Map(started.map((day) => [day.date, day.clockEventIds.length]));
+  for (const period of periods) {
+    if (!started.some((day) => day.date === period.date)) {
+      byDate.set(period.date, (byDate.get(period.date) ?? 0) + 1);
+    }
+  }
+  return [...byDate]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, sessions]) => ({ date, sessions }));
+}
+
+/**
+ * Everything about one day: its periods, their tickets merged and budgets
+ * added up, and its `timelogdays` row once a send started. That row's
+ * sessions are the day until it finishes; before it, the day's unsent periods.
+ */
+export async function loadDay(userId, date, now) {
+  if (typeof date !== 'string' || !DATE.test(date)) {
+    throw new Meteor.Error('bad-request', 'date must be a day');
+  }
+  const row = await timeLogDays().findOne({ userId, date, sentToRedmineAt: null });
+  const periods = row
+    ? await Promise.all(row.clockEventIds.map((id) => loadPeriod(userId, id, null)))
+    : (await unsentPeriods(userId, now)).filter((period) => period.date === date);
+  if (!periods.length) throw new Meteor.Error('not-found', 'Nothing left to send for that day');
+  return {
+    date,
+    row,
+    periods,
+    worked: mergeTickets(periods.map((period) => period.worked)),
+    budget: periods.reduce((sum, period) => sum + period.budget, 0),
+    account: periods[0].account,
+  };
+}
+
+/**
+ * Starts a day's send: checks the entries against the day and writes its row,
+ * frozen from now. Runs under the push lock, so a day is only started once.
+ * @returns the row as written
+ */
+export async function startDaySend(userId, day, entries, now) {
+  const problem = entriesProblem(entries, {
+    keys: day.worked.map((ticket) => ticket.key),
+    budget: day.budget,
+  });
+  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  const row = {
+    userId,
+    date: day.date,
+    clockEventIds: day.periods.map((period) => period.clockEventId),
+    entries: cleanEntries(entries),
+    savedAt: now,
+    sendStartedAt: now,
+    sentToRedmineAt: null,
+    createdAt: now,
+  };
+  const { insertedId } = await timeLogDays().insertOne(row);
+  return { ...row, _id: insertedId };
+}
+
+/**
+ * What the views show of a log, a period's or a day's: the interface, the
+ * tickets with their titles, timer time, linked GitHub work, even share and
+ * Redmine entry, and the entries as saved or split evenly.
+ */
+async function logView(userId, { worked, budget, row, account }) {
+  const keys = worked.map((ticket) => ticket.key);
+  const even = evenSplit(budget, worked.length);
+  const entries = entriesOf(row, worked, even);
+  const [display, github, redmine, sent] = await Promise.all([
+    resolveTicketRefs(
+      userId,
+      keys.map((key) => {
+        const [source, ...id] = key.split(':');
+        return { source, ticketId: id.join(':') };
+      }),
+    ),
+    // Only the Redmine prompt lists them; the GitHub card has no sub-rows.
+    account ? githubByKey(userId, keys) : new Map(),
+    account ? redmineRowsFor(userId, account, worked, entries) : new Map(),
+    sentKeys(row?._id.toHexString()),
+  ]);
+  return {
+    interface: account ? 'redmine' : 'github',
+    budget,
+    tickets: worked.map((ticket, i) => ({
+      key: ticket.key,
+      timerSeconds: ticket.timerSeconds,
+      evenMinutes: even[i],
+      title: display.get(ticket.key)?.title ?? null,
+      url: display.get(ticket.key)?.url ?? null,
+      github: github.get(ticket.key) ?? [],
+      redmine: redmine.get(ticket.key) ?? null,
+      sent: sent.has(ticket.key),
+    })),
+    entries,
+    savedAt: row?.savedAt ?? null,
+    sendStartedAt: row?.sendStartedAt ?? null,
+    sentToRedmineAt: row?.sentToRedmineAt ?? null,
+  };
+}
+
+const periodWorkedMinutes = ({ bounds, breaks }) =>
+  wholeMinutes(workedSeconds(bounds.start, bounds.end, breaks));
+const sessionWorkedMinutes = ({ session, bounds, breaks }) =>
+  wholeMinutes(workedSeconds(session.startTime, bounds.end, breaks));
+const sumOf = (periods, minutesOf) => periods.reduce((sum, period) => sum + minutesOf(period), 0);
+
 Meteor.startup(async () => {
   try {
     await timeLogs().createIndex({ userId: 1, clockEventId: 1, cutAt: 1 }, { unique: true });
+    await timeLogDays().createIndex({ userId: 1, date: 1 });
+    await timeLogDays().createIndex({ userId: 1, clockEventIds: 1 });
   } catch (error) {
     console.error('[time-log] failed to create indexes:', error);
   }
@@ -279,50 +477,51 @@ Meteor.methods({
   async 'timeLog.forPeriod'({ clockEventId, cutAt = null } = {}) {
     const { userId } = await requireIdentity(this);
     const period = await loadPeriod(userId, clockEventId, cutAt);
-    const { session, logs, row, bounds, breaks, worked, step, sentMinutes, budget, account } =
-      period;
-    const keys = worked.map((ticket) => ticket.key);
-    const even = evenSplit(budget, worked.length);
-    const entries = entriesOf(row, worked, even);
-    const [display, github, redmine, sent] = await Promise.all([
-      resolveTicketRefs(
-        userId,
-        keys.map((key) => {
-          const [source, ...id] = key.split(':');
-          return { source, ticketId: id.join(':') };
-        }),
-      ),
-      githubByKey(keys),
-      account ? redmineRowsFor(userId, account, worked, entries) : new Map(),
-      sentKeys(row?._id.toHexString()),
-    ]);
+    const { logs, bounds, step, sentMinutes } = period;
     return {
       clockEventId,
       cutAt: period.cutAt,
       start: bounds.start,
       end: bounds.end,
       final: bounds.final,
-      interface: account ? 'redmine' : 'github',
       step: step ?? null,
-      workedMinutes: wholeMinutes(workedSeconds(bounds.start, bounds.end, breaks)),
-      sessionWorkedMinutes: wholeMinutes(workedSeconds(session.startTime, bounds.end, breaks)),
+      workedMinutes: periodWorkedMinutes(period),
+      sessionWorkedMinutes: sessionWorkedMinutes(period),
       sentMinutes,
-      budget,
       earlierSends: earlierSends(logs, bounds.start),
-      tickets: worked.map((ticket, i) => ({
-        key: ticket.key,
-        timerSeconds: ticket.timerSeconds,
-        evenMinutes: even[i],
-        title: display.get(ticket.key)?.title ?? null,
-        url: display.get(ticket.key)?.url ?? null,
-        github: github.get(ticket.key) ?? [],
-        redmine: redmine.get(ticket.key) ?? null,
-        sent: sent.has(ticket.key),
-      })),
-      entries,
-      savedAt: row?.savedAt ?? null,
-      sendStartedAt: row?.sendStartedAt ?? null,
-      sentToRedmineAt: row?.sentToRedmineAt ?? null,
+      ...(await logView(userId, period)),
+    };
+  },
+
+  /** The days with clocked-out time not sent to Redmine yet, oldest first. */
+  async 'timeLog.days'() {
+    const { userId } = await requireIdentity(this);
+    if (!(await findRedmineAccount(userId))) return { days: [] };
+    return { days: await unsentDays(userId, Date.now()) };
+  },
+
+  /**
+   * One day's clocked-out sessions as one log for the Send time to Redmine
+   * prompt: `timeLog.forPeriod`'s shape, its minutes the sessions' added up.
+   */
+  async 'timeLog.forDay'({ date } = {}) {
+    const { userId } = await requireIdentity(this);
+    const day = await loadDay(userId, date, Date.now());
+    const { periods } = day;
+    return {
+      date,
+      sessions: periods.length,
+      clockEventId: null,
+      cutAt: null,
+      start: periods[0].bounds.start,
+      end: periods.at(-1).bounds.end,
+      final: true,
+      step: periods[0].step ?? null,
+      workedMinutes: sumOf(periods, periodWorkedMinutes),
+      sessionWorkedMinutes: sumOf(periods, sessionWorkedMinutes),
+      sentMinutes: sumOf(periods, (period) => period.sentMinutes),
+      earlierSends: periods.flatMap((period) => earlierSends(period.logs, period.bounds.start)),
+      ...(await logView(userId, day)),
     };
   },
 

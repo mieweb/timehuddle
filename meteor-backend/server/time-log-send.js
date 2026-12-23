@@ -12,6 +12,9 @@
  *
  * The first send freezes the entries (`sendStartedAt`). Anything that fails
  * stays unsent and is retried by sending again, which skips what already went.
+ *
+ * A mid-session send goes by period (`timeLog.send`); clocked-out sessions go
+ * by day (`timeLog.sendDay`), one entry per ticket for the whole day.
  */
 import { Meteor } from 'meteor/meteor';
 
@@ -28,7 +31,16 @@ import {
 } from './redmine';
 import { requireRedmineAccount } from './redmine-account';
 import { bustUserCaches } from './redmine-cache';
-import { loadPeriod, redmineRowsFor, sentKeys, timeLogs, writeEntries } from './time-log';
+import {
+  loadDay,
+  loadPeriod,
+  redmineRowsFor,
+  sentKeys,
+  startDaySend,
+  timeLogDays,
+  timeLogs,
+  writeEntries,
+} from './time-log';
 
 /** What the user confirmed for each ticket, by key, checked before anything is sent. */
 function requireChoices(sends) {
@@ -53,22 +65,72 @@ function requireChoices(sends) {
 
 /**
  * The ticket-days the push dialog (or the prompt when a timer stopped) sent
- * after the session started, as `issueId|date`: they may hold this session's
- * time already.
+ * after `since` (the first session's start), as `issueId|date`: they may hold
+ * this log's time already.
  */
-async function sentOutsideLog(userId, session, rows) {
+async function sentOutsideLog(userId, since, rows) {
   if (!rows.length) return new Set();
   const found = await RedmineTimeSyncs.find(
     {
       userId,
       timeLogId: { $exists: false },
       redmineTimeEntryId: { $type: 'number' },
-      lastAttemptAt: { $gte: new Date(session.startTime) },
+      lastAttemptAt: { $gte: new Date(since) },
       $or: rows.map((row) => ({ ticketId: row.ticketId, date: row.date })),
     },
     { fields: { ticketId: 1, date: 1 } },
   ).fetchAsync();
   return new Set(found.map((row) => `${row.ticketId}|${row.date}`));
+}
+
+/**
+ * Sends a frozen log's entries not sent yet, one Redmine entry per ticket with
+ * minutes and an issue, each through `sendRow` into the ledger under the log's
+ * `_id`. Run under the push lock.
+ * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
+ *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
+ */
+async function sendLog(userId, account, stillHeld, { log, worked, since, choices }) {
+  const timeLogId = log._id.toHexString();
+  const sent = await sentKeys(timeLogId);
+  const rows = await redmineRowsFor(
+    userId,
+    account,
+    worked,
+    log.entries.filter((entry) => entry.minutes > 0 && !sent.has(entry.key)),
+  );
+  const elsewhere = await sentOutsideLog(userId, since, [...rows.values()]);
+
+  const results = [];
+  for (const [key, row] of rows) {
+    if (elsewhere.has(`${row.ticketId}|${row.date}`)) {
+      results.push({
+        key,
+        ticketId: row.ticketId,
+        date: row.date,
+        ok: false,
+        reason: 'sent-from-panel',
+      });
+      continue;
+    }
+    const ticket = worked.find((each) => each.key === key);
+    const outcome = await sendRow(
+      userId,
+      account,
+      row,
+      stillHeld,
+      choices.get(key) ?? { comment: '' },
+      { timeLogId, ticketKey: key, otherDays: ticket.days.slice(1) },
+    );
+    results.push({ key, ...outcome });
+  }
+
+  // Done once every entry went (an entry that exists but read back wrong
+  // went too) or can't go from here because the dialog sent its time.
+  const left = results.some(
+    (result) => !result.ok && result.entryId == null && result.reason !== 'sent-from-panel',
+  );
+  return { results, sentToRedmineAt: left ? null : Date.now() };
 }
 
 Meteor.methods({
@@ -97,50 +159,46 @@ Meteor.methods({
           ? period.row
           : await writeEntries(userId, period, entries, { savedAt: now, sendStartedAt: now });
 
-      const timeLogId = log._id.toHexString();
-      const sent = await sentKeys(timeLogId);
-      const rows = await redmineRowsFor(
-        userId,
-        account,
-        period.worked,
-        log.entries.filter((entry) => entry.minutes > 0 && !sent.has(entry.key)),
-      );
-      const elsewhere = await sentOutsideLog(userId, period.session, [...rows.values()]);
-
-      const results = [];
-      for (const [key, row] of rows) {
-        if (elsewhere.has(`${row.ticketId}|${row.date}`)) {
-          results.push({
-            key,
-            ticketId: row.ticketId,
-            date: row.date,
-            ok: false,
-            reason: 'sent-from-panel',
-          });
-          continue;
-        }
-        const ticket = period.worked.find((each) => each.key === key);
-        const outcome = await sendRow(
-          userId,
-          account,
-          row,
-          stillHeld,
-          choices.get(key) ?? { comment: '' },
-          { timeLogId, ticketKey: key, otherDays: ticket.days.slice(1) },
-        );
-        results.push({ key, ...outcome });
-      }
-
-      // Done once every entry went (an entry that exists but read back wrong
-      // went too) or can't go from here because the dialog sent its time.
-      const left = results.some(
-        (result) => !result.ok && result.entryId == null && result.reason !== 'sent-from-panel',
-      );
-      const sentToRedmineAt = left ? null : Date.now();
+      const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
+        log,
+        worked: period.worked,
+        since: period.session.startTime,
+        choices,
+      });
       if (sentToRedmineAt) {
         await timeLogs().updateOne({ _id: log._id }, { $set: { sentToRedmineAt } });
       }
       // Logged time is one of the relevant list's signals.
+      bustUserCaches(userId);
+      return { results, sentToRedmineAt };
+    });
+  },
+
+  /**
+   * Send a day's clocked-out sessions to Redmine: one entry per ticket for the
+   * day, `entries` and `sends` as for `timeLog.send`. The first send writes
+   * the day's row and freezes its entries; sending again retries what failed.
+   * @returns {{results: object[], sentToRedmineAt: number|null}}
+   */
+  async 'timeLog.sendDay'({ date, entries, sends = [] } = {}) {
+    const { userId } = await requireIdentity(this);
+    enforceRedmineLimit(accountLimiter, userId);
+    const choices = requireChoices(sends);
+    const account = await requireRedmineAccount(userId);
+
+    return withPushLock(userId, async (stillHeld) => {
+      const now = Date.now();
+      const day = await loadDay(userId, date, now);
+      const log = day.row ?? (await startDaySend(userId, day, entries, now));
+      const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
+        log,
+        worked: day.worked,
+        since: Math.min(...day.periods.map((period) => period.session.startTime)),
+        choices,
+      });
+      if (sentToRedmineAt) {
+        await timeLogDays().updateOne({ _id: log._id }, { $set: { sentToRedmineAt } });
+      }
       bustUserCaches(userId);
       return { results, sentToRedmineAt };
     });

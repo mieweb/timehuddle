@@ -1337,6 +1337,9 @@ export const ticketApi = {
   /** The lock plus the caller's time figures, for a dialog about to change the link. */
   linkStatus: (id: string) =>
     wormholeCall<TicketLinkStatus>('tickets.linkStatus', { ticketId: id }),
+  /** The open GitHub pull requests and issues in the ticket's and its Redmine issue's descriptions. */
+  githubWork: (id: string) =>
+    wormholeCall<{ items: GithubWorkItem[] }>('tickets.githubWork', { ticketId: id }),
 };
 
 // ─── Huddle API ───────────────────────────────────────────────────────────────
@@ -3518,9 +3521,13 @@ export interface TimeLogEntry {
  * last send) to clock-out, or to a "Send time so far" cut.
  */
 export interface TimeLogPeriod {
-  clockEventId: string;
+  /** null for a day (`timeLog.forDay`), which covers several sessions. */
+  clockEventId: string | null;
   /** null for the final period (up to clock-out). */
   cutAt: number | null;
+  /** A day's date (YYYY-MM-DD) and how many sessions it covers; a period has neither. */
+  date?: string;
+  sessions?: number;
   start: number;
   end: number;
   final: boolean;
@@ -3566,6 +3573,17 @@ export interface TimeLogSendChoice {
 
 type PeriodRef = { clockEventId: string; cutAt?: number | null };
 
+/** A day with clocked-out time not sent to Redmine yet. */
+export interface UnsentTimeLogDay {
+  date: string;
+  sessions: number;
+}
+
+type TimeLogSendResult = {
+  results: (RedmineTimeEntryPushOutcome & { key: string; activityName?: string })[];
+  sentToRedmineAt: number | null;
+};
+
 export const timeLogApi = {
   forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
   save: (ref: PeriodRef, entries: TimeLogEntry[]): Promise<{ savedAt: number }> =>
@@ -3584,10 +3602,17 @@ export const timeLogApi = {
     ref: PeriodRef,
     entries: TimeLogEntry[],
     sends: TimeLogSendChoice[],
-  ): Promise<{
-    results: (RedmineTimeEntryPushOutcome & { key: string; activityName?: string })[];
-    sentToRedmineAt: number | null;
-  }> => wormholeCall('timeLog.send', { ...ref, entries, sends }),
+  ): Promise<TimeLogSendResult> => wormholeCall('timeLog.send', { ...ref, entries, sends }),
+  /** The days with clocked-out time not sent to Redmine yet, oldest first. */
+  days: (): Promise<{ days: UnsentTimeLogDay[] }> => wormholeCall('timeLog.days', {}),
+  /** One day's clocked-out sessions as one log: tickets merged, budgets added up. */
+  forDay: (date: string): Promise<TimeLogPeriod> => wormholeCall('timeLog.forDay', { date }),
+  /** Irreversible: one Redmine entry per ticket for the day. Retrying sends what failed. */
+  sendDay: (
+    date: string,
+    entries: TimeLogEntry[],
+    sends: TimeLogSendChoice[],
+  ): Promise<TimeLogSendResult> => wormholeCall('timeLog.sendDay', { date, entries, sends }),
 };
 
 export const redmineApi = {

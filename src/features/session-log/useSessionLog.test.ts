@@ -5,11 +5,21 @@ import type { TimeLogPeriod } from '../../lib/api';
 import { useSessionLog } from './useSessionLog';
 
 const forPeriod = vi.fn<() => Promise<TimeLogPeriod>>();
-vi.mock('../../lib/api', () => ({ timeLogApi: { forPeriod: () => forPeriod() } }));
+const forDay = vi.fn<(date: string) => Promise<TimeLogPeriod>>();
+const sendDay = vi.fn();
+vi.mock('../../lib/api', () => ({
+  timeLogApi: {
+    forPeriod: () => forPeriod(),
+    forDay: (date: string) => forDay(date),
+    sendDay: (...args: unknown[]) => sendDay(...args),
+  },
+}));
 
 afterEach(() => {
   cleanup();
   forPeriod.mockReset();
+  forDay.mockReset();
+  sendDay.mockReset();
 });
 
 const PR = { url: 'https://github.com/o/r/pull/7', label: 'o/r#7', isPR: true };
@@ -50,7 +60,7 @@ function period(github: TimeLogPeriod['entries'][number]['github'] = []): TimeLo
 
 async function load(github?: TimeLogPeriod['entries'][number]['github']) {
   forPeriod.mockResolvedValue(period(github));
-  const hook = renderHook(() => useSessionLog('clock-1'));
+  const hook = renderHook(() => useSessionLog({ clockEventId: 'clock-1', cutAt: null }));
   await waitFor(() => expect(hook.result.current.rows).toHaveLength(1));
   return hook;
 }
@@ -98,5 +108,27 @@ describe('useSessionLog linked GitHub work', () => {
 
     expect(result.current.rows[0].githubInvalid).toBe(true);
     expect(result.current.blocked).toBe(true);
+  });
+});
+
+describe('useSessionLog for a day', () => {
+  it('loads the day and sends it as a day', async () => {
+    forDay.mockResolvedValue({
+      ...period(),
+      clockEventId: null,
+      date: '2026-12-21',
+      sessions: 2,
+    });
+    sendDay.mockResolvedValue({ results: [], sentToRedmineAt: 1 });
+    const { result } = renderHook(() => useSessionLog({ date: '2026-12-21' }));
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    expect(forDay).toHaveBeenCalledWith('2026-12-21');
+
+    await act(() => result.current.sendToRedmine([{ key: 'huddle:a' }]));
+    expect(sendDay).toHaveBeenCalledWith(
+      '2026-12-21',
+      [{ key: 'huddle:a', minutes: 90, github: [] }],
+      [{ key: 'huddle:a' }],
+    );
   });
 });
