@@ -131,24 +131,67 @@ async function startTimer(userId, entry, now, discardSessionId) {
   const shift = await requireActiveShift(userId);
   const workItemId = entry._id.toHexString();
   const parallel = await parallelTimersIn(shift);
+  const insert = async () =>
+    Timers.insertAsync({
+      workItemId,
+      userId,
+      clockEventId: shift._id.toHexString(),
+      date: entry.date,
+      startTime: now,
+      endTime: null,
+      createdAt: new Date(now),
+      ...(await redmineStampFor(entry)),
+    });
   if (parallel) {
-    const running = await runningOnTicket(userId, entry);
-    if (running) return { started: running, previous: null, update: null };
+    // Two devices starting the same ticket at once: the second waits for the
+    // first and gets its running timer back, rather than a second one.
+    const result = await withTicketStartLock(userId, entry, async () => {
+      const running = await runningOnTicket(userId, entry);
+      return running ? { running } : { sessionId: await insert() };
+    });
+    if (result.running) return { started: result.running, previous: null, update: null };
+    const started = await Timers.findOneAsync(result.sessionId);
+    const update = await announceStart(userId, started, null, discardSessionId);
+    return { started, previous: null, update };
   }
-  const previous = parallel ? null : ((await closeAllForUser(userId, now))[0] ?? null);
-  const sessionId = await Timers.insertAsync({
-    workItemId,
-    userId,
-    clockEventId: shift._id.toHexString(),
-    date: entry.date,
-    startTime: now,
-    endTime: null,
-    createdAt: new Date(now),
-    ...(await redmineStampFor(entry)),
-  });
-  const started = await Timers.findOneAsync(sessionId);
+  const previous = (await closeAllForUser(userId, now))[0] ?? null;
+  const started = await Timers.findOneAsync(await insert());
   const update = await announceStart(userId, started, previous, discardSessionId);
   return { started, previous, update };
+}
+
+const timerStartLocks = () => rawDb().collection('timerstartlocks');
+/** A start lock older than this was left by a crash, and is taken over. */
+const START_LOCK_STALE_MS = 10_000;
+const START_LOCK_WAIT_MS = 100;
+const START_LOCK_TRIES = 50;
+
+/**
+ * Runs `work` holding the caller's lock on `entry`'s ticket (any day's work
+ * item for it), across server instances: a row in `timerstartlocks` whose
+ * unique `_id` is the user and ticket. A second start waits for the first.
+ */
+async function withTicketStartLock(userId, entry, work) {
+  const _id = `${userId}|${entry.source || 'huddle'}|${entry.ticketId}`;
+  for (let tries = 0; ; tries += 1) {
+    try {
+      await timerStartLocks().insertOne({ _id, at: new Date() });
+      break;
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const stale = new Date(Date.now() - START_LOCK_STALE_MS);
+      await timerStartLocks().deleteOne({ _id, at: { $lt: stale } });
+      if (tries >= START_LOCK_TRIES) {
+        throw new Meteor.Error('start-in-progress', 'This ticket is already starting. Try again.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, START_LOCK_WAIT_MS));
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await timerStartLocks().deleteOne({ _id });
+  }
 }
 
 /**

@@ -139,6 +139,15 @@ describe('parallel timers on', () => {
     expect((await running()).sessions).toEqual([]);
   });
 
+  it('gives back one timer when two devices start the same ticket at once', async () => {
+    await setParallel(true);
+    expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
+    const [first, second] = await Promise.all([start(ticketIds[1]), start(ticketIds[1])]);
+    expect(first.id).toBe(second.id);
+    expect((await running()).sessions.map((s) => s.id)).toEqual([first.id]);
+    expect((await wormhole('clock.stop', { teamId }, jwt)).ok).toBe(true);
+  });
+
   it('gives back a ticket’s timer still running from an earlier day', async () => {
     await setParallel(true);
     expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);

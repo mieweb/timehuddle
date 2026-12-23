@@ -509,6 +509,24 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect(preview.result.rows.map((row) => row.ticketId)).not.toContain('942');
   });
 
+  it('covers a worked ticket left out of the entries as given no minutes', async () => {
+    const day4 = dateOf(4);
+    await session(
+      atDay(4, 11, 0),
+      atDay(4, 12, 0),
+      [
+        ['redmine:943', atDay(4, 11, 0), atDay(4, 12, 0)],
+        ['redmine:944', atDay(4, 11, 0), atDay(4, 12, 0)],
+      ],
+      day4,
+    );
+    const res = await sendDay(day4, [{ key: 'redmine:943', minutes: 60, github: [] }]);
+    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => c.issue_id)).toEqual([943]);
+    const [covered] = await ledger({ ticketId: '944' });
+    expect(covered).toMatchObject({ syncedSeconds: 3600, coveredAt: expect.any(Date) });
+  });
+
   it('splits a ticket worked across midnight into an entry per day', async () => {
     const [before, after] = [dateOf(6), dateOf(5)];
     await session(

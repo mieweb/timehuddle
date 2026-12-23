@@ -299,14 +299,17 @@ function redmineIssueOf(ticket, account) {
  * A log's Redmine tickets by day, as they are sent: each ticket's minutes
  * shared across the days it ran on (`splitByDays`), one share per ticket-day,
  * `{key, issueId, date, seconds, minutes}` with `seconds` as the ledger counts
- * them. Tickets with no Redmine issue, or not in `entries`, are left out.
+ * them. Tickets with no Redmine issue are left out; one not in `entries` has
+ * no minutes.
  */
 export function datedShares(account, worked, entries) {
   const minutesOf = new Map(entries.map((entry) => [entry.key, entry.minutes]));
   return worked.flatMap((ticket) => {
     const issueId = redmineIssueOf(ticket, account);
-    if (!issueId || !minutesOf.has(ticket.key)) return [];
-    const minutes = splitByDays(minutesOf.get(ticket.key), ticket.days);
+    if (!issueId) return [];
+    // A worked ticket left out of the entries was given no minutes: its time
+    // is covered like any zero share, never left for the push dialog.
+    const minutes = splitByDays(minutesOf.get(ticket.key) ?? 0, ticket.days);
     return ticket.days.map((day, i) => ({
       key: ticket.key,
       issueId,
