@@ -14,6 +14,7 @@ import {
   toggleSort,
   DEFAULT_SORT,
   EMPTY_FILTERS,
+  type FilterOption,
   type SortField,
   type SortSpec,
   type TicketFilters,
@@ -22,6 +23,8 @@ import type { UnifiedTicket } from './sources';
 
 export interface TicketTableView {
   filters: TicketFilters;
+  /** The team filter the view starts on, so its menu can name it even when it has no rows. */
+  defaultContainers: readonly FilterOption[];
   setFilters: (filters: TicketFilters) => void;
   clearFilters: () => void;
   sort: SortSpec;
@@ -51,11 +54,11 @@ export interface TicketTableView {
 export function useTicketTableView(
   tickets: UnifiedTicket[],
   meKeys: readonly string[] = [],
-  defaultContainers: readonly string[] = [],
+  defaultContainers: readonly FilterOption[] = [],
 ): TicketTableView {
   const [filters, setFilters] = useState<TicketFilters>({
     ...EMPTY_FILTERS,
-    containers: [...defaultContainers],
+    containers: defaultContainers.map((option) => option.value),
   });
   const [sort, setSort] = useState<SortSpec>(DEFAULT_SORT);
   const [showClosed, setShowClosed] = useState(false);
@@ -64,7 +67,7 @@ export function useTicketTableView(
 
   // The team filter follows the team the user is on. Only a change of that team
   // resets it, so a filter the user cleared or edited stays as they left it.
-  const defaultContainersKey = defaultContainers.join(',');
+  const defaultContainersKey = defaultContainers.map((option) => option.value).join(',');
   useEffect(() => {
     setFilters((current) => ({
       ...current,
@@ -128,6 +131,7 @@ export function useTicketTableView(
 
   return {
     filters,
+    defaultContainers,
     setFilters,
     clearFilters,
     sort,

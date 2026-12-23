@@ -501,8 +501,8 @@ export const TicketsPage: React.FC = () => {
   const meKeys = useMeAssigneeKeys(redmineStatus);
   // The Tickets tab opens on the team the user is on; My Board is already theirs.
   const currentTeamContainers = useMemo(
-    () => (selectedTeamId ? [`huddle:${selectedTeamId}`] : []),
-    [selectedTeamId],
+    () => (selectedTeam ? [{ value: `huddle:${selectedTeam.id}`, label: selectedTeam.name }] : []),
+    [selectedTeam],
   );
   const ticketsView = useTicketTableView(allTickets, meKeys, currentTeamContainers);
   const boardView = useTicketTableView(boardTickets, meKeys);
