@@ -3,7 +3,7 @@
  * user's running work-timer, and the timesheet nests each shift's ticket
  * sessions under it. Port of the timer-session helpers in
  * backend/src/services/timer.service.ts (closeRunningForUser, closeAllForUser,
- * findClosedAtTime, restartTimerForWorkItem).
+ * findClosedAtTime, restartTimersForWorkItems).
  *
  * Writes go through the native driver on the shared `timers` collection, so they
  * land in the oplog and the `timers.liveForUser` publication stays reactive —
@@ -198,30 +198,57 @@ export async function redmineClosedSecondsUntil(userId, ticketId, date, cutoffMs
 }
 
 /**
- * Start a fresh running timer for a work item (used when a break ends), and
- * say so in Huddle (#681).
- * `clockEventId` ties the new session to the shift it resumes inside, the same
- * way `timers.startSession` does, so the Dashboard timesheet can nest it.
+ * Restart a timer on each of `workItemIds` at `now` (a break's resume), in the
+ * shift `clockEventId`, then tell Huddle. Every timer is started before any
+ * post (a post can wait seconds on GitHub), and the shift is read again
+ * after: one that ended meanwhile (clock-out on another device, auto
+ * clock-out) gets its timers closed at its end, as its clock-out would have,
+ * and nothing is posted.
+ * @returns the timers started and still running
  */
-export async function restartTimerForWorkItem(userId, workItemId, now, clockEventId = null) {
-  if (!isValidId(workItemId)) return null;
-  const workItem = await workItems().findOne({ _id: new ObjectId(workItemId) });
-  if (!workItem) return null;
-  const session = {
-    _id: new ObjectId(),
-    workItemId,
-    userId,
-    clockEventId,
-    date: workItem.date,
-    startTime: now,
-    endTime: null,
-    createdAt: new Date(),
-    ...(await redmineStampFor(workItem)),
-  };
-  await timers().insertOne(session);
-  // The resume's own time: looking up the ticket's GitHub work must not make it read later.
-  await postTimerUpdate(TimerUpdate.RESUMED, session, { remember: true, at: now });
-  return session;
+export async function restartTimersForWorkItems(userId, workItemIds, now, clockEventId) {
+  const ids = workItemIds.filter(isValidId);
+  if (!ids.length) return [];
+  const found = await workItems()
+    .find({ _id: { $in: ids.map((id) => new ObjectId(id)) } })
+    .toArray();
+  // In the order given, so Huddle reads them as they were stopped.
+  const items = ids
+    .map((id) => found.find((item) => item._id.toHexString() === id))
+    .filter(Boolean);
+  const sessions = [];
+  for (const workItem of items) {
+    sessions.push({
+      _id: new ObjectId(),
+      workItemId: workItem._id.toHexString(),
+      userId,
+      clockEventId,
+      date: workItem.date,
+      startTime: now,
+      endTime: null,
+      createdAt: new Date(),
+      ...(await redmineStampFor(workItem)),
+    });
+  }
+  if (!sessions.length) return [];
+  await timers().insertMany(sessions);
+
+  const shift = await rawDb()
+    .collection('clockevents')
+    .findOne({ _id: new ObjectId(clockEventId) }, { projection: { endTime: 1 } });
+  if (shift?.endTime != null) {
+    const endTime = Math.max(now, shift.endTime);
+    await timers().updateMany(
+      { _id: { $in: sessions.map((session) => session._id) }, endTime: null },
+      { $set: { endTime, durationSeconds: Math.floor((endTime - now) / 1000) } },
+    );
+    return [];
+  }
+  for (const session of sessions) {
+    // The resume's own time: looking up the ticket's GitHub work must not make it read later.
+    await postTimerUpdate(TimerUpdate.RESUMED, session, { remember: true, at: now });
+  }
+  return sessions;
 }
 
 /**

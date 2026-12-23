@@ -217,8 +217,9 @@ export const LinkedGithubWork: React.FC<{ log: SessionLog; row: SessionLogRow }>
     />
   );
 
+/** Over the budget; a frozen split goes as it is, so it isn't flagged. */
 export const OverAlert: React.FC<{ log: SessionLog }> = ({ log }) =>
-  log.over > 0 ? (
+  log.over > 0 && !log.locked ? (
     <Alert variant="danger" role="alert">
       <AlertDescription>{text.overSession(log.over)}</AlertDescription>
     </Alert>

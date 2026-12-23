@@ -1880,7 +1880,22 @@ Meteor.startup(async () => {
       "Send a day's clocked-out sessions to Redmine: one entry per ticket for the day. Irreversible; retrying sends only what failed",
     inputSchema: {
       ...dayInput,
-      properties: { ...dayInput.properties, entries: timeLogEntries, sends: timeLogSends },
+      properties: {
+        ...dayInput.properties,
+        entries: timeLogEntries,
+        sends: timeLogSends,
+        clockEventIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            "The day's sessions as timeLog.forDay returned them. Required for the first send: a day whose sessions changed since is refused (day-changed)",
+        },
+        budget: {
+          type: 'number',
+          description:
+            "The day's budget in minutes as timeLog.forDay returned it. Required for the first send, like clockEventIds",
+        },
+      },
     },
   });
 

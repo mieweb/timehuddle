@@ -211,8 +211,12 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
     findRedmineAccount(userId),
   ]);
   const row = logs.find((log) => (log.cutAt ?? null) === cutAt) ?? null;
-  // A cut not sent by clock-out is dropped: the clock-out prompt covers its time.
-  const dropped = row?.sendStartedAt == null && session.endTime != null;
+  // A cut not sent by clock-out is dropped: the clock-out prompt covers its
+  // time. So is one a later cut's send passed: that send covers it.
+  const superseded =
+    cutAt != null &&
+    logs.some((log) => log.cutAt != null && log.cutAt > cutAt && log.sendStartedAt != null);
+  const dropped = row?.sendStartedAt == null && (session.endTime != null || superseded);
   if (cutAt != null && (!row || dropped)) {
     throw new Meteor.Error('not-found', 'That send was cancelled');
   }
@@ -785,25 +789,31 @@ Meteor.methods({
     if (breaks.some((b) => b.endTime == null)) {
       throw new Meteor.Error('on-break', 'Resume from your break to send time so far');
     }
-    const now = Date.now();
-    await timeLogs().deleteMany({
-      userId,
-      clockEventId,
-      cutAt: { $ne: null },
-      sendStartedAt: null,
-    });
-    await timeLogs().insertOne({
-      userId,
-      clockEventId,
-      teamId: session.teamId,
-      cutAt: now,
-      entries: null,
-      savedAt: null,
-      sendStartedAt: null,
-      sentToRedmineAt: null,
-      createdAt: now,
-    });
-    return { cutAt: now };
+    // Under the sends' lock: two cuts at once would each drop the other's
+    // before inserting their own, leaving two to send. The lock is on the
+    // Redmine link; without one nothing is sent.
+    const cut = async () => {
+      const now = Date.now();
+      await timeLogs().deleteMany({
+        userId,
+        clockEventId,
+        cutAt: { $ne: null },
+        sendStartedAt: null,
+      });
+      await timeLogs().insertOne({
+        userId,
+        clockEventId,
+        teamId: session.teamId,
+        cutAt: now,
+        entries: null,
+        savedAt: null,
+        sendStartedAt: null,
+        sentToRedmineAt: null,
+        createdAt: now,
+      });
+      return { cutAt: now };
+    };
+    return (await findRedmineAccount(userId)) ? withPushLock(userId, cut) : cut();
   },
 
   /** The session's mid-session sends so far, oldest first: `{clockEventId, cutAt, sentAt, minutes, unfinished}`. */

@@ -109,9 +109,12 @@ export function useSessionLog(ref: LogRef | null) {
   });
   const total = rows.reduce((sum, row) => sum + row.minutes, 0);
   const over = total - budget;
+  // Once a send has started the split is what Redmine was told: a retry sends
+  // it as frozen, whatever the budget reads now (a rounding step changed).
+  const locked = period?.sendStartedAt != null;
   // A share typed lower is rebalanced once it's finished (Enter or leaving the
   // box); until then the split doesn't add up and can't be sent or saved.
-  const under = total < budget;
+  const unbalanced = !locked && total !== budget;
 
   const setShares = (minutes: number[]) =>
     setTyped(typedFrom(rows.map((row, i) => ({ key: row.key, minutes: minutes[i] }))));
@@ -166,12 +169,10 @@ export function useSessionLog(ref: LogRef | null) {
     ready,
     blocked:
       !ready ||
-      over > 0 ||
-      under ||
+      unbalanced ||
       rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
     entries,
-    // Once a send has started the split is what Redmine was told.
-    locked: period?.sendStartedAt != null,
+    locked,
     saving,
     setTyped: (key: string, value: string) => setTyped((t) => ({ ...t, [key]: value })),
     setGithubTyped: (key: string, url: string, value: string) =>

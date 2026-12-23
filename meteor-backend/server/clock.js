@@ -42,7 +42,7 @@ import {
   closeAllForUser,
   closeRunningForUser,
   findClosedAtTime,
-  restartTimerForWorkItem,
+  restartTimersForWorkItems,
   ticketSessionsForClockEvents,
 } from './timer-core';
 import {
@@ -416,10 +416,14 @@ Meteor.methods({
       b._id.equals(openBreak._id) ? { ...b, endTime: now, ...classification } : b
     );
 
-    // Restart every timer the break stopped.
-    for (const closedTimer of await findClosedAtTime(userId, openBreak.startTime)) {
-      await restartTimerForWorkItem(userId, closedTimer.workItemId, now, eventId);
-    }
+    // Restart every timer the break stopped, closed again if a clock-out lands meanwhile.
+    const stopped = await findClosedAtTime(userId, openBreak.startTime);
+    await restartTimersForWorkItems(
+      userId,
+      stopped.map((timer) => timer.workItemId),
+      now,
+      eventId,
+    );
 
     return toPublicClockEvent(event, updatedBreaks);
   },

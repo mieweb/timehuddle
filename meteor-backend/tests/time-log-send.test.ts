@@ -158,7 +158,12 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     wormhole<Period & { sessions: number }>('timeLog.forDay', { date: day }, jwt);
   type ShownDay = { clockEventIds?: string[]; budget?: number };
   /** Sends a day as the prompt would, with the day as just read unless `shown`. */
-  const sendDay = async (day: string, entries?: unknown, sends: unknown[] = [], shown?: ShownDay) => {
+  const sendDay = async (
+    day: string,
+    entries?: unknown,
+    sends: unknown[] = [],
+    shown?: ShownDay,
+  ) => {
     const read: ShownDay = shown ?? (await forDay(day)).result ?? {};
     return wormhole<Sent>(
       'timeLog.sendDay',
@@ -604,6 +609,44 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       jwt,
     );
     expect(days.result.cuts).toContainEqual({ clockEventId: id, cutAt, date: day1 });
+  });
+
+  it('keeps one pending cut when two land at once, and drops one a later send passed', async () => {
+    const db = await getDb();
+    const { insertedId } = await db.collection('clockevents').insertOne({
+      userId,
+      teamId: TEAM,
+      startTime: Date.now() - 60 * MIN,
+      endTime: null,
+      accumulatedTime: 0,
+    });
+    const clockEventId = insertedId.toHexString();
+    const cut = () => wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId }, jwt);
+    await Promise.all([cut(), cut()]);
+    const pending = await db
+      .collection('timelogs')
+      .find({ userId, clockEventId, cutAt: { $ne: null }, sendStartedAt: null })
+      .toArray();
+    expect(pending).toHaveLength(1);
+
+    // An older unsent cut left beside a later one whose send started is cancelled.
+    const older = pending[0].cutAt as number;
+    await db.collection('timelogs').insertOne({
+      userId,
+      clockEventId,
+      teamId: TEAM,
+      cutAt: older + 1000,
+      entries: [],
+      savedAt: older + 1000,
+      sendStartedAt: older + 1000,
+      sentToRedmineAt: null,
+      createdAt: older + 1000,
+    });
+    const stale = await wormhole('timeLog.forPeriod', { clockEventId, cutAt: older }, jwt);
+    expect(stale.error).toMatch(/cancelled/);
+    await db
+      .collection('clockevents')
+      .updateOne({ _id: insertedId }, { $set: { endTime: Date.now() } });
   });
 
   it('refuses a day that changed since the prompt read it', async () => {

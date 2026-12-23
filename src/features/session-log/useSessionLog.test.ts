@@ -173,6 +173,18 @@ describe('useSessionLog under the budget', () => {
   });
 });
 
+describe('useSessionLog for a frozen split', () => {
+  it('sends it as frozen even when the budget reads differently now', async () => {
+    // Sent once at 90 minutes; the organization's step changed since.
+    forPeriod.mockResolvedValue({ ...period(), budget: 105, sendStartedAt: 1 });
+    const { result } = renderHook(() => useSessionLog({ clockEventId: 'clock-1', cutAt: null }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.locked).toBe(true);
+    expect(result.current.total).toBe(90);
+    expect(result.current.blocked).toBe(false);
+  });
+});
+
 describe('useSessionLog with one ticket', () => {
   it('puts a typed time back to the whole budget', async () => {
     const { result } = await load();
