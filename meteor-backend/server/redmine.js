@@ -442,13 +442,25 @@ export async function linkedSendAdjustment(userId, ticketIds) {
       },
     ])
     .toArray();
-  const totals = days.map((day) => ({
-    ticketId: ticketByItem.get(day._id.workItemId),
-    issueId: day._id.issueId,
-    date: day._id.date,
-    seconds: day.seconds,
-    clockEventId: day.clockEventId,
-  }));
+  // One total per ticket, issue and day, however many work items hold it: the
+  // ledger's session allocation is per ticket-day and must count once.
+  const byTicketDay = new Map();
+  for (const day of days) {
+    const ticketId = ticketByItem.get(day._id.workItemId);
+    const key = `${ticketId}|${day._id.issueId}|${day._id.date}`;
+    const into = byTicketDay.get(key);
+    if (into) into.seconds += day.seconds;
+    else {
+      byTicketDay.set(key, {
+        ticketId,
+        issueId: day._id.issueId,
+        date: day._id.date,
+        seconds: day.seconds,
+        clockEventId: day.clockEventId,
+      });
+    }
+  }
+  const totals = [...byTicketDay.values()];
   const [steps, ledger] = await Promise.all([
     roundingStepsFor(totals, account),
     pushLedgerFor(userId),

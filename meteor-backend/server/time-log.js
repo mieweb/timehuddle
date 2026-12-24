@@ -54,6 +54,7 @@ import {
   evenSplit,
   handledOutsideLogs,
   handledSpans,
+  ledgerSecondsIn,
   mergeTickets,
   periodBounds,
   periodDay,
@@ -287,7 +288,11 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
     if (action.discarded) {
       discardedSpans.push(...spans);
     } else if (action.seconds > 0) {
-      const seconds = spans.reduce((sum, span) => sum + (span.end - span.start) / 1000, 0);
+      // As the ledger counted the run (its recorded seconds, edits and all).
+      const seconds = spans.reduce(
+        (sum, span) => sum + ledgerSecondsIn(timer, span.start, span.end),
+        0,
+      );
       dialogMinutes += (action.minutes * Math.min(seconds, action.seconds)) / action.seconds;
     }
   }
