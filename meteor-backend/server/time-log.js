@@ -153,16 +153,19 @@ async function githubByKey(userId, keys) {
 }
 
 /**
- * When the push dialog last sent or discarded each of these timers' ticket-days
- * outside session logs up to `before`, by `issueId|date`. A row with no time
- * recorded (from before times were kept) counts as covering the whole day.
+ * The push dialog's actions outside session logs on these timers' ticket-days
+ * up to `before`, by `issueId|date`, oldest first: `{at, discarded, seconds,
+ * minutes}`, `minutes` being what an entry logged. A row with no time
+ * recorded (from before times were kept) is taken as the latest, covering the
+ * whole day.
  */
-async function dialogHandledAt(userId, sessionTimers, issueOf, before) {
+async function dialogActions(userId, sessionTimers, issueOf, before) {
   const days = new Map();
   for (const timer of sessionTimers) {
     const issueId = issueOf(timer);
-    if (issueId)
+    if (issueId) {
       days.set(`${issueId}|${timer.date}`, { ticketId: String(issueId), date: timer.date });
+    }
   }
   if (!days.size) return new Map();
   const rows = await RedmineTimeSyncs.find(
@@ -174,17 +177,35 @@ async function dialogHandledAt(userId, sessionTimers, issueOf, before) {
         { $or: [...days.values()] },
       ],
     },
-    { fields: { ticketId: 1, date: 1, lastAttemptAt: 1, discardedAt: 1 } },
+    {
+      fields: {
+        ticketId: 1,
+        date: 1,
+        lastAttemptAt: 1,
+        discardedAt: 1,
+        syncedSeconds: 1,
+        syncedHours: 1,
+      },
+    },
   ).fetchAsync();
-  const handledAt = new Map();
+  const byDay = new Map();
   for (const row of rows) {
     const recorded = (row.discardedAt ?? row.lastAttemptAt)?.getTime();
     if (recorded > before) continue;
-    const at = recorded ?? Infinity;
+    const seconds = row.syncedSeconds ?? 0;
     const day = `${row.ticketId}|${row.date}`;
-    handledAt.set(day, Math.max(handledAt.get(day) ?? -Infinity, at));
+    byDay.set(day, [
+      ...(byDay.get(day) ?? []),
+      {
+        at: recorded ?? Infinity,
+        discarded: Boolean(row.discardedAt),
+        seconds,
+        minutes: row.discardedAt ? 0 : Math.round((row.syncedHours ?? seconds / 3600) * 60),
+      },
+    ]);
   }
-  return handledAt;
+  for (const actions of byDay.values()) actions.sort((a, b) => a.at - b.at);
+  return byDay;
 }
 
 /**
@@ -239,26 +260,45 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
   // A log frozen by a send keeps what it froze: the dialog's later actions are
   // reported when it is sent again (`sent-from-panel`), not dropped here.
   const handledBefore = row?.sendStartedAt ?? frozenAt ?? Infinity;
-  const handledAt = await dialogHandledAt(userId, sessionTimers, issueOf, handledBefore);
-  const handled = new Set(handledOutsideLogs(sessionTimers, issueOf, handledAt));
-  const ownTimers = sessionTimers.filter((timer) => !handled.has(timer));
+  const actions = await dialogActions(userId, sessionTimers, issueOf, handledBefore);
+  const actionsOf = (timer) => actions.get(`${issueOf(timer)}|${timer.date}`) ?? [];
+  const handledAt = new Map(
+    [...actions].map(([day, list]) => [day, list.at(-1).at]),
+  );
+  const handled = handledOutsideLogs(sessionTimers, issueOf, handledAt);
+  const handledSet = new Set(handled);
+  const ownTimers = sessionTimers.filter((timer) => !handledSet.has(timer));
   const worked = periodTickets(ownTimers, bounds.start, bounds.end, key);
-  const handledSeconds = coveredSeconds(
-    handledSpans([...handled], (timer) => handledAt.get(`${issueOf(timer)}|${timer.date}`), {
+  // Each handled run goes with the dialog action that took it: the first after
+  // it ended. Discarded time was never owed, so it comes off before rounding;
+  // time the dialog sent comes off the rounded target as the minutes it
+  // logged (an entry covering more than this run, its share by seconds).
+  const discardedSpans = [];
+  let dialogMinutes = 0;
+  for (const timer of handled) {
+    const action = actionsOf(timer).find((each) => each.at >= timer.endTime);
+    if (!action) continue;
+    const spans = handledSpans([timer], () => action.at, {
       sessionStart: session.startTime,
       start: bounds.start,
       end: bounds.end,
       logs,
-    }),
-  );
+    });
+    if (action.discarded) {
+      discardedSpans.push(...spans);
+    } else if (action.seconds > 0) {
+      const seconds = spans.reduce((sum, span) => sum + (span.end - span.start) / 1000, 0);
+      dialogMinutes += (action.minutes * Math.min(seconds, action.seconds)) / action.seconds;
+    }
+  }
   const step = account
     ? (await roundingStepByShift([clockEventId], account)).get(clockEventId)
     : undefined;
-  const sentMinutes = sentMinutesBefore(logs, bounds.start);
+  const sentMinutes = sentMinutesBefore(logs, bounds.start) + Math.round(dialogMinutes);
   const budget = periodBudget({
     sessionWorkedSeconds: Math.max(
       0,
-      workedSeconds(session.startTime, bounds.end, breaks) - handledSeconds,
+      workedSeconds(session.startTime, bounds.end, breaks) - coveredSeconds(discardedSpans),
     ),
     step,
     sentMinutes,
@@ -580,13 +620,12 @@ export async function loadDay(userId, date, now) {
   }
   const row = await timeLogDays().findOne({ userId, date, sentToRedmineAt: null });
   const periods = row
-    ? await Promise.all(
-        row.clockEventIds.map((id) =>
-          loadPeriod(userId, id, null, { frozenAt: row.sendStartedAt }),
-        ),
-      )
+    ? await frozenDayPeriods(userId, row)
     : (await unsentPeriods(userId, now)).filter((period) => period.date === date);
-  if (!periods.length) throw new Meteor.Error('not-found', 'Nothing left to send for that day');
+  // A frozen day retries from its frozen shares, even with every session gone.
+  if (!periods.length && !row) {
+    throw new Meteor.Error('not-found', 'Nothing left to send for that day');
+  }
   const worked = mergeTickets(periods.map((period) => period.worked));
   return {
     date,
@@ -602,8 +641,25 @@ export async function loadDay(userId, date, now) {
         return at < 0 ? sum : sum + evenSplit(period.budget, period.worked.length)[at];
       }, 0),
     ),
-    account: periods[0].account,
+    account: periods[0]?.account ?? (await findRedmineAccount(userId)),
   };
+}
+
+/**
+ * A frozen day's sessions still there. One deleted after the send started is
+ * left out: what it held is in the day's frozen entries and shares, so the
+ * rest still goes.
+ */
+async function frozenDayPeriods(userId, row) {
+  const periods = await Promise.all(
+    row.clockEventIds.map((id) =>
+      loadPeriod(userId, id, null, { frozenAt: row.sendStartedAt }).catch((error) => {
+        if (error?.error === 'not-found') return null;
+        throw error;
+      }),
+    ),
+  );
+  return periods.filter(Boolean);
 }
 
 /**
@@ -794,10 +850,10 @@ Meteor.methods({
       clockEventIds: periods.map((period) => period.clockEventId),
       clockEventId: null,
       cutAt: null,
-      start: periods[0].bounds.start,
-      end: periods.at(-1).bounds.end,
+      start: periods[0]?.bounds.start ?? day.row.sendStartedAt,
+      end: periods.at(-1)?.bounds.end ?? day.row.sendStartedAt,
       final: true,
-      step: periods[0].step ?? null,
+      step: periods[0]?.step ?? null,
       workedMinutes: sumOf(periods, periodWorkedMinutes),
       sessionWorkedMinutes: sumOf(periods, sessionWorkedMinutes),
       sentMinutes: sumOf(periods, (period) => period.sentMinutes),

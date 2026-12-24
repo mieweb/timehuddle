@@ -752,6 +752,63 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ]);
   });
 
+  it('takes the minutes the push dialog logged off the session, not its raw time', async () => {
+    const day4 = dateOf(4);
+    await session(
+      atDay(4, 16, 0),
+      atDay(4, 16, 30),
+      [
+        ['redmine:973', atDay(4, 16, 0), atDay(4, 16, 10)],
+        ['redmine:974', atDay(4, 16, 10), atDay(4, 16, 30)],
+      ],
+      day4,
+    );
+    // The dialog sent 973's 10 minutes rounded up to 15.
+    await (await getDb()).collection('redmine_time_syncs').insertOne({
+      userId,
+      ticketId: '973',
+      date: day4,
+      source: 'redmine',
+      redmineTimeEntryId: ++lastEntryId,
+      syncedSeconds: 600,
+      syncedHours: 0.25,
+      lastAttemptAt: new Date(atDay(4, 17, 0)),
+      failureReason: null,
+    });
+    const read = (await forDay(day4)).result;
+    expect(read.tickets.map((t) => t.key)).toEqual(['redmine:974']);
+    expect(read.budget).toBe(15);
+  });
+
+  it('retries a frozen day after one of its sessions is deleted', async () => {
+    const day2 = dateOf(2);
+    await session(
+      atDay(2, 17, 0),
+      atDay(2, 17, 30),
+      [['redmine:945', atDay(2, 17, 0), atDay(2, 17, 30)]],
+      day2,
+    );
+    const second = await session(
+      atDay(2, 18, 0),
+      atDay(2, 18, 30),
+      [['redmine:946', atDay(2, 18, 0), atDay(2, 18, 30)]],
+      day2,
+    );
+    refusing.add(946);
+    const first = await sendDay(day2, [
+      { key: 'redmine:945', minutes: 30, github: [] },
+      { key: 'redmine:946', minutes: 30, github: [] },
+    ]);
+    expect(first.result.sentToRedmineAt).toBeNull();
+    await (await getDb()).collection('clockevents').deleteOne({ _id: new ObjectId(second) });
+
+    expect((await forDay(day2)).ok).toBe(true);
+    refusing.clear();
+    const retry = await sendDay(day2);
+    expect(retry.result.results.map((r) => [r.key, r.ok])).toEqual([['redmine:946', true]]);
+    expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
+  });
+
   it('refuses a day that changed since the prompt read it', async () => {
     const day1 = dateOf(1);
     const shown = (await forDay(day1)).result as unknown as ShownDay;
