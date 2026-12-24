@@ -653,14 +653,18 @@ export async function startDaySend(userId, day, entries, now, shown) {
  * Redmine entry, and the entries as saved or split evenly.
  */
 /**
- * A frozen log's tickets: those worked now, plus any its frozen entries still
- * hold that are gone from the timers (a work entry deleted after a partial
- * send), so what is left to retry stays on screen. Their days come from the
+ * A frozen log's tickets: those its frozen entries hold, worked now or gone
+ * from the timers (a work entry deleted or moved after a partial send), so
+ * what is left to retry stays on screen and nothing new blocks it. Their days come from the
  * frozen shares; they have no timer time now.
  */
 function withFrozenTickets(worked, row) {
   if (row?.sendStartedAt == null || !row.entries) return worked;
-  const present = new Set(worked.map((ticket) => ticket.key));
+  // Only what was frozen: a ticket worked now but not in the entries (a work
+  // entry moved to it since) has no share to send, and would block the rest.
+  const frozen = new Set(row.entries.map((entry) => entry.key));
+  const live = worked.filter((ticket) => frozen.has(ticket.key));
+  const present = new Set(live.map((ticket) => ticket.key));
   const gone = row.entries
     .filter((entry) => !present.has(entry.key))
     .map((entry) => ({
@@ -671,7 +675,7 @@ function withFrozenTickets(worked, row) {
         .map((share) => ({ date: share.date, seconds: share.seconds })),
       redmineIssueId: null,
     }));
-  return [...worked, ...gone];
+  return [...live, ...gone];
 }
 
 async function logView(userId, { worked: live, budget, row, account, even: given }) {

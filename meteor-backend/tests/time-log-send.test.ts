@@ -726,6 +726,18 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     await db.collection('timers').deleteMany({ workItemId: item!._id.toHexString() });
     await db.collection('workitems').deleteOne({ _id: item!._id });
 
+    // Another work entry relabelled onto a ticket the split never had.
+    const moved = await session(
+      atDay(3, 16, 0),
+      atDay(3, 16, 30),
+      [['redmine:940', atDay(3, 16, 0), atDay(3, 16, 30)]],
+      day3,
+    );
+    const frozenDay = await db.collection('timelogdays').findOne({ userId, date: day3 });
+    await db
+      .collection('timelogdays')
+      .updateOne({ _id: frozenDay!._id }, { $push: { clockEventIds: moved } });
+
     const read = (await forDay(day3)).result;
     expect(read.tickets.map((t) => [t.key, t.sent])).toEqual([
       ['redmine:938', true],
