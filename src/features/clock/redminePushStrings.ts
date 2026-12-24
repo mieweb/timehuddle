@@ -1,7 +1,7 @@
 /**
  * The words for sending ticket time to Redmine, shared by the two places that
  * send it: the push dialog on the Clock page (`RedminePushPanel`) and the
- * prompt shown when a ticket timer ends (`timers/RedmineSendPrompt`).
+ * Send time to Redmine prompt for a session (`session-log/RedmineSendPrompt`).
  */
 import type { RedmineTimeEntryPushOutcome } from '../../lib/api';
 
@@ -45,6 +45,8 @@ const FAILURE_TEXT: Record<string, string> = {
     'Billable status changed in Redmine since you opened this. Nothing was sent: close it and open it again to review the new value',
   'billable-required': 'Choose a Billable status: Redmine requires one',
   'invalid-billable': 'Redmine does not offer that Billable status. Choose another',
+  'sent-from-panel': 'This day’s time on the issue was already sent from the Clock page',
+  'discarded-from-panel': 'This day’s time on the issue was marked Never send on the Clock page',
 };
 
 /**

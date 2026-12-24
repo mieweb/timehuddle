@@ -47,7 +47,7 @@ import { useTeam } from '../../lib/TeamContext';
 import { getDdpClient, ddpDocToTicket } from '../../lib/ddp';
 import { isTeamMember } from '../../lib/organizationAccess';
 import { useSession } from '../../lib/useSession';
-import { useRunningTicket } from '../../lib/useRunningTicket';
+import { useRunningTickets } from '../../lib/useRunningTickets';
 import { useRefresh } from '../../lib/RefreshContext';
 import { REDMINE_CHANGED, useRedmineStatus } from '../../lib/useRedmineStatus';
 import { useQueryParam, useRouter } from '../../ui/router';
@@ -182,12 +182,13 @@ export const TicketsPage: React.FC = () => {
   // Timer state — which ticket has the open timer (shared overnight-safe hook).
   // Keyed by `${sourceId}:${id}`, not id: a Redmine issue #42 and a Huddle
   // ticket are different rows that can share neither state nor identity.
-  const runningTicket = useRunningTicket(true);
+  const runningTickets = useRunningTickets(true).tickets;
+  const runningTicketKeys = useMemo(() => runningTickets.map((t) => t.key), [runningTickets]);
   // Today's plan, as the Clock page shows it: each row says where it stands (M4).
   const { plan: sessionPlan, teamId: planTeamId, addTickets: addToPlan } = useSessionPlan();
   const planRows = useMemo(
-    () => todayPlanRows(sessionPlan, runningTicket),
-    [sessionPlan, runningTicket],
+    () => todayPlanRows(sessionPlan, runningTickets),
+    [sessionPlan, runningTickets],
   );
   // Starts and stops (with the clock-in prompt and the toasts) live app-wide.
   const {
@@ -605,10 +606,10 @@ export const TicketsPage: React.FC = () => {
       // A bare issue is timed as the ticket carrying it (#736).
       const carrierKey =
         ticket.sourceId === 'redmine' ? (carrierByIssueId.get(ticket.id)?.key ?? null) : null;
-      if (
-        runningTicket?.sessionId &&
-        (runningTicket.key === ticket.key || runningTicket.key === carrierKey)
-      ) {
+      const runningTicket = runningTickets.find(
+        (running) => running.key === ticket.key || running.key === carrierKey,
+      );
+      if (runningTicket) {
         return stopTimer({
           sessionId: runningTicket.sessionId,
           ticketKey: runningTicket.key,
@@ -626,7 +627,7 @@ export const TicketsPage: React.FC = () => {
         onBoard: isOnBoard(ticket, boardKeys),
       });
     },
-    [runningTicket, startTimer, stopTimer, ticketByKey, boardKeys, carrierByIssueId],
+    [runningTickets, startTimer, stopTimer, boardKeys, carrierByIssueId],
   );
 
   // A suggestion is a Redmine issue, not yet a table row: shape it the way the
@@ -646,14 +647,18 @@ export const TicketsPage: React.FC = () => {
 
   // A suggestion reads as running only when the ticket running is its carrier
   // in the selected team: that is the ticket its Stop acts on (#736).
-  const runningLinked = runningTicket ? ticketByKey.get(runningTicket.key)?.linked : null;
-  const runningRedmineIssueId =
-    runningTicket?.source === 'redmine'
-      ? Number(runningTicket.id)
-      : runningLinked?.sourceId === 'redmine' &&
-          carrierByIssueId.get(runningLinked.id)?.key === runningTicket?.key
-        ? Number(runningLinked.id)
-        : null;
+  const runningRedmineIssueIds = useMemo(
+    () =>
+      runningTickets.flatMap((running) => {
+        if (running.source === 'redmine') return [Number(running.id)];
+        const linked = ticketByKey.get(running.key)?.linked;
+        return linked?.sourceId === 'redmine' &&
+          carrierByIssueId.get(linked.id)?.key === running.key
+          ? [Number(linked.id)]
+          : [];
+      }),
+    [runningTickets, ticketByKey, carrierByIssueId],
+  );
 
   const startCreate = useCallback(() => {
     if (!selectedTeam) {
@@ -1167,7 +1172,7 @@ export const TicketsPage: React.FC = () => {
     headerFolded,
     errors: sourceErrors,
     isCreator: (t: UnifiedTicket) => t.createdBy?.id === userId,
-    runningTicketKey: runningTicket?.key ?? null,
+    runningTicketKeys,
     timerLoadingKey,
     onToggleTimer: handleToggleTimer,
     isOnBoard: (t: UnifiedTicket) => isOnBoard(t, boardKeys),
@@ -1232,9 +1237,9 @@ export const TicketsPage: React.FC = () => {
                   onQueryChange={setSearchQuery}
                   baseUrl={redmineBaseUrl}
                   sourcePrefixes={sourcePrefixes}
-                  runningIssueId={runningRedmineIssueId}
+                  runningIssueIds={runningRedmineIssueIds}
                   onToggleTimer={handleSuggestionTimer}
-                  runningTicketKey={runningTicket?.key ?? null}
+                  runningTicketKeys={runningTicketKeys}
                   onToggleTicketTimer={handleFoundTicketTimer}
                   boardIssueIds={boardRedmineIssueIds}
                   boardKnown={boardKnown}

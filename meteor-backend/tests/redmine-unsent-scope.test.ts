@@ -2,8 +2,8 @@
  * The unsent time worked out for one ticket-day (#688) — wormhole REST
  * integration tests.
  *
- * When a timer ends, the server reads only that issue's day to decide what is
- * left to send, not the user's whole Redmine history. These tests give a user
+ * The preview for one ticket-day reads only that issue's day, not the user's
+ * whole Redmine history. These tests give a user
  * history on other days and other issues and check two things: the narrow read
  * ignores all of it, and it agrees with the full read the push dialog does.
  *
@@ -27,7 +27,6 @@ const today = day(0);
 const yesterday = day(-1);
 const MINUTE = 60 * 1000;
 
-type Unsent = { ticketId: string; date: string; hours: number } | null;
 type PreviewRow = { ticketId: string; date: string; hours: number; seconds: number };
 
 describe.skipIf(!KEY)('unsent Redmine time for one ticket-day', () => {
@@ -114,7 +113,7 @@ describe.skipIf(!KEY)('unsent Redmine time for one ticket-day', () => {
     await closeDb();
   });
 
-  it('a stop reports that issue’s day alone, less what was already sent', async () => {
+  it('one ticket-day counts that issue’s day alone, less what was already sent', async () => {
     const started = await wormhole<{ session: { id: string } }>(
       'timers.startSession',
       { entryId: todayEntryId },
@@ -130,15 +129,18 @@ describe.skipIf(!KEY)('unsent Redmine time for one ticket-day', () => {
         { $set: { startTime: Date.now() - 2 * MINUTE } },
       );
 
-    const stopped = await wormhole<{ unsentRedmine: Unsent }>(
-      'timers.stopSession',
-      { sessionId: started.result.session.id },
+    const stopped = await wormhole('timers.stopSession', { sessionId: started.result.session.id }, jwt);
+    expect(stopped.ok).toBe(true);
+
+    const one = await wormhole<{ rows: PreviewRow[] }>(
+      'redmine.timeEntries.preview',
+      { ticketId: '900', date: today },
       jwt,
     );
-
-    expect(stopped.ok).toBe(true);
     // 12 minutes logged, 4 sent: 8 left. Not the 30 of yesterday, nor the 20 on #901.
-    expect(stopped.result.unsentRedmine).toEqual({ ticketId: '900', date: today, hours: 0.13 });
+    expect(one.ok && one.result.rows.map((row) => [row.ticketId, row.date, row.hours])).toEqual([
+      ['900', today, 0.13],
+    ]);
   });
 
   it('agrees with the full read the push dialog does', async () => {

@@ -12,6 +12,8 @@ import {
   timerUpdateText,
   priorSeconds,
   workedFor,
+  linkedGithubText,
+  OPENS_STINT,
 } from '../server/timer-updates-core';
 
 const ID = '64f0c1a2b3c4d5e6f7a3fa2c';
@@ -127,3 +129,25 @@ describe('priorSeconds', () => {
   });
 });
 
+
+describe('linkedGithubText (#981)', () => {
+  it('names nothing when the ticket links no open GitHub work', () => {
+    expect(linkedGithubText([])).toBe('');
+  });
+
+  it('adds a line of links under the update', () => {
+    expect(
+      linkedGithubText([
+        { url: 'https://github.com/mieweb/timehuddle/issues/981', label: 'mieweb/timehuddle#981' },
+        { url: 'https://github.com/mieweb/timehuddle/pull/983', label: 'mieweb/timehuddle#983' },
+      ]),
+    ).toBe(
+      '\n\nLinked GitHub: [mieweb/timehuddle#981](https://github.com/mieweb/timehuddle/issues/981)' +
+        ' · [mieweb/timehuddle#983](https://github.com/mieweb/timehuddle/pull/983)',
+    );
+  });
+
+  it('is only for updates that open a stint', () => {
+    expect([...OPENS_STINT].sort()).toEqual(['resumed', 'started', 'switched']);
+  });
+});

@@ -21,7 +21,7 @@ function renderPost(messageId: string, plan: Partial<PlanStart> = {}) {
     toggle,
     isBusy: () => false,
     busy: false,
-    runningTicketId: null,
+    isRunning: () => false,
     startLabel: (title) => `Start timer for ${title}`,
     stopLabel: (title) => `Stop timer for ${title}`,
     ...plan,
@@ -36,7 +36,7 @@ function renderPost(messageId: string, plan: Partial<PlanStart> = {}) {
 
 describe('starting tickets from the plan post (#886)', () => {
   it('puts a timer button in front of each ticket of the plan post; the running one stops', () => {
-    const toggle = renderPost('plan-post', { runningTicketId: 't1' });
+    const toggle = renderPost('plan-post', { isRunning: (id: string) => id === 't1' });
     fireEvent.click(screen.getByRole('button', { name: 'Stop timer for TH-1: Alpha' }));
     fireEvent.click(screen.getByRole('button', { name: 'Start timer for TH-2: Bravo' }));
     expect(toggle.mock.calls).toEqual([
@@ -46,7 +46,7 @@ describe('starting tickets from the plan post (#886)', () => {
   });
 
   it('leaves the update that started the running ticket as plain text', () => {
-    renderPost('started-post', { runningTicketId: 't1' });
+    renderPost('started-post', { isRunning: (id: string) => id === 't1' });
     expect(screen.getByRole('link', { name: 'TH-1: Alpha' })).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
   });

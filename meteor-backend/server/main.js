@@ -38,6 +38,8 @@ import './redmine-time-sync';
 import './my-board';
 import './clock';
 import './session-plan';
+import './time-log';
+import './time-log-send';
 import './timers';
 import './timesheet-approvals';
 import './notifications';
@@ -1285,6 +1287,16 @@ Meteor.startup(async () => {
     },
   });
 
+  Wormhole.expose('tickets.githubWork', {
+    description:
+      "The open GitHub pull requests and issues a ticket links to, in its own description and its Redmine issue's",
+    inputSchema: {
+      type: 'object',
+      properties: { ticketId: { type: 'string' } },
+      required: ['ticketId'],
+    },
+  });
+
   Wormhole.expose('tickets.delete', {
     description: 'Soft-delete a ticket (sets status to deleted)',
     inputSchema: {
@@ -1525,30 +1537,6 @@ Meteor.startup(async () => {
     },
   });
 
-  Wormhole.expose('redmine.timeEntries.sendTicketDay', {
-    description:
-      "Send one ticket-day's unsent time to Redmine as a single entry, with an optional comment. Irreversible.",
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ticketId: { type: 'string', description: 'Redmine issue id' },
-        date: { type: 'string', description: 'The day, YYYY-MM-DD' },
-        comment: { type: 'string', description: "The entry's comment; optional" },
-        activityId: {
-          type: 'number',
-          description:
-            "Optional override of the resolved activity; must be one the issue's project allows",
-        },
-        hours: {
-          type: 'number',
-          description:
-            'The hours shown; refused as hours-changed if the server now works out others',
-        },
-      },
-      required: ['ticketId', 'date'],
-    },
-  });
-
   Wormhole.expose('redmine.timeEntries.push', {
     description:
       'Create one Redmine time entry per confirmed ticket-day. Irreversible: entries cannot be edited or deleted afterwards.',
@@ -1659,7 +1647,10 @@ Meteor.startup(async () => {
           description:
             'The plan is posted right after this clock-in and takes its time; admins are told when it lands',
         },
-        at: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        at: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
         dateKey: {
           type: 'string',
           description:
@@ -1681,7 +1672,10 @@ Meteor.startup(async () => {
           description:
             'The wrap-up is posted right after this clock-out and takes its time; the next clock-in waits for it',
         },
-        at: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        at: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
       },
       required: ['teamId'],
     },
@@ -1771,6 +1765,137 @@ Meteor.startup(async () => {
         checked: { type: 'boolean' },
       },
       required: ['teamId', 'itemId', 'checked'],
+    },
+  });
+
+  const periodInput = {
+    type: 'object',
+    properties: { clockEventId: { type: 'string' }, cutAt: { type: ['number', 'null'] } },
+    required: ['clockEventId'],
+  };
+
+  Wormhole.expose('timeLog.forPeriod', {
+    description:
+      "One period of the caller's clock session ready to log (#981): its bounds, budget, tickets worked and entries; cutAt null is the period up to clock-out",
+    inputSchema: periodInput,
+  });
+
+  Wormhole.expose('timeLog.cut', {
+    description: "Send time so far: freeze a cut at now on the caller's open clock session",
+    inputSchema: {
+      type: 'object',
+      properties: { clockEventId: { type: 'string' } },
+      required: ['clockEventId'],
+    },
+  });
+
+  Wormhole.expose('timeLog.sends', {
+    description: "The caller's mid-session sends to Redmine on one clock session, oldest first",
+    inputSchema: {
+      type: 'object',
+      properties: { clockEventId: { type: 'string' } },
+      required: ['clockEventId'],
+    },
+  });
+
+  Wormhole.expose('timeLog.cancelCut', {
+    description: 'Drop a cut that has not been sent',
+    inputSchema: { ...periodInput, required: ['clockEventId', 'cutAt'] },
+  });
+
+  const timeLogEntries = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        minutes: { type: 'integer' },
+        github: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { url: { type: 'string' }, minutes: { type: 'integer' } },
+            required: ['url', 'minutes'],
+          },
+        },
+      },
+      required: ['key', 'minutes'],
+    },
+  };
+
+  Wormhole.expose('timeLog.save', {
+    description: "Save a period's entries: minutes per ticket worked, and per GitHub item under it",
+    inputSchema: {
+      ...periodInput,
+      properties: { ...periodInput.properties, entries: timeLogEntries },
+      required: ['clockEventId', 'entries'],
+    },
+  });
+
+  const timeLogSends = {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        comment: { type: 'string' },
+        activityId: { type: 'integer' },
+        billable: {},
+        billableValue: {},
+      },
+      required: ['key'],
+    },
+  };
+
+  Wormhole.expose('timeLog.send', {
+    description:
+      "Send a period's entries to Redmine: one entry per ticket with minutes and an issue, under the activity, comment and Billable value confirmed for it. Irreversible; retrying sends only what failed",
+    inputSchema: {
+      ...periodInput,
+      properties: { ...periodInput.properties, entries: timeLogEntries, sends: timeLogSends },
+      required: ['clockEventId'],
+    },
+  });
+
+  const dayInput = {
+    type: 'object',
+    properties: { date: { type: 'string', description: 'The day, YYYY-MM-DD' } },
+    required: ['date'],
+  };
+
+  Wormhole.expose('timeLog.days', {
+    description:
+      "The days with the caller's clocked-out time not sent to Redmine yet (last week), oldest first",
+    inputSchema: { type: 'object', properties: {} },
+  });
+
+  Wormhole.expose('timeLog.forDay', {
+    description:
+      "One day's clocked-out sessions not sent to Redmine yet, as one log: tickets merged, budgets added up",
+    inputSchema: dayInput,
+  });
+
+  Wormhole.expose('timeLog.sendDay', {
+    description:
+      "Send a day's clocked-out sessions to Redmine: one entry per ticket for the day. Irreversible; retrying sends only what failed",
+    inputSchema: {
+      ...dayInput,
+      properties: {
+        ...dayInput.properties,
+        entries: timeLogEntries,
+        sends: timeLogSends,
+        clockEventIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            "The day's sessions as timeLog.forDay returned them. Required for the first send: a day whose sessions changed since is refused (day-changed)",
+        },
+        budget: {
+          type: 'number',
+          description:
+            "The day's budget in minutes as timeLog.forDay returned it. Required for the first send, like clockEventIds",
+        },
+      },
     },
   });
 
@@ -2176,7 +2301,10 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         conversations: { type: 'array', items: huddleConversationSchema },
-        canStartStandup: { type: 'boolean', description: 'Whether the caller may start a standup (#957)' },
+        canStartStandup: {
+          type: 'boolean',
+          description: 'Whether the caller may start a standup (#957)',
+        },
       },
     },
   });
@@ -2199,7 +2327,7 @@ Meteor.startup(async () => {
 
   Wormhole.expose('huddle.undoStart', {
     description:
-      "Undo a standup, team conversation or direct conversation the caller just started, while nobody has posted in it (#967). A standup reopens the one its start closed. Refused once someone has posted, after the undo window, or by anyone but the starter",
+      'Undo a standup, team conversation or direct conversation the caller just started, while nobody has posted in it (#967). A standup reopens the one its start closed. Refused once someone has posted, after the undo window, or by anyone but the starter',
     inputSchema: {
       type: 'object',
       properties: { conversationId: { type: 'string' } },
@@ -2398,7 +2526,10 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         entryId: { type: 'string' },
-        now: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        now: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
         tz: { type: 'string' },
         discardSessionId: { type: 'string' },
       },
@@ -2411,7 +2542,10 @@ Meteor.startup(async () => {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        now: { type: 'number', description: 'Ignored: the time is the server’s (#959). Older apps send it' },
+        now: {
+          type: 'number',
+          description: 'Ignored: the time is the server’s (#959). Older apps send it',
+        },
         discardUpdate: { type: 'boolean' },
       },
       required: ['sessionId'],

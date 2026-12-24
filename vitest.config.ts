@@ -11,6 +11,7 @@ export default defineConfig({
       'packages/ticket-sources/**/*.test.ts',
       'packages/app-links/**/*.test.ts',
       'packages/build-info/**/*.test.ts',
+      'packages/time-spans/**/*.test.ts',
       // Run by the frontend's own server, so tested with it.
       'scripts/**/*.test.ts',
     ],

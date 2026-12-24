@@ -1,0 +1,945 @@
+/**
+ * The session time log (#981): how a clock session's worked time is shared
+ * across the tickets worked in it, one period at a time (see time-log-core.js).
+ *
+ * One `timelogs` row per period, unique on `userId` + `clockEventId` + `cutAt`:
+ *   userId, clockEventId, teamId
+ *   cutAt            null for the final period (up to clock-out); otherwise the
+ *                    server time "Send time so far" was pressed
+ *   entries          [{ key, minutes, github: [{ url, minutes }] }], null until saved;
+ *                    `key` is the ticket's `source:ticketId`
+ *   savedAt          when the entries were last saved
+ *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
+ *                    entries are frozen from then, and a cut sent is where the
+ *                    session's next period starts
+ *   shares           written with sendStartedAt: each Redmine ticket-day the
+ *                    send covers, [{ key, issueId, date, seconds, minutes }]
+ *                    (`datedShares`), reused by every retry so a timer edited
+ *                    or deleted since can't change what goes
+ *   sentToRedmineAt  when every entry for a Redmine issue had gone
+ *   createdAt
+ *
+ * The Redmine entries a send created are ledger rows (redmine-time-sync.js)
+ * carrying this row's `_id` as `timeLogId`.
+ *
+ * A **day** is how clocked-out sessions go to Redmine: every session of the
+ * day not sent yet, its tickets merged and its budgets added up, sent as one
+ * entry per ticket. Mid-session sends stay one period. A day send is one
+ * `timelogdays` row, whose `_id` its ledger rows carry as `timeLogId`:
+ *   userId, date, clockEventIds  the day and the sessions it covers, oldest first
+ *   entries, shares, savedAt, sendStartedAt, sentToRedmineAt, createdAt  as above; the
+ *                    row is written when the send starts
+ *
+ * Titles, budgets, defaults and timer totals are worked out at read time, never
+ * stored. Every time written here is the server's, read once per call.
+ */
+import { Meteor } from 'meteor/meteor';
+import { MongoInternals } from 'meteor/mongo';
+import { coveredSeconds } from '@timehuddle/time-spans';
+
+import { requireIdentity } from './auth-bridge';
+import { findBreaksForEvent } from './clock-core';
+import { isValidId, rawDb } from './collections';
+import { linkedGithubWork } from './github-work';
+import { findRedmineAccount } from './redmine-account';
+import { issueDetails, roundingStepByShift, withPushLock } from './redmine';
+import { onDefaultRedmine } from './redmine-client';
+import { buildPushRows, wholeMinutes } from './redmine-time-entries';
+import { RedmineTimeSyncs } from './collections';
+import { recordCovered } from './redmine-time-sync';
+import { normalizeSource, refKey, resolveTicketRefs, HUDDLE, REDMINE } from './ticket-refs';
+import {
+  earlierSends,
+  entriesProblem,
+  evenSplit,
+  handledOutsideLogs,
+  handledSpans,
+  ledgerSecondsIn,
+  mergeTickets,
+  periodBounds,
+  periodDay,
+  periodBudget,
+  periodTickets,
+  sentMinutesBefore,
+  splitByDays,
+  workedSeconds,
+} from './time-log-core';
+
+const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
+
+export const timeLogs = () => rawDb().collection('timelogs');
+export const timeLogDays = () => rawDb().collection('timelogdays');
+const clockEvents = () => rawDb().collection('clockevents');
+const timers = () => rawDb().collection('timers');
+const workItems = () => rawDb().collection('workitems');
+const tickets = () => rawDb().collection('tickets');
+
+const ERRORS = {
+  'unknown-ticket': 'Only tickets worked in this period can be logged.',
+  'bad-minutes': 'Times must be whole, non-negative minutes.',
+  'bad-github': 'GitHub work must be a pull request or issue link.',
+  'github-over': 'A ticket’s GitHub work adds up to more than the ticket.',
+  'over-budget': 'The tickets add up to more than the session.',
+  'bad-request': 'entries must be a list.',
+};
+
+/** How far back clocked-out sessions are offered for sending by day. */
+const UNSENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const toObjectIds = (ids) => [...new Set(ids)].filter(isValidId).map((id) => new ObjectId(id));
+
+/** The caller's own clock session, or a hard stop. */
+async function ownSession(userId, clockEventId) {
+  const session = isValidId(clockEventId)
+    ? await clockEvents().findOne({ _id: new ObjectId(clockEventId), userId })
+    : null;
+  if (!session) throw new Meteor.Error('not-found', 'Clock session not found');
+  return session;
+}
+
+/** `cutAt` as given: null for the final period, else a time. */
+function cutTime(cutAt) {
+  if (cutAt == null) return null;
+  if (!Number.isFinite(cutAt)) throw new Meteor.Error('bad-request', 'cutAt must be a time');
+  return cutAt;
+}
+
+/** The ticket key (`source:ticketId`) each work item stands for, by work item id. */
+async function keysByWorkItem(workItemIds) {
+  const rows = await workItems()
+    .find({ _id: { $in: toObjectIds(workItemIds) } }, { projection: { source: 1, ticketId: 1 } })
+    .toArray();
+  return new Map(
+    rows.map((row) => [
+      row._id.toHexString(),
+      refKey(normalizeSource(row.source), String(row.ticketId)),
+    ]),
+  );
+}
+
+/**
+ * The open GitHub work each ticket links to, by key: from a TimeHuddle
+ * ticket's description and the Redmine issue it is linked to, or from a
+ * Redmine issue's own description (`github-work.js`).
+ */
+async function githubByKey(userId, keys) {
+  const huddleIds = keys
+    .filter((key) => key.startsWith(`${HUDDLE}:`))
+    .map((key) => key.slice(HUDDLE.length + 1));
+  const rows = huddleIds.length
+    ? await tickets()
+        .find(
+          { _id: { $in: toObjectIds(huddleIds) } },
+          { projection: { description: 1, linkedIssue: 1 } },
+        )
+        .toArray()
+    : [];
+  const byKey = new Map(rows.map((row) => [refKey(HUDDLE, row._id.toHexString()), row]));
+  return linkedGithubWork(
+    userId,
+    keys.map((key) => {
+      if (key.startsWith(`${REDMINE}:`)) {
+        return { key, redmineIssue: { id: key.slice(REDMINE.length + 1) } };
+      }
+      const row = byKey.get(key);
+      const linked = row?.linkedIssue?.source === REDMINE ? row.linkedIssue : null;
+      return {
+        key,
+        description: row?.description ?? null,
+        redmineIssue: linked ? { id: linked.id, host: linked.host ?? null } : null,
+      };
+    }),
+  );
+}
+
+/**
+ * The push dialog's actions outside session logs on these timers' ticket-days
+ * up to `before`, by `issueId|date`, oldest first: `{at, discarded, seconds,
+ * minutes}`, `minutes` being what an entry logged. A row with no time
+ * recorded (from before times were kept) is taken as the latest, covering the
+ * whole day.
+ */
+async function dialogActions(userId, sessionTimers, issueOf, before) {
+  const days = new Map();
+  for (const timer of sessionTimers) {
+    const issueId = issueOf(timer);
+    if (issueId) {
+      days.set(`${issueId}|${timer.date}`, { ticketId: String(issueId), date: timer.date });
+    }
+  }
+  if (!days.size) return new Map();
+  const rows = await RedmineTimeSyncs.find(
+    {
+      userId,
+      timeLogId: { $exists: false },
+      $and: [
+        { $or: [{ redmineTimeEntryId: { $type: 'number' } }, { discardedAt: { $type: 'date' } }] },
+        { $or: [...days.values()] },
+      ],
+    },
+    {
+      fields: {
+        ticketId: 1,
+        date: 1,
+        lastAttemptAt: 1,
+        discardedAt: 1,
+        syncedSeconds: 1,
+        syncedHours: 1,
+      },
+    },
+  ).fetchAsync();
+  const byDay = new Map();
+  for (const row of rows) {
+    const recorded = (row.discardedAt ?? row.lastAttemptAt)?.getTime();
+    if (recorded > before) continue;
+    const seconds = row.syncedSeconds ?? 0;
+    const day = `${row.ticketId}|${row.date}`;
+    byDay.set(day, [
+      ...(byDay.get(day) ?? []),
+      {
+        at: recorded ?? Infinity,
+        discarded: Boolean(row.discardedAt),
+        seconds,
+        minutes: row.discardedAt ? 0 : Math.round((row.syncedHours ?? seconds / 3600) * 60),
+      },
+    ]);
+  }
+  for (const actions of byDay.values()) actions.sort((a, b) => a.at - b.at);
+  return byDay;
+}
+
+/**
+ * Everything about one period: its bounds, budget and tickets, and its saved
+ * row if any. Throws when the period can't exist (an open session's final
+ * period, or a cut that isn't pending or sent).
+ */
+export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = {}) {
+  const cutAt = cutTime(rawCutAt);
+  const session = await ownSession(userId, clockEventId);
+  const [logs, breaks, sessionTimers, account] = await Promise.all([
+    timeLogs().find({ userId, clockEventId }).toArray(),
+    findBreaksForEvent(clockEventId),
+    timers()
+      .find(
+        { userId, clockEventId },
+        {
+          projection: {
+            workItemId: 1,
+            startTime: 1,
+            endTime: 1,
+            date: 1,
+            durationSeconds: 1,
+            redmineIssueId: 1,
+          },
+        },
+      )
+      .toArray(),
+    findRedmineAccount(userId),
+  ]);
+  const row = logs.find((log) => (log.cutAt ?? null) === cutAt) ?? null;
+  // A cut not sent by clock-out is dropped: the clock-out prompt covers its
+  // time. So is one a later cut's send passed: that send covers it.
+  const superseded =
+    cutAt != null &&
+    logs.some((log) => log.cutAt != null && log.cutAt > cutAt && log.sendStartedAt != null);
+  const dropped = row?.sendStartedAt == null && (session.endTime != null || superseded);
+  if (cutAt != null && (!row || dropped)) {
+    throw new Meteor.Error('not-found', 'That send was cancelled');
+  }
+  const bounds = periodBounds(session, logs, cutAt);
+  if (!bounds) throw new Meteor.Error('session-open', 'Clock out to log this session');
+
+  const keyOf = await keysByWorkItem(sessionTimers.map((timer) => timer.workItemId));
+  const key = (timer) => keyOf.get(timer.workItemId);
+  // Time the push dialog already sent or marked "Never send" isn't this log's
+  // to share: its runs are left out, and the time they took off the budget.
+  const issueOf = (timer) =>
+    key(timer)
+      ? redmineIssueOf({ key: key(timer), redmineIssueId: timer.redmineIssueId }, account)
+      : null;
+  // A log frozen by a send keeps what it froze: the dialog's later actions are
+  // reported when it is sent again (`sent-from-panel`), not dropped here.
+  const handledBefore = row?.sendStartedAt ?? frozenAt ?? Infinity;
+  const actions = await dialogActions(userId, sessionTimers, issueOf, handledBefore);
+  const actionsOf = (timer) => actions.get(`${issueOf(timer)}|${timer.date}`) ?? [];
+  const handledAt = new Map(
+    [...actions].map(([day, list]) => [day, list.at(-1).at]),
+  );
+  const handled = handledOutsideLogs(sessionTimers, issueOf, handledAt);
+  const handledSet = new Set(handled);
+  const ownTimers = sessionTimers.filter((timer) => !handledSet.has(timer));
+  const worked = periodTickets(ownTimers, bounds.start, bounds.end, key);
+  // Each handled run goes with the dialog action that took it: the first after
+  // it ended. Discarded time was never owed, so it comes off before rounding;
+  // time the dialog sent comes off the rounded target as the minutes it
+  // logged (an entry covering more than this run, its share by seconds).
+  const discardedSpans = [];
+  let dialogMinutes = 0;
+  for (const timer of handled) {
+    const action = actionsOf(timer).find((each) => each.at >= timer.endTime);
+    if (!action) continue;
+    const spans = handledSpans([timer], () => action.at, {
+      sessionStart: session.startTime,
+      start: bounds.start,
+      end: bounds.end,
+      logs,
+    });
+    if (action.discarded) {
+      discardedSpans.push(...spans);
+    } else if (action.seconds > 0) {
+      // As the ledger counted the run (its recorded seconds, edits and all).
+      const seconds = spans.reduce(
+        (sum, span) => sum + ledgerSecondsIn(timer, span.start, span.end),
+        0,
+      );
+      dialogMinutes += (action.minutes * Math.min(seconds, action.seconds)) / action.seconds;
+    }
+  }
+  const step = account
+    ? (await roundingStepByShift([clockEventId], account)).get(clockEventId)
+    : undefined;
+  const sentMinutes = sentMinutesBefore(logs, bounds.start) + Math.round(dialogMinutes);
+  const budget = periodBudget({
+    sessionWorkedSeconds: Math.max(
+      0,
+      workedSeconds(session.startTime, bounds.end, breaks) - coveredSeconds(discardedSpans),
+    ),
+    step,
+    sentMinutes,
+  });
+  return {
+    clockEventId,
+    session,
+    logs,
+    row,
+    cutAt,
+    bounds,
+    breaks,
+    worked,
+    step,
+    sentMinutes,
+    budget,
+    account,
+  };
+}
+
+/** The entries to show: as saved, else the budget split evenly. */
+function entriesOf(row, worked, even) {
+  if (row?.entries) return row.entries;
+  return worked.map((ticket, i) => ({ key: ticket.key, minutes: even[i], github: [] }));
+}
+
+/** The Redmine issue a period ticket's time goes to, or null for none. */
+function redmineIssueOf(ticket, account) {
+  const [source, ...id] = ticket.key.split(':');
+  if (source === REDMINE) return id.join(':');
+  // A link names an issue on the deployment's own Redmine (see `redmineStampFor`).
+  return ticket.redmineIssueId && account && onDefaultRedmine(account)
+    ? ticket.redmineIssueId
+    : null;
+}
+
+/**
+ * A log's Redmine tickets by day, as they are sent: each ticket's minutes
+ * shared across the days it ran on (`splitByDays`), one share per ticket-day,
+ * `{key, issueId, date, seconds, minutes}` with `seconds` as the ledger counts
+ * them. Tickets with no Redmine issue are left out; one not in `entries` has
+ * no minutes.
+ */
+export function datedShares(account, worked, entries) {
+  const minutesOf = new Map(entries.map((entry) => [entry.key, entry.minutes]));
+  return worked.flatMap((ticket) => {
+    const issueId = redmineIssueOf(ticket, account);
+    if (!issueId) return [];
+    // A worked ticket left out of the entries was given no minutes: its time
+    // is covered like any zero share, never left for the push dialog.
+    const minutes = splitByDays(minutesOf.get(ticket.key) ?? 0, ticket.days);
+    return ticket.days.map((day, i) => ({
+      key: ticket.key,
+      issueId,
+      date: day.date,
+      seconds: day.seconds,
+      minutes: minutes[i],
+    }));
+  });
+}
+
+/**
+ * The push dialog's row (`buildPushRows`) for each share, by `key|date`, and
+ * one per ticket for the send dialog (`byTicket`, its whole minutes on its
+ * first day), which shows a ticket as one line.
+ */
+export async function redmineRowsFor(userId, account, shares) {
+  if (!shares.length) return { byShare: new Map(), byTicket: new Map() };
+  const { issuesById, resolveActivity } = await issueDetails(
+    userId,
+    account,
+    shares.map((share) => share.issueId),
+  );
+  const rowOf = (share) =>
+    buildPushRows(
+      [
+        {
+          ticketId: share.issueId,
+          date: share.date,
+          seconds: share.seconds,
+          minutes: share.minutes,
+        },
+      ],
+      issuesById,
+      resolveActivity,
+    )[0];
+  const byTicket = new Map();
+  for (const share of shares) {
+    const into = byTicket.get(share.key);
+    byTicket.set(
+      share.key,
+      into
+        ? { ...into, seconds: into.seconds + share.seconds, minutes: into.minutes + share.minutes }
+        : { ...share },
+    );
+  }
+  return {
+    byShare: new Map(shares.map((share) => [shareKey(share), rowOf(share)])),
+    byTicket: new Map([...byTicket].map(([key, share]) => [key, rowOf(share)])),
+  };
+}
+
+/** How a log's ticket-day is named among what its sends handled. */
+export const shareKey = ({ key, date }) => `${key}|${date}`;
+
+/**
+ * The ticket-days (`shareKey`) a log's sends (its row id, hex) have handled:
+ * put in Redmine, or covered with no minutes.
+ */
+export async function handledShares(timeLogId) {
+  if (!timeLogId) return new Set();
+  const rows = await RedmineTimeSyncs.find(
+    {
+      timeLogId,
+      $or: [
+        { redmineTimeEntryId: { $type: 'number' } },
+        { coveredAt: { $type: 'date' } },
+        { coveredByEntryId: { $type: 'number' } },
+      ],
+    },
+    { fields: { ticketKey: 1, date: 1 } },
+  ).fetchAsync();
+  return new Set(rows.map((row) => shareKey({ key: row.ticketKey, date: row.date })));
+}
+
+/**
+ * Records the log's shares with no minutes, not handled yet, as covered: once
+ * a log is done, every ticket it split is handled, a zero share included, so
+ * the push dialog never offers that time again.
+ */
+export async function coverZeroShares(userId, timeLogId, shares, at) {
+  const handled = await handledShares(timeLogId);
+  for (const share of shares) {
+    if (share.minutes > 0 || handled.has(shareKey(share))) continue;
+    await recordCovered(userId, share.issueId, share.date, {
+      seconds: share.seconds,
+      timeLogId,
+      ticketKey: share.key,
+      at: new Date(at),
+    });
+  }
+}
+
+/** Only the fields a log entry has, in whole minutes. */
+const cleanEntries = (entries) =>
+  entries.map((entry) => ({
+    key: entry.key,
+    minutes: entry.minutes,
+    github: (entry.github ?? []).map((item) => ({ url: item.url, minutes: item.minutes })),
+  }));
+
+/**
+ * Saves a period's entries after checking them against the period, with any
+ * extra fields (`savedAt`, `sendStartedAt`). Refuses once a send has started:
+ * from then the entries are what Redmine was told.
+ * @returns the period's row as written
+ */
+export async function writeEntries(userId, period, entries, fields) {
+  if (period.row?.sendStartedAt != null || (await sentByDay(userId, period))) {
+    throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
+  }
+  const problem = entriesProblem(entries, {
+    keys: period.worked.map((ticket) => ticket.key),
+    budget: period.budget,
+  });
+  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  return timeLogs().findOneAndUpdate(
+    { userId, clockEventId: period.clockEventId, cutAt: period.cutAt },
+    {
+      $set: { entries: cleanEntries(entries), teamId: period.session.teamId, ...fields },
+      $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
+    },
+    { upsert: true, returnDocument: 'after' },
+  );
+}
+
+/** Whether a session's final period went with its day (a day send covers it). */
+async function sentByDay(userId, period) {
+  if (period.cutAt != null) return false;
+  return (await timeLogDays().countDocuments({ userId, clockEventIds: period.clockEventId })) > 0;
+}
+
+/**
+ * The caller's clocked-out periods not sent yet, from sessions ended in the
+ * last week, oldest first, each with its `date`. A session a day send covers,
+ * or whose final period was sent on its own, is left out, and so is a period
+ * with no Redmine ticket: nothing of it would go.
+ */
+async function unsentPeriods(userId, now) {
+  const sessions = await clockEvents()
+    .find({ userId, endTime: { $gte: now - UNSENT_WINDOW_MS } }, { projection: { _id: 1 } })
+    .toArray();
+  const ids = sessions.map((session) => session._id.toHexString());
+  const [sentAlone, days] = await Promise.all([
+    timeLogs()
+      .find(
+        { userId, clockEventId: { $in: ids }, cutAt: null, sendStartedAt: { $ne: null } },
+        { projection: { clockEventId: 1 } },
+      )
+      .toArray(),
+    timeLogDays()
+      .find({ userId, clockEventIds: { $in: ids } }, { projection: { clockEventIds: 1 } })
+      .toArray(),
+  ]);
+  const sent = new Set([
+    ...sentAlone.map((row) => row.clockEventId),
+    ...days.flatMap((day) => day.clockEventIds),
+  ]);
+  const periods = (
+    await Promise.all(ids.filter((id) => !sent.has(id)).map((id) => loadPeriod(userId, id, null)))
+  ).filter((period) => period.worked.some((ticket) => redmineIssueOf(ticket, period.account)));
+  const settled = await Promise.all(
+    periods.map((period) => period.budget === 0 && settleEmptyPeriod(userId, period, now)),
+  );
+  return periods
+    .filter((_, i) => !settled[i])
+    .map((period) => ({ ...period, date: periodDay(period.worked) }))
+    .sort((a, b) => a.bounds.start - b.bounds.start);
+}
+
+/**
+ * Settles a final period with nothing left to share (what was sent mid-session
+ * already covers the session's rounded time): it is logged as sent with every
+ * ticket at zero, and its time is covered in the ledger with no Redmine entry,
+ * so neither the day prompt nor the push dialog offers it again.
+ * @returns whether it is settled (false when another call is settling it)
+ */
+async function settleEmptyPeriod(userId, period, now) {
+  const entries = period.worked.map((ticket) => ({ key: ticket.key, minutes: 0, github: [] }));
+  const shares = datedShares(period.account, period.worked, entries);
+  let log;
+  try {
+    log = await timeLogs().findOneAndUpdate(
+      { userId, clockEventId: period.clockEventId, cutAt: null, sendStartedAt: null },
+      {
+        $set: {
+          entries,
+          teamId: period.session.teamId,
+          savedAt: now,
+          sendStartedAt: now,
+          sentToRedmineAt: now,
+          shares,
+        },
+        $setOnInsert: { createdAt: now },
+      },
+      { upsert: true, returnDocument: 'after' },
+    );
+  } catch (error) {
+    // Another call settled it first (the row's unique index).
+    if (error?.code === 11000) return true;
+    throw error;
+  }
+  await coverZeroShares(userId, log._id.toHexString(), shares, now);
+  return true;
+}
+
+/**
+ * The caller's mid-session sends that started and didn't finish, from sessions
+ * ended in the last week, oldest first: `{clockEventId, cutAt, date}`. They are
+ * offered on their own, so one stays retryable whatever happens to its day.
+ */
+async function unfinishedCuts(userId, now) {
+  const rows = await timeLogs()
+    .find(
+      { userId, cutAt: { $ne: null }, sendStartedAt: { $ne: null }, sentToRedmineAt: null },
+      { projection: { clockEventId: 1, cutAt: 1 } },
+    )
+    .toArray();
+  if (!rows.length) return [];
+  const ended = await clockEvents()
+    .find(
+      {
+        _id: { $in: toObjectIds(rows.map((row) => row.clockEventId)) },
+        endTime: { $gte: now - UNSENT_WINDOW_MS },
+      },
+      { projection: { _id: 1 } },
+    )
+    .toArray();
+  const endedIds = new Set(ended.map((session) => session._id.toHexString()));
+  const cuts = await Promise.all(
+    rows
+      .filter((row) => endedIds.has(row.clockEventId))
+      .map(async (row) => {
+        const period = await loadPeriod(userId, row.clockEventId, row.cutAt);
+        return { clockEventId: row.clockEventId, cutAt: row.cutAt, date: periodDay(period.worked) };
+      }),
+  );
+  return cuts.sort((a, b) => a.cutAt - b.cutAt);
+}
+
+/**
+ * The days with clocked-out time not sent yet, oldest first: `{date, sessions}`.
+ * A day whose send started and didn't finish stands for its date until it does.
+ */
+async function unsentDays(userId, now) {
+  const [started, periods] = await Promise.all([
+    timeLogDays().find({ userId, sentToRedmineAt: null }).toArray(),
+    unsentPeriods(userId, now),
+  ]);
+  const byDate = new Map(started.map((day) => [day.date, day.clockEventIds.length]));
+  for (const period of periods) {
+    if (!started.some((day) => day.date === period.date)) {
+      byDate.set(period.date, (byDate.get(period.date) ?? 0) + 1);
+    }
+  }
+  return [...byDate]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, sessions]) => ({ date, sessions }));
+}
+
+/**
+ * Everything about one day: its periods, their tickets merged and budgets
+ * added up, and its `timelogdays` row once a send started. That row's
+ * sessions are the day until it finishes; before it, the day's unsent periods.
+ */
+export async function loadDay(userId, date, now) {
+  if (typeof date !== 'string' || !DATE.test(date)) {
+    throw new Meteor.Error('bad-request', 'date must be a day');
+  }
+  const row = await timeLogDays().findOne({ userId, date, sentToRedmineAt: null });
+  const periods = row
+    ? await frozenDayPeriods(userId, row)
+    : (await unsentPeriods(userId, now)).filter((period) => period.date === date);
+  // A frozen day retries from its frozen shares, even with every session gone.
+  if (!periods.length && !row) {
+    throw new Meteor.Error('not-found', 'Nothing left to send for that day');
+  }
+  const worked = mergeTickets(periods.map((period) => period.worked));
+  return {
+    date,
+    row,
+    periods,
+    worked,
+    budget: periods.reduce((sum, period) => sum + period.budget, 0),
+    // The default split keeps each session's own: its budget split evenly
+    // across its tickets, a ticket's shares added up over the day.
+    even: worked.map((ticket) =>
+      periods.reduce((sum, period) => {
+        const at = period.worked.findIndex((each) => each.key === ticket.key);
+        return at < 0 ? sum : sum + evenSplit(period.budget, period.worked.length)[at];
+      }, 0),
+    ),
+    account: periods[0]?.account ?? (await findRedmineAccount(userId)),
+  };
+}
+
+/**
+ * A frozen day's sessions still there. One deleted after the send started is
+ * left out: what it held is in the day's frozen entries and shares, so the
+ * rest still goes.
+ */
+async function frozenDayPeriods(userId, row) {
+  const periods = await Promise.all(
+    row.clockEventIds.map((id) =>
+      loadPeriod(userId, id, null, { frozenAt: row.sendStartedAt }).catch((error) => {
+        if (error?.error === 'not-found') return null;
+        throw error;
+      }),
+    ),
+  );
+  return periods.filter(Boolean);
+}
+
+/**
+ * Starts a day's send: checks the entries against the day as the prompt
+ * showed it (`shown`: its `clockEventIds` and `budget`) and writes its row,
+ * frozen from now. Runs under the push lock, so a day is only started once.
+ * @returns the row as written
+ */
+export async function startDaySend(userId, day, entries, now, shown) {
+  // The split was made for the day as the prompt showed it: a session ended
+  // or a budget moved since, and it would cover time it never saw.
+  const ids = day.periods.map((period) => period.clockEventId);
+  const sameSessions =
+    Array.isArray(shown?.clockEventIds) &&
+    shown.clockEventIds.length === ids.length &&
+    ids.every((id) => shown.clockEventIds.includes(id));
+  if (!sameSessions || shown.budget !== day.budget) {
+    throw new Meteor.Error(
+      'day-changed',
+      'This day changed since you opened it. Check the split again, then send.',
+    );
+  }
+  const problem = entriesProblem(entries, {
+    keys: day.worked.map((ticket) => ticket.key),
+    budget: day.budget,
+  });
+  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  const row = {
+    userId,
+    date: day.date,
+    clockEventIds: day.periods.map((period) => period.clockEventId),
+    entries: cleanEntries(entries),
+    // Frozen with the entries: what each ticket-day is sent as on every retry.
+    shares: datedShares(day.account, day.worked, entries),
+    savedAt: now,
+    sendStartedAt: now,
+    sentToRedmineAt: null,
+    createdAt: now,
+  };
+  const { insertedId } = await timeLogDays().insertOne(row);
+  return { ...row, _id: insertedId };
+}
+
+/**
+ * What the views show of a log, a period's or a day's: the interface, the
+ * tickets with their titles, timer time, linked GitHub work, even share and
+ * Redmine entry, and the entries as saved or split evenly.
+ */
+/**
+ * A frozen log's tickets: those its frozen entries hold, worked now or gone
+ * from the timers (a work entry deleted or moved after a partial send), so
+ * what is left to retry stays on screen and nothing new blocks it. Their days come from the
+ * frozen shares; they have no timer time now.
+ */
+function withFrozenTickets(worked, row) {
+  if (row?.sendStartedAt == null || !row.entries) return worked;
+  // Only what was frozen: a ticket worked now but not in the entries (a work
+  // entry moved to it since) has no share to send, and would block the rest.
+  const frozen = new Set(row.entries.map((entry) => entry.key));
+  const live = worked.filter((ticket) => frozen.has(ticket.key));
+  const present = new Set(live.map((ticket) => ticket.key));
+  const gone = row.entries
+    .filter((entry) => !present.has(entry.key))
+    .map((entry) => ({
+      key: entry.key,
+      timerSeconds: 0,
+      days: (row.shares ?? [])
+        .filter((share) => share.key === entry.key)
+        .map((share) => ({ date: share.date, seconds: share.seconds })),
+      redmineIssueId: null,
+    }));
+  return [...live, ...gone];
+}
+
+async function logView(userId, { worked: live, budget, row, account, even: given }) {
+  const worked = withFrozenTickets(live, row);
+  const keys = worked.map((ticket) => ticket.key);
+  const even = given ?? evenSplit(budget, worked.length);
+  const entries = entriesOf(row, worked, even);
+  const shares = account ? (row?.shares ?? datedShares(account, worked, entries)) : [];
+  const [display, github, redmine, handled] = await Promise.all([
+    resolveTicketRefs(
+      userId,
+      keys.map((key) => {
+        const [source, ...id] = key.split(':');
+        return { source, ticketId: id.join(':') };
+      }),
+    ),
+    // Only the Redmine prompt lists them; the GitHub card has no sub-rows.
+    account ? githubByKey(userId, keys) : new Map(),
+    redmineRowsFor(userId, account, shares),
+    handledShares(row?._id.toHexString()),
+  ]);
+  // A ticket is sent once every day of it is.
+  const sentKeys = new Set(
+    keys.filter((key) => {
+      const own = shares.filter((share) => share.key === key);
+      return own.length > 0 && own.every((share) => handled.has(shareKey(share)));
+    }),
+  );
+  return {
+    interface: account ? 'redmine' : 'github',
+    budget,
+    tickets: worked.map((ticket, i) => ({
+      key: ticket.key,
+      timerSeconds: ticket.timerSeconds,
+      evenMinutes: even[i],
+      title: display.get(ticket.key)?.title ?? null,
+      url: display.get(ticket.key)?.url ?? null,
+      github: github.get(ticket.key) ?? [],
+      redmine: redmine.byTicket.get(ticket.key) ?? null,
+      sent: sentKeys.has(ticket.key),
+    })),
+    entries,
+    savedAt: row?.savedAt ?? null,
+    sendStartedAt: row?.sendStartedAt ?? null,
+    sentToRedmineAt: row?.sentToRedmineAt ?? null,
+  };
+}
+
+const periodWorkedMinutes = ({ bounds, breaks }) =>
+  wholeMinutes(workedSeconds(bounds.start, bounds.end, breaks));
+const sessionWorkedMinutes = ({ session, bounds, breaks }) =>
+  wholeMinutes(workedSeconds(session.startTime, bounds.end, breaks));
+const sumOf = (periods, minutesOf) => periods.reduce((sum, period) => sum + minutesOf(period), 0);
+
+Meteor.startup(async () => {
+  try {
+    await timeLogs().createIndex({ userId: 1, clockEventId: 1, cutAt: 1 }, { unique: true });
+    await timeLogDays().createIndex({ userId: 1, date: 1 });
+    await timeLogDays().createIndex({ userId: 1, clockEventIds: 1 });
+  } catch (error) {
+    console.error('[time-log] failed to create indexes:', error);
+  }
+});
+
+Meteor.methods({
+  /**
+   * One period of a clock session, ready to log: its bounds, the interface
+   * (`redmine` when the user has linked Redmine, else `github`), the budget and
+   * how it was reached, the tickets worked with their titles, timer time,
+   * linked GitHub work and even share (for Split evenly), and the entries as
+   * saved or split evenly.
+   */
+  async 'timeLog.forPeriod'({ clockEventId, cutAt = null } = {}) {
+    const { userId } = await requireIdentity(this);
+    const period = await loadPeriod(userId, clockEventId, cutAt);
+    const { logs, bounds, step, sentMinutes } = period;
+    return {
+      clockEventId,
+      cutAt: period.cutAt,
+      start: bounds.start,
+      end: bounds.end,
+      final: bounds.final,
+      step: step ?? null,
+      workedMinutes: periodWorkedMinutes(period),
+      sessionWorkedMinutes: sessionWorkedMinutes(period),
+      sentMinutes,
+      earlierSends: earlierSends(logs, bounds.start),
+      ...(await logView(userId, period)),
+    };
+  },
+
+  /**
+   * The days with clocked-out time not sent to Redmine yet, oldest first, and
+   * the mid-session sends of ended sessions that didn't finish (`cuts`).
+   */
+  async 'timeLog.days'() {
+    const { userId } = await requireIdentity(this);
+    if (!(await findRedmineAccount(userId))) return { days: [], cuts: [] };
+    const now = Date.now();
+    const [days, cuts] = await Promise.all([unsentDays(userId, now), unfinishedCuts(userId, now)]);
+    return { days, cuts };
+  },
+
+  /**
+   * One day's clocked-out sessions as one log for the Send time to Redmine
+   * prompt: `timeLog.forPeriod`'s shape, its minutes the sessions' added up.
+   */
+  async 'timeLog.forDay'({ date } = {}) {
+    const { userId } = await requireIdentity(this);
+    const day = await loadDay(userId, date, Date.now());
+    const { periods } = day;
+    return {
+      date,
+      sessions: periods.length,
+      // Sent back with the day's first send, so a day that changed since is refused.
+      clockEventIds: periods.map((period) => period.clockEventId),
+      clockEventId: null,
+      cutAt: null,
+      start: periods[0]?.bounds.start ?? day.row.sendStartedAt,
+      end: periods.at(-1)?.bounds.end ?? day.row.sendStartedAt,
+      final: true,
+      step: periods[0]?.step ?? null,
+      workedMinutes: sumOf(periods, periodWorkedMinutes),
+      sessionWorkedMinutes: sumOf(periods, sessionWorkedMinutes),
+      sentMinutes: sumOf(periods, (period) => period.sentMinutes),
+      earlierSends: periods.flatMap((period) => earlierSends(period.logs, period.bounds.start)),
+      ...(await logView(userId, day)),
+    };
+  },
+
+  /**
+   * "Send time so far": freezes a cut at now on the caller's open session. Any
+   * earlier cut not yet sent is dropped; the clock and timers keep running.
+   */
+  async 'timeLog.cut'({ clockEventId } = {}) {
+    const { userId } = await requireIdentity(this);
+    const session = await ownSession(userId, clockEventId);
+    if (session.endTime != null) throw new Meteor.Error('session-ended', 'This session has ended');
+    const breaks = await findBreaksForEvent(clockEventId);
+    if (breaks.some((b) => b.endTime == null)) {
+      throw new Meteor.Error('on-break', 'Resume from your break to send time so far');
+    }
+    // Under the sends' lock: two cuts at once would each drop the other's
+    // before inserting their own, leaving two to send. The lock is on the
+    // Redmine link; without one nothing is sent.
+    const cut = async () => {
+      const now = Date.now();
+      await timeLogs().deleteMany({
+        userId,
+        clockEventId,
+        cutAt: { $ne: null },
+        sendStartedAt: null,
+      });
+      await timeLogs().insertOne({
+        userId,
+        clockEventId,
+        teamId: session.teamId,
+        cutAt: now,
+        entries: null,
+        savedAt: null,
+        sendStartedAt: null,
+        sentToRedmineAt: null,
+        createdAt: now,
+      });
+      return { cutAt: now };
+    };
+    return (await findRedmineAccount(userId)) ? withPushLock(userId, cut) : cut();
+  },
+
+  /** The session's mid-session sends so far, oldest first: `{clockEventId, cutAt, sentAt, minutes, unfinished}`. */
+  async 'timeLog.sends'({ clockEventId } = {}) {
+    const { userId } = await requireIdentity(this);
+    await ownSession(userId, clockEventId);
+    const logs = await timeLogs().find({ userId, clockEventId }).toArray();
+    return { sends: earlierSends(logs, Infinity) };
+  },
+
+  /** Drops a cut that hasn't been sent ("Later" on Send time so far). */
+  async 'timeLog.cancelCut'({ clockEventId, cutAt } = {}) {
+    const { userId } = await requireIdentity(this);
+    await ownSession(userId, clockEventId);
+    const cut = cutTime(cutAt);
+    if (cut == null) throw new Meteor.Error('bad-request', 'cutAt is required');
+    const { deletedCount } = await timeLogs().deleteOne({
+      userId,
+      clockEventId,
+      cutAt: cut,
+      sendStartedAt: null,
+    });
+    return { cancelled: deletedCount === 1 };
+  },
+
+  /** Saves a period's entries after checking them against the period. */
+  async 'timeLog.save'({ clockEventId, cutAt = null, entries } = {}) {
+    const { userId } = await requireIdentity(this);
+    const save = async () => {
+      const period = await loadPeriod(userId, clockEventId, cutAt);
+      const now = Date.now();
+      await writeEntries(userId, period, entries, { savedAt: now });
+      return { savedAt: now };
+    };
+    // Under the sends' lock, so a save can't land after a send froze the
+    // entries. The lock is on the Redmine link: without one nothing is sent.
+    return (await findRedmineAccount(userId)) ? withPushLock(userId, save) : save();
+  },
+});

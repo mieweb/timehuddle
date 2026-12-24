@@ -20,7 +20,7 @@ type SharedListProps = Pick<
   TicketListProps,
   | 'errors'
   | 'isCreator'
-  | 'runningTicketKey'
+  | 'runningTicketKeys'
   | 'timerLoadingKey'
   | 'onToggleTimer'
   | 'isOnBoard'

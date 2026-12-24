@@ -3,16 +3,17 @@
 A TimeHuddle ticket can be linked to one Redmine issue (#636). The ticket stays
 a TimeHuddle ticket; the link says which Redmine issue it stands for.
 
-| File                     | Role                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------- |
-| `TicketLinkFields.tsx`   | The one control for a link: one field, a convert offer, or a Redmine issue (existing/new) |
-| `ticketLinkForm.ts`      | That control's state, and when it is complete enough to save                              |
-| `applyTicketLink.ts`     | Carries the choice out: link, unlink, set the GitHub URL, or create a Redmine issue       |
-| `LinkedIssueSection.tsx` | The "Linked issue" section at the top of the ticket page: show, change, remove            |
-| `linkWarnings.ts`        | What a link change means for time already logged                                          |
-| `useLinkStatus.ts`       | Reads the lock and the viewer's time figures before a link is changed                     |
-| `linkErrors.ts`          | Turns a refused link into a message                                                       |
-| `ticketLinkStrings.ts`   | All user-facing text                                                                      |
+| File                       | Role                                                                                      |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
+| `TicketLinkFields.tsx`     | The one control for a link: one field, a convert offer, or a Redmine issue (existing/new) |
+| `ticketLinkForm.ts`        | That control's state, and when it is complete enough to save                              |
+| `applyTicketLink.ts`       | Carries the choice out: link, unlink, set the GitHub URL, or create a Redmine issue       |
+| `LinkedIssueSection.tsx`   | The "Linked issue" section at the top of the ticket page: show, change, remove            |
+| `LinkedGithubWorkList.tsx` | Under a Redmine link: the open GitHub PRs and issues its descriptions link to (#981)      |
+| `linkWarnings.ts`          | What a link change means for time already logged                                          |
+| `useLinkStatus.ts`         | Reads the lock and the viewer's time figures before a link is changed                     |
+| `linkErrors.ts`            | Turns a refused link into a message                                                       |
+| `ticketLinkStrings.ts`     | All user-facing text                                                                      |
 
 **One control, two places.** `TicketLinkFields` is used by the New Ticket dialog
 (`../TicketCreateModal.tsx`) and by `LinkedIssueSection`, so creating a ticket

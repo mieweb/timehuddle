@@ -42,9 +42,9 @@ function Harness() {
         query={query}
         onQueryChange={setQuery}
         baseUrl={null}
-        runningIssueId={null}
+        runningIssueIds={[]}
         onToggleTimer={vi.fn()}
-        runningTicketKey={null}
+        runningTicketKeys={[]}
         onToggleTicketTimer={vi.fn()}
         boardIssueIds={new Set()}
         boardKnown

@@ -79,7 +79,7 @@ export interface TicketListProps {
   onSelectedChange: (ticket: UnifiedTicket, selected: boolean) => void;
   onSelectAllChange: (selected: boolean) => void;
   /** `${sourceId}:${id}` of the ticket whose timer is running, if any. */
-  runningTicketKey: string | null;
+  runningTicketKeys: readonly string[];
   /** `${sourceId}:${id}` of the row whose timer is mid start/stop, if any. */
   timerLoadingKey: string | null;
   showClosed: boolean;
@@ -139,7 +139,7 @@ export const TicketList: React.FC<TicketListProps> = ({
   selecting,
   onSelectedChange,
   onSelectAllChange,
-  runningTicketKey,
+  runningTicketKeys,
   timerLoadingKey,
   showClosed,
   onShowClosedChange,
@@ -363,7 +363,7 @@ export const TicketList: React.FC<TicketListProps> = ({
             selected={selectedKeys.has(ticket.key)}
             selecting={showSelectionControls}
             onSelectedChange={onSelectedChange}
-            isTimerRunning={runningTicketKey === ticket.key}
+            isTimerRunning={runningTicketKeys.includes(ticket.key)}
             timerLoading={timerLoadingKey === ticket.key}
             // One timer start or stop at a time (TicketStartProvider).
             timerDisabled={timerLoadingKey !== null}

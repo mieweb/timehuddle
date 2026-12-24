@@ -52,11 +52,13 @@ import {
   formatTime,
   formatTimer,
   getActiveClockSeconds,
+  startOfDay,
   toDateString,
 } from '../../lib/timeUtils';
 import { useClockToggle } from '../../lib/useClockToggle';
-import { useRunningTicket } from '../../lib/useRunningTicket';
+import { useRunningTickets } from '../../lib/useRunningTickets';
 import { ticketDetailPath } from '../tickets/sources/types';
+import { todayPlanRows } from '../tickets/todayPlanRows';
 import { useComposerUploads } from '../huddle/useComposerUploads';
 import { UPLOAD_TEXT } from '../huddle/uploadText';
 import {
@@ -86,6 +88,9 @@ import { ticketTimerText as timerText, timerLabel } from '../timers/ticketTimerS
 import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs';
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
+import { SendTimeSoFar } from '../session-log/SendTimeSoFar';
+import { SessionTimeLog } from '../session-log/SessionTimeLog';
+import { useUnsentRedmineDays } from '../session-log/useUnsentRedmineDays';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
 import { sessionSecondsByTicket, withTicketTimes } from './wrapUpTimes';
@@ -182,8 +187,8 @@ export const ClockPage: React.FC = () => {
   const isPaused = !!activeClockEvent?.isPaused;
   const sessionSeconds = getActiveClockSeconds(activeClockEvent, currentTime);
 
-  // Active ticket under the session timer — shared hook (getRunning + getDay).
-  const runningTicket = useRunningTicket(isClockedIn);
+  // Active tickets under the session timer — shared hook (getRunning + getDay).
+  const runningTickets = useRunningTickets(isClockedIn).tickets;
   // A timer started while clocked out, waiting for this clock-in (#586).
   const {
     pending: pendingStart,
@@ -194,18 +199,15 @@ export const ClockPage: React.FC = () => {
   const sessionPlan = useSessionPlan();
   // Once clocked in, the editor the plan was written in shows it as a
   // checklist: each ticket a line with its ▶/⏸ and running time (M4).
-  const planEditor = usePlanTaskEditor(sessionPlan, runningTicket);
+  const planEditor = usePlanTaskEditor(sessionPlan, runningTickets);
   // Clocking out with a plan ticket still running asks whether it's done (M5).
-  const runningCheck = useRunningPlanTicketCheck(sessionPlan, runningTicket);
-  // The running ticket's time this session counts its earlier stints too, as its
+  const runningCheck = useRunningPlanTicketCheck(sessionPlan, runningTickets);
+  // A running ticket's time this session counts its earlier stints too, as its
   // checklist line does.
-  const runningTicketPriorMs = useMemo(() => {
-    if (!runningTicket) return 0;
-    const item = sessionPlan.plan?.items.find(
-      (i) => 'ticketId' in i && i.runningSince === runningTicket.startTime,
-    );
-    return item && 'seconds' in item ? item.seconds * 1000 : 0;
-  }, [runningTicket, sessionPlan.plan]);
+  const runningSince = useMemo(
+    () => todayPlanRows(sessionPlan.plan, runningTickets).runningSince,
+    [runningTickets, sessionPlan.plan],
+  );
 
   // ── Composer state (plan before clock-in, wrap-up before clock-out) ──
   const [text, setText] = useState('');
@@ -382,6 +384,30 @@ export const ClockPage: React.FC = () => {
     todaySeconds,
     last7DaysSeconds,
   } = useRecentSessions(recentSessionsTeamId, activeClockEvent, currentTime);
+  // The session just clocked out, for its time log (#981): today's latest only,
+  // so the card doesn't follow the user into later days.
+  const sessionToLog = isClockedIn
+    ? null
+    : recentSessions.reduce<ClockEvent | null>(
+        (latest, s) =>
+          s.endTime != null &&
+          s.endTime >= startOfDay(new Date(currentTime)).getTime() &&
+          s.endTime > (latest?.endTime ?? 0)
+            ? s
+            : latest,
+        null,
+      );
+  // The session clocked out while this page was open: its Redmine prompt opens by itself.
+  const [clockedOutId, setClockedOutId] = useState<string | null>(null);
+  const shiftIdRef = useRef(activeClockEvent?.id ?? null);
+  useEffect(() => {
+    const previous = shiftIdRef.current;
+    shiftIdRef.current = activeClockEvent?.id ?? null;
+    if (previous && !activeClockEvent) setClockedOutId(previous);
+  }, [activeClockEvent]);
+  // Clocked-out time not sent to Redmine yet, by day (#981): the Redmine card
+  // opens its prompt, which also opens by itself after clock-out.
+  const unsentRedmineDays = useUnsentRedmineDays(clockedOutId);
 
   // The composer being submitted stays on screen until its post and clock
   // action have both finished. Otherwise the gate flips first — a posted
@@ -724,7 +750,7 @@ export const ClockPage: React.FC = () => {
       if (wrapUpPulse.status?.state === 'waiting') return wrapUpPulse.start();
       const answer = await runningCheck.confirmClockOut();
       // Answered in the dialog, the tap that opened it is over.
-      if (answer.proceed) await wrapUpPulse.start({ afterTap: Boolean(answer.ticket) });
+      if (answer.proceed) await wrapUpPulse.start({ afterTap: Boolean(answer.tickets) });
     },
     upload: async (file) => {
       if ((await runningCheck.confirmClockOut()).proceed) await wrapUpPulse.upload(file);
@@ -896,10 +922,10 @@ export const ClockPage: React.FC = () => {
     if (running && !running.proceed) return;
     // Today's plan as it stands at the press, which clocking out ends: the
     // wrap-up is its checklist with the session's checks, each ticket with its
-    // time (#916), the running ticket's check as just answered. A wrap-up
+    // time (#916), the running tickets' checks as just answered. A wrap-up
     // posted again after its clock-out takes them as they were at that press.
     const pressedAt = Date.now();
-    const answered = running?.ticket;
+    const answered = running?.tickets ?? [];
     // Not loaded yet: read it now. One that can't be read stops the clock-out
     // here rather than lose its checks and times.
     let sessionItems = sessionPlan.plan?.items;
@@ -917,7 +943,8 @@ export const ClockPage: React.FC = () => {
       ? (sessionItems ?? []).map((item) => {
           if (!('ticketId' in item)) return item;
           const seconds = sessionSecondsByTicket([item], pressedAt).get(item.ticketId) ?? 0;
-          const checked = item.ticketId === answered?.ticketId ? answered.checked : item.checked;
+          const checked =
+            answered.find((a) => a.ticketId === item.ticketId)?.checked ?? item.checked;
           return { ...item, checked, seconds, runningSince: null };
         })
       : (readOwedPost(session.id)?.items ?? []);
@@ -1090,38 +1117,43 @@ export const ClockPage: React.FC = () => {
               </Button>
             </div>
           )}
-          {/* Active ticket replaces the plan badge when a timer is running. */}
-          {isClockedIn && runningTicket ? (
-            <div className="active-ticket-badge mt-3 flex px-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  navigate(
-                    ticketDetailPath({ sourceId: runningTicket.source, id: runningTicket.id }),
-                  )
-                }
-                aria-label={clockText.openTicket(runningTicket.title)}
-                className="h-auto max-w-full rounded-full p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-600 dark:focus-visible:ring-green-400"
-              >
-                <Badge
-                  variant="default"
+          {/* Active tickets replace the plan badge while timers run: one badge each (#981). */}
+          {isClockedIn && runningTickets.length > 0 ? (
+            <div className="active-ticket-badges mt-3 flex flex-wrap gap-2 px-2">
+              {runningTickets.map((runningTicket) => (
+                <Button
+                  key={runningTicket.sessionId}
+                  type="button"
+                  variant="ghost"
                   size="sm"
-                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 hover:opacity-90"
+                  onClick={() =>
+                    navigate(
+                      ticketDetailPath({ sourceId: runningTicket.source, id: runningTicket.id }),
+                    )
+                  }
+                  aria-label={clockText.openTicket(runningTicket.title)}
+                  className="h-auto max-w-full rounded-full p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-green-600 dark:focus-visible:ring-green-400"
                 >
-                  <FontAwesomeIcon icon={faTicket} className="shrink-0" aria-hidden />
-                  {/* Its time ticks every second, so nothing here is a live region. */}
-                  <span className="min-w-0 max-w-[min(100%,20rem)] truncate tabular-nums sm:max-w-md md:max-w-lg">
-                    {clockText.runningTicketTime(
-                      runningTicket.title,
-                      formatTimer(
-                        (currentTime - runningTicket.startTime + runningTicketPriorMs) / 1000,
-                      ),
-                    )}
-                  </span>
-                </Badge>
-              </Button>
+                  <Badge
+                    variant="default"
+                    size="sm"
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 hover:opacity-90"
+                  >
+                    <FontAwesomeIcon icon={faTicket} className="shrink-0" aria-hidden />
+                    {/* Its time ticks every second, so nothing here is a live region. */}
+                    <span className="min-w-0 max-w-[min(100%,20rem)] truncate tabular-nums sm:max-w-md md:max-w-lg">
+                      {clockText.runningTicketTime(
+                        runningTicket.title,
+                        formatTimer(
+                          (currentTime -
+                            (runningSince.get(runningTicket.key) ?? runningTicket.startTime)) /
+                            1000,
+                        ),
+                      )}
+                    </span>
+                  </Badge>
+                </Button>
+              ))}
             </div>
           ) : (
             requirePlan &&
@@ -1155,7 +1187,7 @@ export const ClockPage: React.FC = () => {
         {/* ── Today's plan: its live state, apart from the posted plan (M4) ── */}
         {/* With a wrap-up composer, that editor shows the plan itself. */}
         {isClockedIn && composerMode !== 'wrapup' && (
-          <TodayPlan sessionPlan={sessionPlan} triggers={triggers} runningTicket={runningTicket} />
+          <TodayPlan sessionPlan={sessionPlan} triggers={triggers} running={runningTickets} />
         )}
 
         {/* ── Composer-first: a big prompt, then one card holding the plan/
@@ -1369,6 +1401,11 @@ export const ClockPage: React.FC = () => {
           </div>
         )}
 
+        {/* ── Send time so far (#981) — renders itself away without Redmine ── */}
+        {activeClockEvent && (
+          <SendTimeSoFar clockEventId={activeClockEvent.id} onBreak={isPaused} />
+        )}
+
         {/* An organization owner can open a team they haven't joined; clocking in needs membership. */}
         {!isClockedIn && !!selectedTeamId && !isSelectedTeamMember && (
           <Text variant="muted" size="sm" className="clock-join-hint shrink-0">
@@ -1377,10 +1414,10 @@ export const ClockPage: React.FC = () => {
         )}
 
         {/* Clocking out closes every ticket timer (clock.stop), so say so first. */}
-        {isClockedIn && runningTicket && (
+        {isClockedIn && runningTickets.length > 0 && (
           <Text variant="muted" size="sm" className="clock-out-stops-timer shrink-0">
             {timerText.clockOutStopsTimer(
-              timerLabel(runningTicket.source, runningTicket.id, runningTicket.title),
+              runningTickets.map((ticket) => timerLabel(ticket.source, ticket.id, ticket.title)),
             )}
           </Text>
         )}
@@ -1392,7 +1429,15 @@ export const ClockPage: React.FC = () => {
         )}
 
         {/* ── Redmine push — renders itself away when there is nothing to send ── */}
-        <RedminePushPanel isClockedIn={isClockedIn} />
+        <RedminePushPanel
+          isClockedIn={isClockedIn}
+          unsentDays={unsentRedmineDays.dates}
+          onSendDays={unsentRedmineDays.open}
+        />
+        {unsentRedmineDays.prompt}
+
+        {/* ── Session time log (#981) for a session with no Redmine ticket ── */}
+        {sessionToLog && <SessionTimeLog clockEventId={sessionToLog.id} />}
 
         {/* ── Recent sessions ── */}
         <RecentSessionsPanel

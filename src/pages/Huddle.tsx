@@ -161,7 +161,7 @@ import {
 import { getDdpClient, useLiveClockEvents } from '@lib/ddp';
 import { useRefresh } from '@lib/RefreshContext';
 import { useHuddleRefreshRequests } from '@lib/huddleRefresh';
-import { useRunningTicket } from '@lib/useRunningTicket';
+import { useRunningTickets } from '@lib/useRunningTickets';
 import { toDateString } from '@lib/timeUtils';
 import styles from './Huddle.module.css';
 
@@ -973,14 +973,15 @@ export default function Huddle() {
   );
   // The posted plan is the launching point for the day: your plan post for
   // the session you're clocked in to starts and stops its tickets' timers.
-  const runningTicket = useRunningTicket(!!activeClockEvent);
+  const running = useRunningTickets(!!activeClockEvent).tickets;
   const sessionPlan = useSessionPlan();
   const {
     togglePlanTicket,
     isBusy: isPlanTicketBusy,
     busy: ticketTimerBusy,
+    isRunning: isPlanTicketRunning,
     addBackPrompt,
-  } = usePlanTicketStart(runningTicket, sessionPlan);
+  } = usePlanTicketStart(running, sessionPlan);
   const planStart = useMemo<PlanStart>(() => {
     const sessionId = activeClockEvent && !activeClockEvent.endTime ? activeClockEvent.id : null;
     return {
@@ -997,7 +998,7 @@ export default function Huddle() {
       toggle: togglePlanTicket,
       isBusy: isPlanTicketBusy,
       busy: ticketTimerBusy,
-      runningTicketId: runningTicket?.source === 'huddle' ? runningTicket.id : null,
+      isRunning: isPlanTicketRunning,
       startLabel: clockText.startPlanTicketLabel,
       stopLabel: clockText.stopPlanTicketLabel,
     };
@@ -1008,7 +1009,7 @@ export default function Huddle() {
     togglePlanTicket,
     isPlanTicketBusy,
     ticketTimerBusy,
-    runningTicket,
+    isPlanTicketRunning,
   ]);
   const workingTimers = useMemo(
     () =>
