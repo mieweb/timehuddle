@@ -1,5 +1,5 @@
 /**
- * Every word the "Record with Pulse" entry points say (PLAN §5.1 flows A, B1
+ * Every word the "Record video in TimeHuddle" entry points say (PLAN §5.1 flows A, B1
  * and P, §5.3): the record button, the "unsent video here" link beside it,
  * and the one-time explanation before Pulse first asks for the camera and
  * microphone. The toasts after a flow are PULSE_EMBED_TEXT.flow's (the
@@ -7,7 +7,7 @@
  */
 export const RECORD_TEXT = {
   /** The record button's name, the same everywhere (Q19). */
-  record: 'Record with Pulse',
+  record: 'Record video in TimeHuddle',
   /** Said after the button's name, so a list of them tells its rows apart. */
   forPlace: (label: string) => (label ? `For ${label}` : ''),
 
@@ -17,9 +17,9 @@ export const RECORD_TEXT = {
 
   // ── The pre-prompt before the first recording (§5.3 Permissions) ──
   prePrompt: {
-    title: 'Record with Pulse',
+    title: 'Record video in TimeHuddle',
     body:
-      'Pulse records videos for your tickets and clock sessions right here in TimeHuddle. ' +
+      'Record videos for your tickets, clock sessions and Huddle conversations here in TimeHuddle. ' +
       'Next, your phone asks to let TimeHuddle use the camera and the microphone.',
     detail: 'Videos stay on this phone until you send them.',
     continue: 'Continue',

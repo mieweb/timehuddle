@@ -2,9 +2,9 @@
  * TicketPulseButton — the Pulse button on a ticket's row (My Board and the
  * ticket lists), so a video for any ticket on the list is one press away: it
  * opens Pulse for that ticket, as the ticket page's Videos section does, and
- * the video lands among the ticket's videos. In the app with Pulse built in
- * it is the "Record with Pulse" glyph, which opens Pulse's recorder at once;
- * elsewhere it is today's Pulse chip (the link, or the QR code on a computer).
+ * the video lands among the ticket's videos. The camera records directly in
+ * TimeHuddle when available. The Pulse chip always opens the separate app
+ * or its QR code, including for a project already started there.
  *
  * Every ticket takes a Pulse video (H5), whichever system its work is
  * tracked in: a ticket linked to a Redmine issue or a GitHub issue is still a
@@ -88,7 +88,7 @@ export const TicketPulseButton: React.FC<{
     <div
       ref={ref}
       // No margin of its own: it sits in the row's ButtonGroup, whose gap spaces it.
-      className="ticket-row-pulse inline-flex"
+      className="ticket-row-pulse inline-flex items-center gap-1"
       onClick={(e) => e.stopPropagation()}
     >
       <PulseRecordButton
@@ -96,17 +96,13 @@ export const TicketPulseButton: React.FC<{
         teamId={teamId}
         // The size of the row's other icon buttons.
         buttonClassName="h-8 w-8"
-        fallback={
-          <PulseButton
-            destination={{ kind: 'ticket', id: ticketId }}
-            ariaLabel={text.pulse(title)}
-            // One button per row: a phone has a link ready (so one tap opens
-            // Pulse) only for the rows it has stopped on, not for the whole list.
-            prepare={onScreen}
-            // The Pulse logo alone, as the row's other actions are icons.
-            compact="always"
-          />
-        }
+      />
+      <PulseButton
+        destination={{ kind: 'ticket', id: ticketId }}
+        ariaLabel={text.pulse(title)}
+        // Prepare standalone links only for rows the person has stopped on.
+        prepare={onScreen}
+        compact="always"
       />
     </div>
   );

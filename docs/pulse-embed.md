@@ -1,9 +1,9 @@
 # Pulse in the App
 
-TimeHuddle's iPhone app can open Pulse inside itself: a person taps **Record with Pulse** on a
-ticket, a clock session, the Huddle message box or the Clock page, records and edits in Pulse,
-and taps Send. Pulse closes, the video uploads in the background, and the server attaches it to
-the place it was sent to. Nobody scans a QR code or switches apps.
+On a supported iPhone, use the **video camera** to record and edit in TimeHuddle with
+PulseKit. Tap **Send** to upload in the background to the selected ticket, session or
+conversation. The separate **Pulse** button still opens the Pulse app, where you can
+continue a project you started there. Each app keeps its own drafts.
 
 This page is for developers and for whoever runs a TimeHuddle deployment. It covers how a video
 travels, what the server stores, how to turn the feature on team by team, how to ship it, and
@@ -31,9 +31,10 @@ instead of repeating it.
 
 ```mermaid
 flowchart TD
-    Tap["Record with Pulse<br/>(ticket row, Videos card, session,<br/>message box, Clock page)"] --> Decide{"startPulse:<br/>app, plugin, iPhone,<br/>setting on, not paused?"}
-    Decide -->|no| Link["Today's Pulse link,<br/>QR code or file upload"]
-    Decide -->|yes| Pulse["Pulse opens<br/>record → edit → Send"]
+    Tap["Ticket, session, Huddle or Clock"] --> Link["Pulse app link, QR code<br/>or existing file upload"]
+    Tap --> Decide{"startPulse allows<br/>in-app recording?"}
+    Decide -->|yes| Camera["Also show the video camera"]
+    Camera -->|tap| Pulse["PulseKit opens<br/>record → edit → Send"]
     Pulse --> Clock{"Clock in or out<br/>with a video?"}
     Clock -->|yes| ClockCall["clock.stopWithVideo /<br/>clock.startWithPlan<br/>(clocks at Send)"]
     Clock -->|no| Begin
@@ -49,17 +50,16 @@ flowchart TD
     classDef pulse fill:#f3e8ff,stroke:#9333ea,color:#581c87
     classDef server fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef fallback fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    class Tap,Decide,Clock huddle
+    class Tap,Decide,Camera,Clock huddle
     class Pulse,Tus pulse
     class ClockCall,Begin,Landed,Attached,Kept,Push server
     class Link fallback
 ```
 
-1. **The tap.** `startPulse` (`src/features/pulse-embed/startPulse.ts`) decides between Pulse in
-   the app and today's link flow. Pulse opens only in the native app, with the plugin present
-   and on the same contract major, on an iPhone, while Pulse isn't paused for everyone, with the
-   team's setting on and the server offering that kind of video. Any other answer falls back to
-   the link, QR code or file upload, unchanged.
+1. **Availability.** `startPulse` (`src/features/pulse-embed/startPulse.ts`) adds the camera
+   when the iPhone app has a compatible plugin, the team has enabled recording, the server
+   offers the requested video type and recording is not paused. The existing standalone
+   Pulse button remains available independently.
 2. **Recording.** Pulse keeps the take on the phone as a draft for that place. A second tap on
    the same place offers "1 unsent video here · Open".
 3. **Send.** Pulse asks TimeHuddle for an upload target (`grants.ts` →
@@ -81,8 +81,8 @@ section at the top of the Media page (`/app/media`).
 | --------------------------------------------- | --------------- | ------------------------------------------ | ------------------------------------ | --------------------------------------- |
 | A ticket's row, the ticket page's Videos      | `ticket.video`  | `{kind:'ticket', id}`                      | `ticket:<id>`                        | An attachment on the ticket             |
 | An open session's videos                      | `clock.session` | `{kind:'clock', id}`                       | `clock:<clockEventId>`               | An attachment on the session            |
-| **Clock out with a Pulse video**              | `clock.wrapup`  | `{kind:'clock', id}`                       | `clock:<clockEventId>`               | On the wrap-up post made at Send        |
-| **Clock in with a Pulse video**               | `clock.plan`    | `{kind:'clock-plan', teamId, …}`           | `clock-plan:<teamId>:<postDate>`     | On the plan post, made at Send          |
+| **Clock out with video**                      | `clock.wrapup`  | `{kind:'clock', id}`                       | `clock:<clockEventId>`               | On the wrap-up post made at Send        |
+| **Clock in with video**                       | `clock.plan`    | `{kind:'clock-plan', teamId, …}`           | `clock-plan:<teamId>:<postDate>`     | On the plan post, made at Send          |
 | The Huddle message box                        | `huddle.post`   | `{kind:'huddle', teamId, conversationId?}` | `huddle:<teamId>[:<conversationId>]` | A post in the selected conversation     |
 | None (Move to… → My library, and kept videos) | `library.video` | `{kind:'library'}`                         | `library:<userId>`                   | A video in the uploader's media library |
 
@@ -109,8 +109,9 @@ sent at 4:55 PM that uploads at 9:00 AM the next day still belongs to the 4:55 P
 
 ### Clock in and out at Send
 
-The Clock page's two Pulse buttons show only when the team has both **Record with Pulse in the
-iPhone app** and **Clock in and out with a Pulse video** on, and they need a connection.
+**Clock in with video** and **Clock out with video** need a connection and both team settings,
+**Record with Pulse in the iPhone app** and **Clock in and out with a Pulse video**. The
+corresponding **with Pulse** button still opens the separate app.
 
 - **Clock out & send** calls `clock.stopWithVideo`. The server creates the wrap-up post,
   marks it "Video on its way", records the upload intent and clocks out.
@@ -214,11 +215,11 @@ Three settings, each at enterprise, organization and team level, all off by defa
 follows its organization's choice unless it has its own, and an organization or enterprise can
 lock a choice.
 
-| Setting (as Settings shows it)          | Key                 | Effect                                                                                           |
-| --------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
-| **Record with Pulse in the iPhone app** | `pulseInApp`        | The record buttons open Pulse in the app. Off hides the buttons only: recorded videos still send |
-| **Clock in and out with a Pulse video** | `pulseClockInOut`   | The Clock page's two Pulse buttons (needs `pulseInApp` too)                                      |
-| **This team uses shared phones**        | `pulseSharedDevice` | Sign-out waits for delivery or explicit deletion. Session expiry clears unsent videos.           |
+| Setting (as Settings shows it)          | Key                 | Effect                                                                                       |
+| --------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
+| **Record with Pulse in the iPhone app** | `pulseInApp`        | Adds the in-app camera. Switching it off leaves the Pulse shortcut and queued uploads intact |
+| **Clock in and out with a Pulse video** | `pulseClockInOut`   | Adds the in-app video clock actions (needs `pulseInApp` too)                                 |
+| **This team uses shared phones**        | `pulseSharedDevice` | Sign-out waits for delivery or explicit deletion. Session expiry clears unsent videos.       |
 
 In **Settings → Team**, select the team you manage. Turn off **Record with Pulse in the iPhone app** to stop new embedded recordings or use **Reset to inherited** to restore the organization’s choice.
 
@@ -238,8 +239,8 @@ Suggested order:
 ## Pause Pulse for Everyone
 
 `runtimePaused` is a server switch for a PulseKit problem a setting can't stop, such as a crash
-in its background work. While it is on, the app opens no Pulse, shows every record button's
-fallback (the link), and stops calling `resumeOutbox`, `prewarm` and the stale-account cleanup.
+in its background work. While it is on, the app hides the embedded recorder,
+keeps the standalone Pulse link and stops calling `resumeOutbox`, `prewarm` and the stale-account cleanup.
 It still reads what is on the phone, so Unsent videos stay visible. Apps pick it up the next time
 they start or return to the foreground.
 
@@ -463,16 +464,52 @@ npm run branch -- ios
 Check that the API address in the configuration is reachable from the phone. If needed,
 set `TIMEHUDDLE_DEV_HOST` to the Mac’s LAN address before starting both commands.
 Install the printed `App.app` using Xcode’s **Devices and Simulators** window. Sign in with
-a development role or password. The branch app has a separate identifier and OTA is off.
+**Enterprise Owner** on a local development server, then select **Dev Team** in the
+team picker. Quick login resets the selected account's roles at each sign-in. Using
+**Enterprise Owner** keeps the test enterprise initialized across logins. The branch
+app has a separate identifier and OTA is off.
+
+#### Test the Huddle capture ribbon
+
+1. In [Settings → Team](#turn-it-on-team-by-team), enable **Record with Pulse in the iPhone app**.
+   Select the test team and open a conversation in **Huddle** that accepts posts. Check the
+   destination above **Ticket**. Type a few words without sending them.
+2. Tap the ribbon's video camera (**Record video in TimeHuddle**). The first use explains
+   camera and microphone access. Choose **Not now** to cancel or **Continue** to record.
+   Tap **Export**, confirm the destination and tap **Send**. Verify one playable video post
+   appears in that conversation and the words are still in the message box.
+3. Tap **Undock capture ribbon** and choose **+ → Record video in TimeHuddle**. Cancel the
+   recorder, then use **+ → Dock capture ribbon** to restore the toolbar.
+4. With Pulse installed, tap the separate **Pulse** button below the message. Check that
+   the Pulse app opens for the same destination and that you can use a project there.
+   Switch off the team setting and check that only the in-app camera disappears.
+
+The following views use the test adapter in Chrome at 390 × 844.
+
+<img src="images/pulse-embed/huddle-ribbon.png" width="235" alt="Huddle with the video camera in the Record group and the red Pulse button below the message" />
+<img src="images/pulse-embed/huddle-menu.png" width="235" alt="The plus menu has Record video in TimeHuddle and Dock capture ribbon" />
+
+This example uses the real PulseKit 0.1.0 plugin on an iPhone 15 Pro simulator running
+iOS 17.5. The recorder names the new standup. Importing a ten-second MP4 from Photos
+and choosing **Export → Send** produced one playable post in that standup.
+
+<img src="images/pulse-embed/huddle-camera.png" width="210" alt="Native recorder for Dev Team and a new standup with the plus button to import from Photos" />
+<img src="images/pulse-embed/huddle-post.png" width="210" alt="One video in the new standup above the ribbon and Pulse app shortcut" />
+<img src="images/pulse-embed/huddle-playback.png" width="210" alt="Video playing three seconds into the ten-second post" />
+
+The shared [capture ribbon API](https://github.com/mieweb/ui/blob/100d8ff7107140d3e8b3b8b0419497864c6f5610/README.md#put-record-video-on-a-capture-ribbon)
+supplies the action. `useHuddlePulseCapture` passes it through
+`composerProps.captureRibbon.extraCaptures`. TimeHuddle owns the selected conversation,
+permission prompt, PulseKit session and delivery. Changing conversations or losing write
+access dismisses a pending prompt. The separate Pulse app shortcut uses `leadingSlot`.
 
 #### Test a ticket
 
-1. In [Settings → Team](#turn-it-on-team-by-team), enable **Record with Pulse in the iPhone app**
-   for a test team. Select that same team, open **Tickets** and tap the Pulse icon on a ticket
-   that belongs to the team. The first prompt explains camera and microphone access. Choose
+1. With in-app recording enabled for the test team, open **Tickets** and tap the video camera on a ticket
+   that belongs to the team. On first use, the prompt explains camera and microphone access. Choose
    **Continue** to proceed or **Not now** to return to the ticket.
 
-   <img src="images/pulse-embed/embed-row.png" width="235" alt="Pulse button beside the example onboarding ticket in Test Team Alpha" />
+   <img src="images/pulse-embed/embed-row.png" width="235" alt="Separate video camera and Pulse app buttons on a ticket in Test Team Alpha" />
    <img src="images/pulse-embed/team-confirm.png" width="235" alt="First-use permission explanation with Not now and Continue" />
 
 2. Allow camera and microphone access in iOS. Record a short clip or tap **+** to import a
@@ -489,8 +526,8 @@ a development role or password. The branch app has a separate identifier and OTA
    <img src="images/pulse-embed/success.png" width="235" alt="One playable attachment on the ticket after sending the sample clip" />
 
 4. For a second clip choose **Keep draft**. Find it under **More → Media → Unsent videos**.
-   Disable in-app recording for the team. The draft should remain available and the original
-   recording options should return. The examples below use a simulated draft and a browser
+   Disable in-app recording for the team. The draft should remain available and the
+   standalone Pulse button should still work. The examples below use a simulated draft and a browser
    fallback with an inert example QR code.
 
    <img src="images/pulse-embed/team-unsent.png" width="235" alt="Kept draft under Unsent videos, grouped with its ticket" />

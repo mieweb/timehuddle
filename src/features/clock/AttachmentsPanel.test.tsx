@@ -63,10 +63,19 @@ vi.mock('../../lib/device', () => ({ isNativeApp: () => true, isMobileBrowser: (
 // The buttons: "pick" hands the panel a file, as Upload's file picker does.
 const picked = vi.hoisted(() => ({ files: [] as File[] }));
 vi.mock('../pulse-upload/PulseButton', () => ({
-  PulseControls: ({ onFiles }: { onFiles?: (files: File[]) => void }) => (
-    <button type="button" onClick={() => onFiles?.(picked.files)}>
-      pick
-    </button>
+  PulseControls: ({
+    onFiles,
+    ariaLabel,
+  }: {
+    onFiles?: (files: File[]) => void;
+    ariaLabel: string;
+  }) => (
+    <>
+      <button type="button" aria-label={ariaLabel} />
+      <button type="button" onClick={() => onFiles?.(picked.files)}>
+        pick
+      </button>
+    </>
   ),
 }));
 vi.mock('../pulse-upload/usePulseUpload', () => ({ usePulseUpload: () => ({}) }));
@@ -305,7 +314,7 @@ describe('AttachmentsPanel with Pulse', () => {
     });
     // Today's Pulse and Upload buttons (PulseControls), the list, nothing else.
     expect(screen.getByRole('button', { name: 'pick' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Record with Pulse' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record video in TimeHuddle' })).toBeNull();
     expect(screen.queryByRole('list', { name: 'Videos on this phone' })).toBeNull();
     expect(screen.queryByText(/unsent video/)).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Play Standup' })).toHaveLength(2);
@@ -315,6 +324,35 @@ describe('AttachmentsPanel with Pulse', () => {
     await renderPanel();
     expect(listUploads).not.toHaveBeenCalled();
     expect(ddp.subscribed).toEqual([]);
+  });
+
+  it('keeps Pulse and Upload available beside the session camera', async () => {
+    fake = createFakePulse();
+    const embed = pulseReady(fake.client, {
+      types: [{ id: 'clock.session' } as NonNullable<PulseEmbed['types']>[number]],
+    });
+    await act(async () => {
+      render(
+        <PulseEmbedContext.Provider value={embed}>
+          <AttachmentsPanel
+            kind="clock"
+            entityId="s1"
+            place={{ type: 'clock.session', clockEventId: 's1', label: 'My session' }}
+            teamId="team1"
+            showHeading={false}
+          />
+        </PulseEmbedContext.Provider>,
+      );
+    });
+    expect(screen.getByRole('button', { name: 'Add a video with Pulse' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'pick' })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Record video in TimeHuddle' }));
+    });
+    expect(embed.open).toHaveBeenCalledWith({
+      entry: 'record',
+      context: expect.objectContaining({ key: 'clock:s1' }),
+    });
   });
 
   it("shows this phone's video on its way as a row, merged with the server's by draftKey", async () => {
@@ -334,8 +372,8 @@ describe('AttachmentsPanel with Pulse', () => {
     expect(within(phone).getAllByRole('listitem')).toHaveLength(1);
     expect(within(phone).getByText('Uploading 40%')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'On this phone' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Record with Pulse' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'pick' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Record video in TimeHuddle' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'pick' })).toBeTruthy();
     expect(listUploads).toHaveBeenCalledWith({ targetKey: KEY });
   });
 
@@ -401,7 +439,7 @@ describe('AttachmentsPanel with Pulse', () => {
     });
     await screen.findByRole('list', { name: 'Videos on this phone' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Record with Pulse' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Record video in TimeHuddle' }));
     });
     expect(document.activeElement).toBe(
       screen.getByRole('button', { name: 'Open Fix login take' }),

@@ -549,7 +549,7 @@ test.describe('Media: offline and View', () => {
       await createTicket(page, title);
       await goToTickets(page);
       const glyph = ticketRow(page, title).first().getByRole('button', {
-        name: 'Record with Pulse',
+        name: 'Record video in TimeHuddle',
       });
       await expect(glyph).toBeVisible({ timeout: 20_000 });
       await glyph.click();

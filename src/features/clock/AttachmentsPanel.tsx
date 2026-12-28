@@ -9,8 +9,8 @@
  * post), not here: links attached before that rule are still listed, and can
  * be removed.
  *
- * With a Pulse `place` (a ticket, a clock session), the phone with Pulse in
- * the app records with "Record with Pulse" instead (PulseRecordButton), and
+ * With a Pulse `place` (a ticket, a clock session), a supported phone
+ * adds an in-app camera beside the Pulse app and Upload buttons, and
  * the place's videos on their way show above the list as "On this phone"
  * rows: this phone's drafts merged with the server's uploads by draftKey,
  * live. A row whose video lands becomes the video's card in the same slot,
@@ -26,6 +26,7 @@ import { faTrash, faVideo } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import {
   Button,
+  ButtonGroup,
   DropzoneOverlay,
   Spinner,
   Text,
@@ -379,21 +380,25 @@ export const AttachmentsPanel: React.FC<AttachmentsPanelProps> = ({
             Videos
           </Text>
         )}
-        <PulseRecordButton
-          place={place}
-          teamId={teamId}
-          showUnsent
-          onResult={onPulseResult}
-          fallback={
-            <PulseControls
-              pulse={pulse}
-              onFiles={addFiles}
-              ariaLabel="Add a video with Pulse"
-              allowFile
-              card={showHeading ? 'end' : 'start'}
-            />
-          }
-        />
+        <ButtonGroup
+          orientation="horizontal"
+          className={`max-w-full flex-wrap gap-2 ${showHeading ? 'justify-end' : 'justify-start'}`}
+        >
+          <PulseControls
+            pulse={pulse}
+            onFiles={addFiles}
+            ariaLabel="Add a video with Pulse"
+            allowFile
+            card={showHeading ? 'end' : 'start'}
+          />
+          <PulseRecordButton
+            place={place}
+            teamId={teamId}
+            showUnsent
+            onResult={onPulseResult}
+            buttonClassName="size-8"
+          />
+        </ButtonGroup>
       </div>
 
       {(pulseRows.length > 0 || local.error != null) && (

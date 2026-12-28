@@ -24,6 +24,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import {
   Badge,
   Button,
+  ButtonGroup,
   cn,
   DropzoneOverlay,
   Input,
@@ -34,6 +35,7 @@ import {
   type AttachmentUpload,
 } from '@mieweb/ui';
 import type { RichEditorHandle } from '@mieweb/ui/kerebron';
+import { Video } from 'lucide-react';
 import React, { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import {
@@ -87,7 +89,6 @@ import { autoStartFirstTicketFor, readTicketPrefs } from '../timers/ticketPrefs'
 import { PulseChip } from '../pulse-upload/PulseButton';
 import { PulseUploadModal } from '../pulse-upload/PulseUploadModal';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
-import { PulseIcon } from '../pulse-upload/PulseIcon';
 import { useClockPulse, useClockUnsent, type ClockPulse } from '../pulse-embed/clockFlows';
 import { UnsentVideosLink } from '../pulse-embed/UnsentVideosLink';
 import { PulsePendingNote } from '../huddle/PulsePendingNote';
@@ -130,7 +131,7 @@ function uploadsLabel(items: AttachmentUpload<MediaItem>[]): string {
 }
 
 /**
- * "Clock in/out with a Pulse video" where Pulse runs in the app and the team
+ * "Clock in/out with video" where Pulse runs in the app and the team
  * has it on (clockFlows.ts): disabled offline, saying why.
  */
 const PulseVideoButton: React.FC<{ video: ClockPulse }> = ({ video }) => {
@@ -141,7 +142,7 @@ const PulseVideoButton: React.FC<{ video: ClockPulse }> = ({ video }) => {
         ref={video.buttonRef}
         type="button"
         variant="primary"
-        leftIcon={<PulseIcon white className="h-4" />}
+        leftIcon={<Video className="size-4" aria-hidden="true" />}
         className={cn('clock-pulse-video', COMPACT_PILL)}
         onClick={video.start}
         disabled={!video.online}
@@ -164,7 +165,7 @@ const PulseVideoButton: React.FC<{ video: ClockPulse }> = ({ video }) => {
 
 /**
  * "or Clock in/out with Pulse" — beside every way this page clocks in or out:
- * Pulse in the app (`video`), else today's Pulse link.
+ * the Pulse app link and, when supported, the in-app camera.
  */
 const PulseAlternative: React.FC<{
   pulse: PulseUpload | null;
@@ -176,13 +177,15 @@ const PulseAlternative: React.FC<{
       <Text variant="muted" size="sm" className="shrink-0 text-center">
         {clockText.or}
       </Text>
-      {video ? (
-        <PulseVideoButton video={video} />
-      ) : (
-        pulse && (
+      <ButtonGroup
+        orientation="horizontal"
+        className="max-w-full flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center"
+      >
+        {video && <PulseVideoButton video={video} />}
+        {pulse && (
           <PulseChip pulse={pulse} ariaLabel={label} main={{ label, className: COMPACT_PILL }} />
-        )
-      )}
+        )}
+      </ButtonGroup>
     </>
   );
 
@@ -1411,7 +1414,7 @@ export const ClockPage: React.FC = () => {
              — children stretch to the container's full width on mobile, so
              "or" actually centers and both buttons match width too. */}
         {(!composerMode || owedWrapUpOptional) && (
-          <div className="clock-actions flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="clock-actions flex shrink-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
             {!isClockedIn ? (
               <Button
                 variant="primary"

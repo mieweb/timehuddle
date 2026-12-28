@@ -5,7 +5,7 @@ Code TimeHuddle builds from source instead of installing from npm.
 | Path              | What it is                                                                                         |
 | ----------------- | -------------------------------------------------------------------------------------------------- |
 | `meteor-wormhole` | Submodule: Meteor package that exposes methods over REST, loaded by `meteor-backend`.              |
-| `ui`              | Submodule: [mieweb/ui](https://github.com/mieweb/ui) on `main`, ahead of its release.             |
+| `ui`              | Submodule: [mieweb/ui](https://github.com/mieweb/ui) at the commit used by this branch.             |
 | `mieweb-ui.tgz`   | `@mieweb/ui` packed from `ui`. The app installs it (`"@mieweb/ui": "file:vendor/mieweb-ui.tgz"`). |
 | `.ui-tarball-commit` | The `ui` commit the tarball was built from, so `ui:build` can skip an unchanged rebuild.        |
 | `mieweb-pulse-embed.tgz` | `@mieweb/pulse-embed` (Pulse's host client) packed from the Pulse repo. The app installs it (`"@mieweb/pulse-embed": "file:vendor/mieweb-pulse-embed.tgz"`). |
@@ -17,15 +17,19 @@ Changes TimeHuddle needs from `@mieweb/ui` (see [`docs/superchat-inbox-gaps.md`]
 are built in the library itself, on a branch that is sent upstream as a PR, rather than worked
 around in this app. Vendoring lets the app use that branch before it is released.
 
-`ui` points at `mieweb/ui` `main`. TimeHuddle used to run an integration branch,
-`timehuddle/next` (`main` plus whatever was still in review); everything it carried has merged, so
-the app now builds straight from `main` and no longer uses that branch.
+For the PulseKit capture ribbon, this branch pins [mieweb/ui #916](https://github.com/mieweb/ui/pull/916)
+at [`100d8ff7`](https://github.com/mieweb/ui/commit/100d8ff7107140d3e8b3b8b0419497864c6f5610).
+It exposes the optional `@mieweb/ui/pulse` entry point and shares native camera actions
+between chat and editor ribbons. Keep this revision until the change lands on UI's `main`.
+To rebuild the same archive, run `git submodule update --init vendor/ui` followed by
+`npm run ui:build -- --force`. Use `ui:sync` to return to `main` after the merge.
 
 CI and Docker never check the submodule out: they install the committed tarball.
 
 ```mermaid
 graph LR
-  Upstream[mieweb/ui main] -->|npm run ui:sync| Branch[vendor/ui<br/>main]
+  Upstream[mieweb/ui main] -->|npm run ui:sync| Branch[vendor/ui]
+  Work -->|pin for testing| Branch
   Branch -->|npm run ui:build| Tarball[vendor/mieweb-ui.tgz]
   Tarball -->|npm install| App[TimeHuddle]
   Work[PR branch off main] -->|PR merged| Upstream

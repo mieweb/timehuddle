@@ -1,5 +1,5 @@
 /**
- * "Record with Pulse" from each place Pulse records for in the app (PLAN §5.1
+ * "Record video in TimeHuddle" from each place Pulse records for in the app (PLAN §5.1
  * flows A, B1 and P; TH-7): a ticket's row, the ticket page's Videos card, a
  * clock session's videos, and the Huddle composer.
  *
@@ -15,7 +15,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 
-import { getUserIdByEmail } from '../huddle/helpers';
+import { getUserIdByEmail, inboxComposer } from '../huddle/helpers';
 import { selectSharedTestTeam } from '../fixtures/team';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import {
@@ -29,6 +29,8 @@ import { PULSE_FAKE_BROWSER } from './fake';
 
 test.skip(process.env.VITE_PULSE_FAKE !== '1', 'Needs a VITE_PULSE_FAKE=1 build of the frontend');
 test.use(PULSE_FAKE_BROWSER);
+
+const RECORD = 'Record video in TimeHuddle';
 
 // ─── The fake Pulse and the server's settings ─────────────────────────────────
 
@@ -100,7 +102,7 @@ async function lastOpen(page: Page): Promise<OpenArgs> {
 
 // ─── Tickets (flow A) ─────────────────────────────────────────────────────────
 
-test.describe('Record with Pulse: tickets', () => {
+test.describe('Record video in TimeHuddle: tickets', () => {
   test.setTimeout(90_000);
   let ticketTitle: string;
 
@@ -120,14 +122,17 @@ test.describe('Record with Pulse: tickets', () => {
     await goToTickets(page);
 
     const row = ticketRow(page, ticketTitle).first();
-    const glyph = row.getByRole('button', { name: 'Record with Pulse' });
+    const glyph = row.getByRole('button', { name: RECORD });
     await expect(glyph).toBeVisible({ timeout: 20_000 });
-    // Today's link chip is gone from the row.
-    await expect(row.getByRole('button', { name: /^Record a video for / })).toHaveCount(0);
+    await expect(
+      row.getByRole('button', { name: `Record a video for ${ticketTitle} with Pulse` }),
+    ).toBeVisible();
 
     await glyph.click();
     const prePrompt = page.getByRole('dialog');
-    await expect(prePrompt.getByText(/tickets and clock sessions/)).toBeVisible();
+    await expect(
+      prePrompt.getByText(/tickets, clock sessions and Huddle conversations/),
+    ).toBeVisible();
     await prePrompt.getByRole('button', { name: 'Continue' }).click();
 
     const open = await lastOpen(page);
@@ -158,9 +163,10 @@ test.describe('Record with Pulse: tickets', () => {
     await page.getByRole('button', { name: ticketTitle, exact: true }).first().click();
 
     const card = page.locator('.ticket-attachments-section');
-    const record = card.getByRole('button', { name: 'Record with Pulse' });
+    const record = card.getByRole('button', { name: RECORD });
     await expect(record).toBeVisible({ timeout: 20_000 });
-    await expect(card.getByRole('button', { name: 'Add a video with Pulse' })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Add a video with Pulse' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Upload a video file' })).toBeVisible();
 
     await record.click();
     const recorded = await lastOpen(page);
@@ -183,7 +189,7 @@ test.describe('Record with Pulse: tickets', () => {
 
 // ─── A clock session's videos (flow B1) ───────────────────────────────────────
 
-test.describe('Record with Pulse: session videos', () => {
+test.describe('Record video in TimeHuddle: session videos', () => {
   test.setTimeout(90_000);
 
   test("the open session's videos record a session video for it", async ({ page }) => {
@@ -205,8 +211,10 @@ test.describe('Record with Pulse: session videos', () => {
       await page.goto('/app/timesheet');
       await page.getByRole('button', { name: 'Videos for this session' }).first().click();
       const dialog = page.getByRole('dialog');
-      const record = dialog.getByRole('button', { name: 'Record with Pulse' });
+      const record = dialog.getByRole('button', { name: RECORD });
       await expect(record).toBeVisible({ timeout: 20_000 });
+      await expect(dialog.getByRole('button', { name: 'Add a video with Pulse' })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Upload a video file' })).toBeVisible();
       await record.click();
 
       const open = await lastOpen(page);
@@ -223,10 +231,12 @@ test.describe('Record with Pulse: session videos', () => {
 
 // ─── The Huddle composer (flow P) ─────────────────────────────────────────────
 
-test.describe('Record with Pulse: the composer', () => {
+test.describe('Record video in TimeHuddle: the composer', () => {
   test.setTimeout(90_000);
 
-  test('the message box records for the selected direct conversation', async ({ page }) => {
+  test('the docked recorder and standalone Pulse both target the direct conversation', async ({
+    page,
+  }) => {
     await pulseInAppOn(page);
     await skipPrePrompt(page);
     await scriptFakePulse(page, [{ result: 'sent', name: 'Post take' }]);
@@ -242,10 +252,13 @@ test.describe('Record with Pulse: the composer', () => {
     const conversationId = (await created.json()).result.id as string;
     await page.goto(`/app/huddle?team=${teamId}&conversation=conversation:${conversationId}`);
 
-    const composer = page.locator('.huddle-composer-pulse');
-    const record = composer.getByRole('button', { name: 'Record with Pulse' });
+    const standalone = page.getByRole('button', { name: 'Post a video with Pulse' });
+    const ribbon = page.getByRole('toolbar', { name: 'Record and capture' });
+    const record = ribbon.getByRole('button', { name: RECORD });
     await expect(record).toBeVisible({ timeout: 20_000 });
-    await expect(composer.getByRole('button', { name: 'Post a video with Pulse' })).toHaveCount(0);
+    await expect(standalone).toBeVisible();
+    const draft = 'This text stays in the composer';
+    await inboxComposer(page).fill(draft);
     await record.click();
 
     const open = await lastOpen(page);
@@ -254,6 +267,22 @@ test.describe('Record with Pulse: the composer', () => {
     expect(open.context?.data?.target).toEqual({ kind: 'huddle', teamId, conversationId });
     expect(open.context?.uploadType?.id).toBe('huddle.post');
     await expect(page.getByText(`Sending to ${open.context?.label}`).first()).toBeVisible();
-    await expect(record).toBeFocused();
+    // Pointer taps on the ribbon keep the typed message focused.
+    await expect(inboxComposer(page)).toBeFocused();
+    await expect(inboxComposer(page)).toHaveValue(draft);
+
+    // In the fake's desktop browser the separate app action opens a QR code.
+    const reservation = page.waitForRequest('**/api/pulsevault_reserve');
+    await standalone.click();
+    expect((await reservation).postDataJSON().destination).toEqual(open.context?.data?.target);
+    await expect(
+      page.locator('[aria-label="QR code to open the Pulse upload screen"]'),
+    ).toBeVisible();
+    const opens = await page.evaluate(() =>
+      (window as unknown as FakeWindow).__PULSE_FAKE__?.calls.filter(
+        (call) => call.method === 'open',
+      ),
+    );
+    expect(opens).toHaveLength(1);
   });
 });

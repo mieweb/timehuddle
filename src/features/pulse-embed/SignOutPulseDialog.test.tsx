@@ -241,6 +241,9 @@ describe('usePulseSignOut', () => {
     // Once the first request is done, Sign out works again.
     await tapSignOut();
     expect(usage).toHaveBeenCalledTimes(2);
+    // Finish the second read so its timeout cannot sign out during a later test.
+    await act(async () => answer({ unsent: 0 }));
+    expect(signOut).toHaveBeenCalledTimes(2);
   });
 
   it('with unsent videos, asks first and does not sign out yet', async () => {

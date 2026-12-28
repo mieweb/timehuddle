@@ -88,8 +88,6 @@ function readyEmbed(over: Partial<PulseEmbed> = {}): PulseEmbed {
   };
 }
 
-const FALLBACK = <button type="button">Today's Pulse link</button>;
-
 const ticketPlace: PulseRecordButtonProps['place'] = {
   type: 'ticket.video',
   ticketId: 'abc123',
@@ -97,9 +95,7 @@ const ticketPlace: PulseRecordButtonProps['place'] = {
 };
 
 function mount(embed: PulseEmbed | null, props: Partial<PulseRecordButtonProps> = {}) {
-  const button = (
-    <PulseRecordButton place={ticketPlace} teamId="t1" fallback={FALLBACK} {...props} />
-  );
+  const button = <PulseRecordButton place={ticketPlace} teamId="t1" {...props} />;
   return render(
     embed ? (
       <PulseEmbedContext.Provider value={embed}>{button}</PulseEmbedContext.Provider>
@@ -110,7 +106,6 @@ function mount(embed: PulseEmbed | null, props: Partial<PulseRecordButtonProps> 
 }
 
 const glyph = () => screen.queryByRole('button', { name: RECORD_TEXT.record });
-const fallbackShown = () => screen.queryByRole('button', { name: "Today's Pulse link" });
 
 describe('PulseRecordButton', () => {
   beforeEach(() => {
@@ -121,60 +116,40 @@ describe('PulseRecordButton', () => {
   });
   afterEach(cleanup);
 
-  describe('link or Pulse in the app', () => {
-    it('is exactly today’s link outside the provider (every setting off: nothing changes)', () => {
-      const { container } = mount(null);
-      expect(fallbackShown()).toBeTruthy();
-      expect(glyph()).toBeNull();
-      expect(container.innerHTML).toBe('<button type="button">Today\'s Pulse link</button>');
-    });
-
-    it('is today’s link while Pulse is still starting', () => {
-      mount(readyEmbed({ status: 'starting', client: null }));
-      expect(fallbackShown()).toBeTruthy();
+  describe('when the camera is available', () => {
+    it('is hidden outside the provider', () => {
+      mount(null);
       expect(glyph()).toBeNull();
     });
 
-    it("is today's link when the team's Pulse in the app is off", () => {
-      mount(readyEmbed({ teams: { t1: off } }));
-      expect(fallbackShown()).toBeTruthy();
+    it.each<[string, Partial<PulseEmbed>]>([
+      ['starting', { status: 'starting', client: null }],
+      ['disabled for this team', { teams: { t1: off } }],
+      ['waiting for team settings', { teams: null }],
+      ['missing the requested type', { types: [type('huddle.post')] }],
+      ['paused for everyone', { runtimePaused: true }],
+    ])('is hidden when Pulse is %s', (_, props) => {
+      mount(readyEmbed(props));
       expect(glyph()).toBeNull();
     });
 
-    it('is today’s link before the server has sent the team settings', () => {
-      mount(readyEmbed({ teams: null }));
-      expect(fallbackShown()).toBeTruthy();
-    });
-
-    it('is today’s link when the server does not offer the type', () => {
-      mount(readyEmbed({ types: [type('huddle.post')] }));
-      expect(fallbackShown()).toBeTruthy();
-    });
-
-    it('is today’s link while Pulse is paused for everyone', () => {
-      mount(readyEmbed({ runtimePaused: true }));
-      expect(fallbackShown()).toBeTruthy();
-    });
-
-    it('is today’s link in a browser, even with Pulse ready', () => {
+    it('is hidden in a browser, even with Pulse ready', () => {
       device.native = false;
       mount(readyEmbed());
-      expect(fallbackShown()).toBeTruthy();
       expect(glyph()).toBeNull();
     });
 
-    it('is today’s link for a place that cannot be one (an id that breaks a key)', () => {
+    it('is hidden for a place whose id breaks a key', () => {
       mount(readyEmbed(), { place: { ...ticketPlace, ticketId: 'a:b' } as typeof ticketPlace });
-      expect(fallbackShown()).toBeTruthy();
+      expect(glyph()).toBeNull();
     });
 
-    it('is the icon-only "Record with Pulse" glyph in the app, naming its place', () => {
+    it('names the in-app camera and describes its place', () => {
       mount(readyEmbed());
       const button = glyph();
-      expect(button).toBeTruthy();
-      expect(button?.getAttribute('aria-label')).toBe('Record with Pulse');
+      expect(button?.getAttribute('aria-label')).toBe('Record video in TimeHuddle');
       expect(button?.textContent).toBe('');
-      expect(fallbackShown()).toBeNull();
+      expect(button?.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
       const described = document.getElementById(button?.getAttribute('aria-describedby') ?? '');
       expect(described?.textContent).toBe('For Fix login');
     });

@@ -391,14 +391,14 @@ describe('useClockPulse', () => {
     expect(mountHook(embedWith()).result.current).toBeNull();
   });
 
-  it('offers Clock out with a Pulse video when clocked in, Clock in when not', () => {
+  it('offers Clock out with video when clocked in, Clock in when not', () => {
     const embed = embedWith();
     const out = mountHook(embed).result.current;
     expect(out?.type).toBe('clock.wrapup');
-    expect(out?.label).toBe('Clock out with a Pulse video');
+    expect(out?.label).toBe('Clock out with video');
     const into = mountHook(embed, { ...clockedIn, session: null }).result.current;
     expect(into?.type).toBe('clock.plan');
-    expect(into?.label).toBe('Clock in with a Pulse video');
+    expect(into?.label).toBe('Clock in with video');
     // A team the person can't clock in to has nothing to record.
     expect(
       mountHook(embed, { ...clockedIn, session: null, teamId: null }).result.current,

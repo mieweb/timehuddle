@@ -236,12 +236,17 @@ describe('TicketPulseButton with Pulse in the app', () => {
     ['a Redmine-sourced ticket', redmineSourced],
     ['a GitHub-issue ticket', githubIssue],
   ])(
-    'shows the "Record with Pulse" glyph on %s, and records for that ticket',
+    'keeps the Pulse link beside the camera on %s and records for that ticket',
     async (_, ticket) => {
       const embed = pulseOn();
       const onRow = renderFor(ticket, embed);
-      const glyph = screen.getByRole('button', { name: 'Record with Pulse' });
-      expect(screen.queryByRole('button', { name: /Record a video for/ })).toBeNull();
+      const glyph = screen.getByRole('button', { name: 'Record video in TimeHuddle' });
+      const standalone = screen.getByRole('button', {
+        name: `Record a video for ${ticket.title} with Pulse`,
+      });
+      fireEvent.click(standalone);
+      expect(embed.open).not.toHaveBeenCalled();
+      expect(onRow).not.toHaveBeenCalled();
 
       await act(async () => {
         fireEvent.click(glyph);
@@ -257,7 +262,7 @@ describe('TicketPulseButton with Pulse in the app', () => {
 
   it("keeps today's Pulse chip where the ticket's team has Pulse in the app off", () => {
     renderFor(redmineSourced, { ...pulseOn(), teams: {} });
-    expect(screen.queryByRole('button', { name: 'Record with Pulse' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record video in TimeHuddle' })).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Record a video for Fix login with Pulse' }),
     ).toBeTruthy();

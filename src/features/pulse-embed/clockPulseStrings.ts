@@ -7,8 +7,8 @@
  */
 export const CLOCK_PULSE_TEXT = {
   // ── The Clock page's buttons (B2, B3) ──
-  clockOut: 'Clock out with a Pulse video',
-  clockIn: 'Clock in with a Pulse video',
+  clockOut: 'Clock out with video',
+  clockIn: 'Clock in with video',
   /** Offline: clocking needs the server, as the plain clock actions do. */
   needsConnection: 'Needs a connection',
 

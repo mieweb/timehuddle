@@ -73,7 +73,7 @@ test.describe('Send uploads to the server', () => {
     await deleteTicket(page, ticketTitle);
   });
 
-  test("a ticket's Record with Pulse: Send begins, uploads to PulseVault and attaches the video", async ({
+  test("a ticket's Record video in TimeHuddle: Send begins, uploads to PulseVault and attaches the video", async ({
     page,
   }) => {
     await pulseInAppOn(page);
@@ -93,7 +93,7 @@ test.describe('Send uploads to the server', () => {
 
     const glyph = ticketRow(page, ticketTitle)
       .first()
-      .getByRole('button', { name: 'Record with Pulse' });
+      .getByRole('button', { name: 'Record video in TimeHuddle' });
     await expect(glyph).toBeVisible({ timeout: 20_000 });
     await glyph.click();
     await expect(page.getByText(`Sending to ${ticketTitle}`).first()).toBeVisible();

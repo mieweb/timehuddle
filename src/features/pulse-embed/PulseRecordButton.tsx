@@ -1,10 +1,7 @@
 /**
- * "Record with Pulse" for a place on screen (PLAN §5.1 flows A, B1 and P;
- * F1, TH-7): a ticket's row and its Videos card, a clock session's videos,
- * and the Huddle composer. Where Pulse runs in the app (startPulse says
- * `embed`), the Pulse glyph opens Pulse's recorder for the place at once;
- * anywhere else the host's `fallback` shows instead, which is today's Pulse
- * link flow (PulseButton), unchanged.
+ * The camera button records in TimeHuddle on supported phones. The host
+ * renders the separate Pulse app link alongside it, so starting the
+ * embedded recorder never replaces or resets a pending standalone upload.
  *
  * The first tap on a phone shows the in-context explanation first
  * (PermissionPrePrompt). After the flow, focus goes back to the button, and
@@ -18,10 +15,10 @@
  */
 import type { DraftState, FlowResult } from '@mieweb/pulse-embed';
 import { Button, cn } from '@mieweb/ui';
+import { Video } from 'lucide-react';
 import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 
 import { isMobileBrowser, isNativeApp } from '../../lib/device';
-import { PulseIcon } from '../pulse-upload/PulseIcon';
 import { usePermissionPrePrompt } from './PermissionPrePrompt';
 import { pulsePlace, type PulsePlace, type PulsePlaceInput } from './place';
 import { RECORD_TEXT } from './recordStrings';
@@ -141,8 +138,6 @@ export interface PulseRecordButtonProps {
   place: PulsePlaceInput | null;
   /** The place's team when the place doesn't carry one (a ticket, a session). */
   teamId?: string | null;
-  /** Today's Pulse link flow for this place, shown wherever Pulse doesn't run in the app. */
-  fallback: React.ReactNode;
   /** Also show "1 unsent video here · Open" beside the button. */
   showUnsent?: boolean;
   /**
@@ -150,7 +145,6 @@ export interface PulseRecordButtonProps {
    * place's rows moves focus on to the new row once it shows.
    */
   onResult?: (result: FlowResult) => void;
-  className?: string;
   /** The glyph's own classes (a row sizes it like its other icon buttons). */
   buttonClassName?: string;
 }
@@ -158,10 +152,8 @@ export interface PulseRecordButtonProps {
 export function PulseRecordButton({
   place,
   teamId,
-  fallback,
   showUnsent = false,
   onResult,
-  className,
   buttonClassName,
 }: PulseRecordButtonProps) {
   const embed = usePulseEmbed();
@@ -184,11 +176,11 @@ export function PulseRecordButton({
     void open({ entry: 'record', context: built.context }).then(ended, () => ended(null));
   }, [built, onResult, open]);
 
-  if (decision.mode !== 'embed' || !built) return <>{fallback}</>;
+  if (decision.mode !== 'embed' || !built) return null;
 
   const forPlace = T.forPlace(built.context.label);
   return (
-    <span className={cn('pulse-record inline-flex items-center gap-2', className)}>
+    <>
       <Button
         ref={button}
         type="button"
@@ -204,7 +196,7 @@ export function PulseRecordButton({
           if (!busy) beforeRecord(record);
         }}
       >
-        <PulseIcon className="h-4" />
+        <Video className="size-4" aria-hidden="true" />
       </Button>
       {forPlace && (
         <span id={describedBy} className="sr-only">
@@ -213,6 +205,6 @@ export function PulseRecordButton({
       )}
       {showUnsent && <UnsentHereLink contextKey={built.context.key} />}
       {prompt}
-    </span>
+    </>
   );
 }

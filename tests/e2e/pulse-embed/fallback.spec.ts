@@ -1,5 +1,5 @@
 /**
- * Where Pulse doesn't run in the app, every "Record with Pulse" place keeps
+ * Where Pulse doesn't run in the app, every "Record video in TimeHuddle" place keeps
  * today's Pulse link flow, unchanged (PLAN §5.1 Fallback modes; startPulse):
  * an app build without the Pulse plugin, a team with "Pulse in the app" off,
  * Pulse paused for everyone, and the browser.
@@ -58,11 +58,13 @@ async function pulseSettings(
 }
 
 /** The row keeps today's Pulse chip, and on a computer it opens the QR window. */
-async function expectTodaysLink(page: Page, title: string): Promise<void> {
+async function expectTodaysLink(page: Page, title: string, camera = false): Promise<void> {
   const row = ticketRow(page, title).first();
   const chip = row.getByRole('button', { name: `Record a video for ${title} with Pulse` });
   await expect(chip).toBeVisible({ timeout: 20_000 });
-  await expect(row.getByRole('button', { name: 'Record with Pulse' })).toHaveCount(0);
+  const record = row.getByRole('button', { name: 'Record video in TimeHuddle' });
+  if (camera) await expect(record).toBeVisible({ timeout: 20_000 });
+  else await expect(record).toHaveCount(0);
   await chip.click();
   const qrWindow = page.locator('[aria-label="Record a video with Pulse"]');
   await expect(qrWindow).toBeVisible({ timeout: 8_000 });
@@ -71,7 +73,7 @@ async function expectTodaysLink(page: Page, title: string): Promise<void> {
   ).toBeVisible();
 }
 
-test.describe('Record with Pulse falls back to the Pulse link', () => {
+test.describe('Standalone Pulse links', () => {
   test.setTimeout(90_000);
   let ticketTitle: string;
 
@@ -83,6 +85,17 @@ test.describe('Record with Pulse falls back to the Pulse link', () => {
   test.afterEach(async ({ page }, testInfo) => {
     if (testInfo.status === 'skipped') return;
     await deleteTicket(page, ticketTitle);
+  });
+
+  test('the standalone link opens independently while the camera is available', async ({
+    page,
+  }) => {
+    test.skip(!FAKE_BUILD, 'Needs the fake native camera');
+    await pulseSettings(page, { pulseInApp: true, runtimePaused: false });
+    await loginAs(page, TEST_USERS.owner1);
+    await createTicket(page, ticketTitle);
+    await goToTickets(page);
+    await expectTodaysLink(page, ticketTitle, true);
   });
 
   test('an app build without the Pulse plugin keeps the link', async ({ page }) => {

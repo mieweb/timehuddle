@@ -4,8 +4,8 @@
  * Redmine issue pages. Either way the videos are stored in TimeHuddle — a
  * Redmine issue's never reach Redmine. A link goes in the description.
  *
- * In the app with Pulse built in, the header's button is "Record with Pulse"
- * for this ticket (`ticket.video`), with the ticket's unsent videos beside it
+ * When enabled, the header also offers an in-app camera for this ticket
+ * (`ticket.video`), with the ticket's unsent videos beside it
  * and its videos on their way above the list (PLAN §5.1 flow A).
  */
 import { Card, CardContent } from '@mieweb/ui';

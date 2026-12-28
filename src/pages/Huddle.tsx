@@ -87,6 +87,7 @@ import {
 import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
 import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
+import { useHuddlePulseCapture } from '../features/huddle/useHuddlePulseCapture';
 import { StartStandupButton } from '../features/huddle/StartStandupButton';
 import {
   isNoticeConversationId,
@@ -102,7 +103,7 @@ import type { MediaItem } from '../features/huddle/types';
 import { ScheduleDialog, ScheduledPostsButton } from '../features/huddle/ScheduleSend';
 import { SCHEDULE_TEXT, type PostSchedule } from '../features/huddle/postSchedule';
 import { PulseButton } from '../features/pulse-upload/PulseButton';
-import { PulseRecordButton } from '../features/pulse-embed/PulseRecordButton';
+import { UnsentHereLink } from '../features/pulse-embed/PulseRecordButton';
 import { pulseArtifactId, videoLabel } from '../features/pulse-upload/artifact';
 import { PulseVideoPlayer, VIDEO_CARD_SIZE } from '../features/pulse-upload/PulseVideoPlayer';
 import { renderSuperChatMedia } from '../features/pulse-upload/VideoFeedView';
@@ -1392,13 +1393,18 @@ export default function Huddle() {
     : DESTINATION_TEXT.inTeam(destinationTeamName, DESTINATION_TEXT.newWorkday);
   // A Pulse video posts to the composer's destination, so it is on wherever a
   // typed post could go.
-  const pulseDisabled = threadUnresolved || composerLocked;
+  const pulseDisabled = threadUnresolved || composerLocked || noticeOpen;
   const pulseTarget = postingTeamId
     ? {
         teamId: postingTeamId,
         ...(composerDestination ? { conversationId: composerDestination.id } : {}),
       }
     : null;
+  const pulseCapture = useHuddlePulseCapture(
+    pulseDisabled || !onScreen ? null : pulseTarget,
+    composerDestinationName,
+    activeConversationId,
+  );
   // The open thread when it is a workday that no longer takes posts: its header
   // says so. One still inside the window takes posts like any other, so it
   // carries no badge (the destination menu says until when).
@@ -2083,6 +2089,7 @@ export default function Huddle() {
                         composerProps={{
                           // Input on its own row, labelled buttons underneath.
                           layout: 'stacked',
+                          captureRibbon: pulseCapture?.ribbon,
                           // Pulse sits in this row; say it's another way to post.
                           placeholder: noticeOpen
                             ? NOTICE_TEXT.noReplies
@@ -2122,7 +2129,7 @@ export default function Huddle() {
                             // ChatComposer's leadingSlot wrapper has no gap of its own, and the
                             // CSS module lets its two children join the composer's row.
                             <>
-                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5 [&>*]:max-w-full">
                                 {/* Where this post goes (#866); a menu of everywhere it can go. */}
                                 <DestinationPicker
                                   triggerRef={destinationChipRef}
@@ -2174,11 +2181,8 @@ export default function Huddle() {
                                   }}
                                 />
                               </div>
-                              {/* After the composer's +, behind a "/" (or): a Pulse video posts
-                              itself when it lands, so nothing typed here goes with it. Refetch
-                              in case the live feed missed it (DDP dropped while in the Pulse
-                              app). Reset the pending prompt and drafts when the destination
-                              changes, including between conversations on one team. */}
+                              {/* The standalone Pulse app stays available beside the composer's +,
+                                  even when the ribbon can open the in-app recorder. */}
                               {pulseTarget && (
                                 <div
                                   className={`huddle-composer-pulse flex items-center gap-1.5 ${styles.pulseGroup}`}
@@ -2189,27 +2193,19 @@ export default function Huddle() {
                                   >
                                     /
                                   </span>
-                                  <PulseRecordButton
-                                    key={`${pulseTarget.teamId}:${pulseTarget.conversationId ?? ''}`}
-                                    place={
-                                      pulseDisabled
-                                        ? null
-                                        : {
-                                            type: 'huddle.post',
-                                            ...pulseTarget,
-                                            label: composerDestinationName,
-                                          }
-                                    }
-                                    showUnsent
-                                    fallback={
-                                      <PulseButton
-                                        destination={{ kind: 'huddle', ...pulseTarget }}
-                                        ariaLabel="Post a video with Pulse"
-                                        disabled={pulseDisabled}
-                                        onSettled={() => void refreshActiveScope()}
-                                      />
-                                    }
+                                  <PulseButton
+                                    destination={{ kind: 'huddle', ...pulseTarget }}
+                                    ariaLabel="Post a video with Pulse"
+                                    disabled={pulseDisabled}
+                                    onSettled={() => void refreshActiveScope()}
                                   />
+                                  {pulseCapture && (
+                                    <UnsentHereLink
+                                      key={pulseCapture.contextKey}
+                                      contextKey={pulseCapture.contextKey}
+                                    />
+                                  )}
+                                  {pulseCapture?.prompt}
                                 </div>
                               )}
                             </>

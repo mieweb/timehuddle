@@ -1,5 +1,5 @@
 /**
- * Clock out / Clock in with a Pulse video on the Clock page (PLAN §5.1 B2 and
+ * Clock out / Clock in with video on the Clock page (PLAN §5.1 B2 and
  * B3; TH-11): the buttons show only with "Clock in and out with a Pulse
  * video" on, they are disabled offline, Send clocks at the time the server
  * records, and a kept take leaves the clock as it was, with "Clock out now".
@@ -119,9 +119,7 @@ test.describe('Clock in and out with a Pulse video', () => {
       await expect(
         page.getByRole('button', { name: 'Clock in with Pulse', exact: true }),
       ).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByRole('button', { name: 'Clock in with a Pulse video' })).toHaveCount(
-        0,
-      );
+      await expect(page.getByRole('button', { name: 'Clock in with video' })).toHaveCount(0);
     } finally {
       await api('clock_stop', { teamId });
     }
@@ -132,7 +130,7 @@ test.describe('Clock in and out with a Pulse video', () => {
     await skipPrePrompt(page);
     const { teamId, api } = await onClockPage(page, false);
     try {
-      const button = page.getByRole('button', { name: 'Clock in with a Pulse video' });
+      const button = page.getByRole('button', { name: 'Clock in with video' });
       await expect(button).toBeEnabled({ timeout: 20_000 });
       await page.context().setOffline(true);
       await expect(button).toBeDisabled();
@@ -151,8 +149,11 @@ test.describe('Clock in and out with a Pulse video', () => {
     await scriptFakePulse(page, [{ result: 'sent', name: 'Plan take' }]);
     const { teamId, api, today } = await onClockPage(page, false);
     try {
-      const button = page.getByRole('button', { name: 'Clock in with a Pulse video' });
+      const button = page.getByRole('button', { name: 'Clock in with video' });
       await expect(button).toBeVisible({ timeout: 20_000 });
+      await expect(
+        page.getByRole('button', { name: 'Clock in with Pulse', exact: true }),
+      ).toBeVisible();
       await button.click();
 
       const open = await lastOpen(page);
@@ -177,8 +178,11 @@ test.describe('Clock in and out with a Pulse video', () => {
     await scriptFakePulse(page, [{ result: 'kept' }]);
     const { teamId, api } = await onClockPage(page, true);
     try {
-      const button = page.getByRole('button', { name: 'Clock out with a Pulse video' });
+      const button = page.getByRole('button', { name: 'Clock out with video' });
       await expect(button).toBeVisible({ timeout: 20_000 });
+      await expect(
+        page.getByRole('button', { name: 'Clock out with Pulse', exact: true }),
+      ).toBeVisible();
       await button.click();
 
       const open = await lastOpen(page);
