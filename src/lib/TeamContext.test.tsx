@@ -381,6 +381,39 @@ describe('TeamContext URL scope', () => {
     await waitFor(() => expect(scope()).toBe('t3|org-b|ok'));
     expect(window.location.search).toBe('?team=t3');
   });
+
+  describe('with a Personal team stored in an org the user is not in', () => {
+    const personal = { ...team('me', 'org-default'), isPersonal: true };
+    beforeEach(() => {
+      getTeamsMock.mockResolvedValue({
+        teams: [personal, team('t1', 'org-a'), team('t3', 'org-b')],
+        pendingRequests: [],
+      });
+    });
+
+    it('lists it in every org and keeps the org when it is picked', async () => {
+      renderAt('/app/dashboard');
+      await waitFor(() => expect(scope()).toBe('t1|org-a|ok'));
+      expect(ctx.teams.map((t) => t.id)).toEqual(['me', 't1']);
+      await waitFor(() => expect(window.location.search).toBe('?team=t1'));
+      act(() => ctx.setSelectedTeamId('me'));
+      await waitFor(() => expect(scope()).toBe('me|org-a|ok'));
+      expect(ctx.selectedTeam?.id).toBe('me');
+    });
+
+    it("moves from it to the new org's team when the org is switched", async () => {
+      renderAt('/app/dashboard?team=me');
+      await waitFor(() => expect(scope()).toBe('me|org-a|ok'));
+      act(() => ctx.setSelectedOrgId('org-b'));
+      await waitFor(() => expect(scope()).toBe('t3|org-b|ok'));
+    });
+
+    it('selects it when the org has no team for the user', async () => {
+      getTeamsMock.mockResolvedValue({ teams: [personal], pendingRequests: [] });
+      renderAt('/app/dashboard');
+      await waitFor(() => expect(scope()).toBe('me|org-a|ok'));
+    });
+  });
 });
 
 describe('TeamContext active clock read', () => {

@@ -7,7 +7,6 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import {
-  DDPConnection,
   createUserAndGetJwt,
   wormhole,
   getDb,
@@ -15,14 +14,12 @@ import {
   purgeUser,
   ObjectId,
 } from './helpers';
-import { METEOR_URL } from './setup';
 
 const OWNER = { name: 'Org Owner', email: 'wh-org-owner@test.dev', password: 'Password1!' };
 const MEMBER = { name: 'Org Member', email: 'wh-org-member@test.dev', password: 'Password1!' };
 const PEER = { name: 'Org Peer', email: 'wh-org-peer@test.dev', password: 'Password1!' };
 
 const orgId = new ObjectId().toHexString();
-const DEFAULT_ORG_SLUG = process.env.DEFAULT_ORG_KEY ?? 'default';
 
 let ownerJwt: string;
 let memberJwt: string;
@@ -115,7 +112,6 @@ beforeEach(async () => {
     { _id: new ObjectId(orgId) },
     { $set: { owners: [ownerId], admins: [] } },
   );
-  await db.collection('users').updateOne({ _id: memberId as never }, { $unset: { removedFromOrgs: '' } });
   await db.collection('users').updateOne({ _id: ownerId as never }, { $unset: { blocked: '' } });
   await addMembership(ownerId, 'owner');
 });
@@ -269,91 +265,6 @@ describe('orgs.removeMember', () => {
 
     const personal = await (await getDb()).collection('teams').findOne({ _id: personalId });
     expect(personal!.members).toEqual([memberId]);
-  });
-});
-
-describe('a member removed from the default organization', () => {
-  let defaultOrgId: string;
-  let originalAutoJoin: { settings?: unknown; legacy?: unknown };
-
-  async function signInAsMember() {
-    const ddp = new DDPConnection(METEOR_URL.replace('http://', 'ws://') + '/websocket');
-    await ddp.connect();
-    try {
-      await ddp.login(MEMBER.email, MEMBER.password);
-    } finally {
-      ddp.close();
-    }
-  }
-
-  async function defaultMembership() {
-    return (await getDb()).collection('org_members').findOne({ orgId: defaultOrgId, userId: memberId });
-  }
-
-  beforeAll(async () => {
-    const db = await getDb();
-    // Drop the fixture org's teams first — a personal team left there would be
-    // found and returned as-is. Then: creates the default org if this database
-    // has none yet, and gives the member the personal team every real user has
-    // inside it.
-    await db.collection('teams').deleteMany({ orgId });
-    const ensured = await wormhole('teams.ensurePersonal', {}, memberJwt);
-    expect(ensured.ok).toBe(true);
-
-    const defaultOrg = await db.collection('organizations').findOne({ slug: DEFAULT_ORG_SLUG });
-    defaultOrgId = defaultOrg!._id.toHexString();
-    originalAutoJoin = { settings: defaultOrg!.settings?.allowAutoJoin, legacy: defaultOrg!.allowAutoJoin };
-    await db.collection('organizations').updateOne(
-      { _id: defaultOrg!._id },
-      { $set: { 'settings.allowAutoJoin': true, allowAutoJoin: true } },
-    );
-  });
-
-  afterAll(async () => {
-    const db = await getDb();
-    const restore: { $set: Record<string, unknown>; $unset: Record<string, ''> } = { $set: {}, $unset: {} };
-    if (originalAutoJoin.settings === undefined) restore.$unset['settings.allowAutoJoin'] = '';
-    else restore.$set['settings.allowAutoJoin'] = originalAutoJoin.settings;
-    if (originalAutoJoin.legacy === undefined) restore.$unset.allowAutoJoin = '';
-    else restore.$set.allowAutoJoin = originalAutoJoin.legacy;
-    const update = Object.fromEntries(Object.entries(restore).filter(([, v]) => Object.keys(v).length > 0));
-    await db.collection('organizations').updateOne({ _id: new ObjectId(defaultOrgId) }, update);
-    await db.collection('org_members').deleteMany({ orgId: defaultOrgId, userId: { $in: [ownerId, memberId] } });
-  });
-
-  beforeEach(async () => {
-    const db = await getDb();
-    const now = new Date();
-    await db.collection('org_members').deleteMany({ userId: { $in: [ownerId, memberId] } });
-    await db.collection('org_members').insertOne({
-      _id: new ObjectId(),
-      orgId: defaultOrgId,
-      userId: ownerId,
-      role: 'admin',
-      auto: false,
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
-
-  it('is auto-joined at sign-in when they simply have no membership (control)', async () => {
-    await signInAsMember();
-    await expect.poll(defaultMembership, { timeout: 5000 }).not.toBeNull();
-  });
-
-  it('is not re-added at their next sign-in', async () => {
-    await signInAsMember();
-    await expect.poll(defaultMembership, { timeout: 5000 }).not.toBeNull();
-
-    const res = await removeMember(defaultOrgId);
-    expect(res.ok).toBe(true);
-    expect(await listedMember(defaultOrgId)).toBeUndefined();
-
-    await signInAsMember();
-    // The auto-join runs after the login call returns, so give it time to (not) happen.
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    expect(await defaultMembership()).toBeNull();
-    expect(await listedMember(defaultOrgId)).toBeUndefined();
   });
 });
 

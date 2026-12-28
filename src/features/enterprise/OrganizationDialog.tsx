@@ -6,7 +6,6 @@ import {
   Alert,
   Button,
   ButtonGroup,
-  Input,
   ModalBody,
   ModalFooter,
   ModalHeader,
@@ -15,27 +14,16 @@ import {
   Text,
 } from '@mieweb/ui';
 import { AppModal, EMPTY_SUBMIT } from '@ui/AppModal';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 
 import { ApiError, orgApi } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
 import { ENTERPRISE_STRINGS } from './enterpriseStrings';
+import { NameAndSlugFields, useNameAndSlug } from './NameAndSlug';
 
 const S = ENTERPRISE_STRINGS.orgDialog;
 
 type Organization = ReturnType<typeof useTeam>['organizations'][number];
-type SlugStatus = 'idle' | 'checking' | 'available' | 'taken';
-
-function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/-{2,}/g, '-')
-    .slice(0, 64);
-}
-
 interface OrganizationDialogProps {
   /** The organization to edit; none to create a new one. */
   organization?: Organization;
@@ -54,48 +42,14 @@ export const OrganizationDialog: React.FC<OrganizationDialogProps> = ({
 }) => {
   const { selectedEnterpriseId, refetchOrganizations, setSelectedOrgId } = useTeam();
   const editing = Boolean(organization);
-  const [name, setName] = useState(organization?.name ?? '');
-  const [slug, setSlug] = useState(organization?.slug ?? '');
-  const [slugEdited, setSlugEdited] = useState(editing);
-  const [slugStatus, setSlugStatus] = useState<SlugStatus>('idle');
+  const field = useNameAndSlug({
+    initial: organization,
+    isAvailable: (slug) => orgApi.checkSlugAvailability(slug, organization?.id),
+  });
+  const { name, slug, incomplete } = field;
   const [autoJoin, setAutoJoin] = useState(defaultAutoJoin);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Every edit advances this, so an answer for an older slug is ignored.
-  const slugSeq = useRef(0);
-
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
-
-  const checkSlug = (next: string) => {
-    const seq = ++slugSeq.current;
-    if (timer.current) clearTimeout(timer.current);
-    // The server saves the slugified value, so that is the one to check.
-    const candidate = slugify(next);
-    if (!candidate || candidate === organization?.slug) return setSlugStatus('idle');
-    setSlugStatus('checking');
-    timer.current = setTimeout(() => {
-      void orgApi.checkSlugAvailability(candidate, organization?.id).then((available) => {
-        if (seq === slugSeq.current) setSlugStatus(available ? 'available' : 'taken');
-      });
-    }, 400);
-  };
-
-  const changeName = (next: string) => {
-    setName(next);
-    if (slugEdited) return;
-    const derived = slugify(next);
-    setSlug(derived);
-    checkSlug(derived);
-  };
-
-  const changeSlug = (next: string) => {
-    setSlug(next);
-    setSlugEdited(true);
-    checkSlug(next);
-  };
-
-  const incomplete = !name.trim() || slugStatus === 'taken';
 
   const save = async () => {
     if (saving || incomplete) return;
@@ -136,38 +90,12 @@ export const OrganizationDialog: React.FC<OrganizationDialogProps> = ({
       </ModalHeader>
       <ModalBody className="space-y-4">
         {error && <Alert variant="danger">{error}</Alert>}
-        <Input
-          label={S.name}
-          value={name}
-          onChange={(e) => changeName(e.target.value)}
-          placeholder={S.namePlaceholder}
+        <NameAndSlugFields
+          field={field}
+          namePlaceholder={S.namePlaceholder}
+          slugPlaceholder={S.slugPlaceholder}
           disabled={saving}
         />
-        <div>
-          <Input
-            label={S.slug}
-            value={slug}
-            onChange={(e) => changeSlug(e.target.value)}
-            placeholder={S.slugPlaceholder}
-            disabled={saving}
-          />
-          {slugStatus !== 'idle' && (
-            <Text
-              size="xs"
-              role="status"
-              variant={
-                slugStatus === 'taken'
-                  ? 'destructive'
-                  : slugStatus === 'available'
-                    ? 'success'
-                    : 'muted'
-              }
-              className="mt-1"
-            >
-              {S[slugStatus]}
-            </Text>
-          )}
-        </div>
         {/* A new organization starts with this; afterwards it is edited only
             in Settings → Organization, with the other organization defaults. */}
         {!editing && (

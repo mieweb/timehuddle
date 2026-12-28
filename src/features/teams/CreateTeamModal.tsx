@@ -34,7 +34,7 @@ export const CreateTeamModal: React.FC<CreateTeamModalProps> = ({
   onOpenChange,
   onCreated,
 }) => {
-  const { selectedOrgId, setSelectedTeamId, refetchTeams } = useTeam();
+  const { organizations, selectedOrgId, setSelectedTeamId, refetchTeams } = useTeam();
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -102,6 +102,11 @@ export const CreateTeamModal: React.FC<CreateTeamModalProps> = ({
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
             error={error ?? undefined}
+            helperText={
+              organizations.length === 0
+                ? 'Teams belong to an organization. Create an enterprise first, or join a team with its code.'
+                : undefined
+            }
           />
           <Textarea
             aria-label="Team description"

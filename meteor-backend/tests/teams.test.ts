@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createHash } from 'crypto';
 import {
   createUserAndGetJwt,
+  joinDefaultOrg,
   wormhole,
   getDb,
   closeDb,
@@ -79,6 +80,8 @@ beforeAll(async () => {
   memberId = String((await db.collection('users').findOne({ 'emails.address': MEMBER.email }))!._id);
   outsiderId = String((await db.collection('users').findOne({ 'emails.address': OUTSIDER.email }))!._id);
 
+  await joinDefaultOrg(ownerJwt, ownerId);
+
   // Create a shared fixture team via wormhole, then add the member
   const createRes = await wormhole<{ team: { id: string } }>(
     'teams.create',
@@ -148,19 +151,6 @@ describe('teams.ensurePersonal', () => {
     expect(res.ok).toBe(true);
     expect(res.result.team.isPersonal).toBe(true);
     expect(res.result.team.members).toContain(outsiderId);
-  });
-
-  it('also enrolls the user as a default-org member (regression: signup gave a personal team but no org)', async () => {
-    const db = await getDb();
-    const defaultOrg = await db.collection('organizations').findOne({ slug: 'default' });
-    expect(defaultOrg).toBeTruthy();
-
-    const membership = await db.collection('org_members').findOne({
-      orgId: defaultOrg!._id.toHexString(),
-      userId: outsiderId,
-    });
-    expect(membership).toBeTruthy();
-    expect(membership!.role).toBe('member');
   });
 
   it('is idempotent — calling twice returns the same team', async () => {

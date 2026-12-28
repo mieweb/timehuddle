@@ -10,6 +10,7 @@ import {
   restoreBlockedMemberships,
   restoreLegacyRoleArrays,
 } from './org-helpers';
+import { orgIdsInEnterprise, searchPeopleInOrgs } from './user-search';
 import { buildAbilityFor, isBlockedFromOrg } from './permissions';
 import { redmineUrlRefusal } from './redmine-client';
 import { DEFAULT_TICKET_PREFIX, normalizeSourcePrefixes, normalizeTicketPrefix } from './ticket-ids';
@@ -622,6 +623,12 @@ Meteor.methods({
     if (!(await resolveOrgSettings(org)).allowAutoJoin.value) {
       throw new Meteor.Error('forbidden', 'Auto-join is disabled');
     }
+    // Auto-join follows from being on a team here; an organization's id alone is not a way in.
+    const team = await rawDb().collection('teams').findOne(
+      { orgId, members: userId, isPersonal: { $ne: true } },
+      { projection: { _id: 1 } },
+    );
+    if (!team) throw new Meteor.Error('forbidden', 'Join a team in this organization first');
     const membership = await addOrgMember(orgId, userId, 'member', true);
     if (membership === 'not-found') throw new Meteor.Error('not-found', 'Organization not found');
     return { membership: { orgId: membership.orgId, role: membership.role } };
@@ -658,20 +665,8 @@ Meteor.methods({
     const access = await buildOrgAccess(userId, org);
     if (!access.canManage) throw new Meteor.Error('forbidden', 'Manage permission required');
 
-    const query = (q ?? '').trim();
-    const filter = query
-      ? { $or: [
-          { 'profile.name': { $regex: query, $options: 'i' } },
-          { username: { $regex: query, $options: 'i' } },
-          { 'emails.address': { $regex: query, $options: 'i' } },
-        ] }
-      : {};
-    const users = await rawDb().collection('users')
-      .find(filter, { projection: { _id: 1, profile: 1, username: 1 } })
-      .sort({ 'profile.name': 1 })
-      .limit(20)
-      .toArray();
-    return { users: users.map((u) => ({ id: String(u._id), name: u.profile?.name ?? 'Unknown', username: u.username ?? null })) };
+    const orgIds = org.enterpriseId ? await orgIdsInEnterprise(org.enterpriseId) : [orgId];
+    return { users: await searchPeopleInOrgs(orgIds, q) };
   },
 
   async 'orgs.setMemberRole'({ orgId, userId, role }) {
@@ -774,14 +769,6 @@ Meteor.methods({
     const leftTeams = await leaveOrgTeams(userTeams, userId);
 
     const now = new Date();
-    // Recorded so an implicit join never brings them back (see wasRemovedFromOrg).
-    // Written before the membership goes: the sign-in auto-join looks for a
-    // membership and then for this, so a sign-in racing the removal always
-    // finds one of the two.
-    await db.collection('users').updateOne(
-      { _id: String(userId) },
-      { $addToSet: { removedFromOrgs: orgId } },
-    );
     const removedMemberships = membershipDocs.filter((m) => m.userId === userId);
     await db.collection('org_members').deleteMany({ orgId, userId });
     // Sync legacy arrays to remove from owners/admins
@@ -814,8 +801,6 @@ Meteor.methods({
           );
         }
         await restoreBlockedMemberships(userId, [{ removedFromTeams: leftTeams }]);
-        // The removedFromOrgs marker stays: it is only read when the user has
-        // no membership, and they have one again.
         throw new Meteor.Error('last-elevated', 'At least one owner or admin required');
       }
     }

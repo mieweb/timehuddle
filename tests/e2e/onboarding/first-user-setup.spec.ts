@@ -33,7 +33,7 @@ test.describe('New User Signup and Onboarding', () => {
     // Claim username
     await page.getByRole('button', { name: 'Claim username' }).click();
 
-    // After claiming username, user should reach the dashboard (auto-joined to default org)
+    // After claiming username, user should reach the dashboard
     await expect(page).toHaveURL(/\/app\/(dashboard|enterprise)/, { timeout: 15000 });
 
     // Verify the user is logged in — sidebar should be visible
