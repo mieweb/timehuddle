@@ -10,6 +10,7 @@ import React from 'react';
 
 import { LinkifiedText } from '../../../ui/LinkifiedText';
 import { UserAvatar } from '../../../ui/UserAvatar';
+import { RedmineReceiptNote } from '../../timers/RedmineReceiptNote';
 
 import type { ActivityEntry } from './activityEntries';
 
@@ -86,6 +87,11 @@ export function TicketActivityCard({
                         }
                       >
                         <LinkifiedText text={entry.detail} />
+                      </div>
+                    )}
+                    {entry.receipt && (
+                      <div className="ticket-activity-receipt">
+                        <RedmineReceiptNote line={entry.receipt} />
                       </div>
                     )}
                     <div className="ticket-activity-time mt-0.5 text-xs text-neutral-400">

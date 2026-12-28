@@ -4,7 +4,13 @@
  */
 import { describe, it, expect } from 'vitest';
 
-import { excludingPostMedia, ownUploadsAmong, uploadIdsOf, uploadUrlsIn } from '../server/media-library-core';
+import {
+  excludingPostMedia,
+  ownUploadsAmong,
+  uploadIdsOf,
+  uploadPathPatterns,
+  uploadUrlsIn,
+} from '../server/media-library-core';
 
 const ITEM = 'a'.repeat(24);
 const VIDEO = '0b8e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c';
@@ -63,5 +69,24 @@ describe("a user's media on others' posts", () => {
     const ids = ownUploadsAmong(items, [VIDEO, 'c'.repeat(24)]);
     expect(ids).toEqual([]);
     expect(excludingPostMedia({ mediaIds: new Set(ids) })).toEqual({});
+  });
+});
+
+describe('uploadPathPatterns', () => {
+  it('matches exactly the paths it is given, special characters included', () => {
+    const [pattern] = uploadPathPatterns(['/uploads/media/a.png', '/uploads/media/b+c.pdf']);
+    const matches = (text: string) => new RegExp(pattern).test(text);
+    expect(matches('![x](/uploads/media/a.png)')).toBe(true);
+    expect(matches('[doc](/uploads/media/b+c.pdf)')).toBe(true);
+    expect(matches('![x](/uploads/media/aXpng)')).toBe(false);
+    expect(matches('[doc](/uploads/media/bbc.pdf)')).toBe(false);
+  });
+
+  it('splits many paths into several patterns, and none into none', () => {
+    const paths = Array.from({ length: 450 }, (_, i) => `/uploads/media/${i}.png`);
+    const patterns = uploadPathPatterns(paths);
+    expect(patterns).toHaveLength(3);
+    expect(patterns.every((pattern) => paths.some((path) => new RegExp(pattern).test(path)))).toBe(true);
+    expect(uploadPathPatterns([])).toEqual([]);
   });
 });

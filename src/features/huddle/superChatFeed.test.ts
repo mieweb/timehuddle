@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HuddlePost } from '@lib/api';
 import { noteRenamed, noteVideoNames } from '../pulse-upload/videoNames';
+import { ticketLinkMarkdown } from './planItems';
 import {
   ALL_CONVERSATION_ID,
   defaultConversation,
@@ -9,9 +10,26 @@ import {
   searchPosts,
   starterConversation,
   shownBody,
+  postEditedAt,
+  postRevisions,
   keptAttachments,
   withTodayConversation,
+  conversationThreadId,
+  toConversationTopics,
+  topicIdOfThread,
+  topicTitle,
+  inboxTitle,
+  standupRange,
+  formatClockTime,
+  withTopicConversations,
+  postDestination,
+  reasonsPostWontShow,
+  type SendView,
+  topicAcceptsPosts,
+  isThreadLocked,
+  postableTopics,
 } from './superChatFeed';
+import type { HuddleConversation } from '@lib/api';
 
 /** Build an epoch ms from local calendar components, so fixtures and their
  *  expected "HH:MM" / weekday output stay identical regardless of the test
@@ -123,11 +141,196 @@ describe('postsToConversations', () => {
       expect(conversation.title).toContain('● Live');
       const systemMessages = conversation.thread.filter((m) => m.type === 'system');
       expect(systemMessages.map((m) => m.text)).toEqual([
-        'You clocked in · 08:58',
-        'You are still clocked in · since 08:58',
+        'You clocked in · 8:58 AM',
+        'You are still clocked in · since 8:58 AM',
       ]);
       expect(conversation.thread.at(-1)?.id).toBe('evt-1:still-in');
       expect(conversation.thread.some((m) => m.id === 'evt-1:clock-out')).toBe(false);
+    });
+
+    describe('in standups (#957)', () => {
+      const hex = (c: string) => c.repeat(24);
+      const iso = (ms: number) => new Date(ms).toISOString();
+      const SEP_29_0930 = localMs(2026, 9, 29, 9, 30);
+      const standup = (id: string, startedAt: string | null, closedAt: string | null) =>
+        ({
+          id,
+          teamId: 'team-1',
+          kind: 'workday',
+          displayLabel: null,
+          myLabel: null,
+          dateKey: '2026-09-29',
+          startedAt,
+          startedBy: startedAt ? 'user-priya' : null,
+          closedAt,
+        }) as HuddleConversation;
+      /** Clocked in at 8:58 with a plan, then a standup started at 9:30. */
+      const clockLines = (closedEarlier: HuddleConversation, endTime: number | null, now = NOW) => {
+        const topics = toConversationTopics([
+          closedEarlier,
+          standup(hex('b'), closedEarlier.closedAt!, null),
+        ]);
+        const session = { startTime: SEP_29_0858, endTime };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+          makePost({
+            id: 'later',
+            clockEventId: 'evt-1',
+            conversationId: hex('b'),
+            session,
+            createdAt: iso(SEP_29_1032),
+          }),
+        ];
+        const threads = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          now,
+          posts,
+          topics,
+        );
+        return (id: string) =>
+          threads
+            .find((c) => c.id === conversationThreadId(id))!
+            .thread.filter((m) => m.type === 'system' && /clocked/.test(m.text ?? ''))
+            .map((m) => m.text);
+      };
+
+      it('shows "clocked in" in the standup open then, "clocked out" in the one open later', () => {
+        const lines = clockLines(
+          standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)),
+          SEP_29_1032,
+        );
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
+        expect(lines(hex('b'))).toEqual(['You clocked out · 10:32 AM']);
+      });
+
+      it('shows "still clocked in" only in the open standup', () => {
+        const lines = clockLines(standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)), null);
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
+        expect(lines(hex('b'))).toEqual(['You are still clocked in · since 8:58 AM']);
+      });
+
+      it('moves "still clocked in" the moment a standup starts, not at the next whole minute', () => {
+        const startedAt = SEP_29_0930 + 45_000;
+        const lines = clockLines(
+          standup(hex('a'), iso(SEP_28_0900), iso(startedAt)),
+          null,
+          // The page's clock is rounded down to the minute, before the start.
+          SEP_29_0930,
+        );
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM']);
+        expect(lines(hex('b'))).toEqual(['You are still clocked in · since 8:58 AM']);
+      });
+
+      it('shows a line in a later standup with no post of that session in it', () => {
+        const session = { startTime: SEP_29_0858, endTime: SEP_29_1032 };
+        const topics = toConversationTopics([
+          standup(hex('a'), iso(SEP_28_0900), iso(SEP_29_0930)),
+          standup(hex('b'), iso(SEP_29_0930), null),
+        ]);
+        // Only the plan was posted, before the 9:30 standup started.
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const threads = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        );
+        const later = threads.find((c) => c.id === conversationThreadId(hex('b')));
+        expect(later?.thread.map((m) => m.text)).toContain('You clocked out · 10:32 AM');
+      });
+
+      it("shows the clock-in that opened a team's first standup, a moment before it", () => {
+        const first = { ...standup(hex('a'), iso(SEP_29_0858 + 1_000), null), startedBy: null };
+        const topics = toConversationTopics([first]);
+        const session = { startTime: SEP_29_0858, endTime: null };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const [thread] = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        );
+        expect(thread.thread.map((m) => m.text)).toContain('You clocked in · 8:58 AM');
+      });
+
+      it('shows that clock-in however long the plan took to post', () => {
+        // The press is kept while uploads finish (up to 30 minutes).
+        const first = {
+          ...standup(hex('a'), iso(SEP_29_0858 + 10 * 60_000), null),
+          startedBy: null,
+        };
+        const session = { startTime: SEP_29_0858, endTime: null };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const [thread] = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          toConversationTopics([first]),
+        );
+        expect(thread.thread.map((m) => m.text)).toContain('You clocked in · 8:58 AM');
+      });
+
+      it("keeps an older day's lines out of a standup nobody started", () => {
+        const legacy = standup(hex('a'), null, iso(SEP_29_0930));
+        const auto = { ...standup(hex('b'), iso(SEP_29_1032 + 5 * 60_000), null), startedBy: null };
+        const topics = toConversationTopics([legacy, auto]);
+        const session = { startTime: SEP_28_0900, endTime: SEP_28_0900 + 3_600_000 };
+        const posts = [
+          makePost({ id: 'old', clockEventId: 'evt-old', conversationId: hex('a'), session }),
+          makePost({ id: 'new', conversationId: hex('b'), createdAt: iso(SEP_29_1032 + 6e5) }),
+        ];
+        const threads = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        );
+        const thread = threads.find((c) => c.id === conversationThreadId(hex('b')))!;
+        expect(thread.thread.some((m) => /clocked/.test(m.text ?? ''))).toBe(false);
+      });
+
+      it('gives a standup a shift only passed through no thread of its own', () => {
+        const topics = toConversationTopics([
+          standup(hex('a'), iso(SEP_29_0858 - 60_000), iso(SEP_29_0930)),
+          standup(hex('b'), iso(SEP_29_0930), iso(SEP_29_0930 + 60_000)),
+          standup(hex('c'), iso(SEP_29_0930 + 60_000), null),
+        ]);
+        const session = { startTime: SEP_29_0858, endTime: SEP_29_1032 };
+        const posts = [
+          makePost({ id: 'plan', clockEventId: 'evt-1', conversationId: hex('a'), session }),
+        ];
+        const ids = postsToConversations(
+          posts,
+          'conversation',
+          VIEWER_MEMBER,
+          NOW,
+          posts,
+          topics,
+        ).map((c) => c.id);
+        expect(ids).toContain(conversationThreadId(hex('c')));
+        expect(ids).not.toContain(conversationThreadId(hex('b')));
+      });
+
+      it('shows every line in a day from before #866, which has no start time', () => {
+        const lines = clockLines(standup(hex('a'), null, iso(SEP_29_0930)), SEP_29_1032);
+        expect(lines(hex('a'))).toEqual(['You clocked in · 8:58 AM', 'You clocked out · 10:32 AM']);
+      });
     });
 
     it('says "is still clocked in" with the name for someone else', () => {
@@ -139,7 +342,9 @@ describe('postsToConversations', () => {
         }),
       ];
       const [conversation] = postsToConversations(posts, 'session', VIEWER_OTHER_MEMBER, NOW);
-      expect(conversation.thread.at(-1)?.text).toBe('Aisha Khan is still clocked in · since 08:58');
+      expect(conversation.thread.at(-1)?.text).toBe(
+        'Aisha Khan is still clocked in · since 8:58 AM',
+      );
     });
 
     it('keeps the still-clocked-in line last when a post lands after the minute NOW was rounded to', () => {
@@ -172,8 +377,8 @@ describe('postsToConversations', () => {
       expect(conversation.title).not.toContain('Live');
       const systemMessages = conversation.thread.filter((m) => m.type === 'system');
       expect(systemMessages.map((m) => m.text)).toEqual([
-        'You clocked in · 08:58',
-        'You clocked out · 10:32',
+        'You clocked in · 8:58 AM',
+        'You clocked out · 10:32 AM',
       ]);
     });
   });
@@ -187,8 +392,8 @@ describe('postsToConversations', () => {
       const posts = [makePost({ id: 'p1', clockEventId: 'evt-1', session: closed })];
       const [asOther] = postsToConversations(posts, 'session', VIEWER_OTHER_MEMBER, NOW);
       expect(systemTexts(asOther)).toEqual([
-        'Aisha Khan clocked in · 08:58',
-        'Aisha Khan clocked out · 10:32',
+        'Aisha Khan clocked in · 8:58 AM',
+        'Aisha Khan clocked out · 10:32 AM',
       ]);
     });
 
@@ -207,10 +412,10 @@ describe('postsToConversations', () => {
       ];
       const [conversation] = postsToConversations(posts, 'day', VIEWER_OTHER_MEMBER, NOW);
       expect(systemTexts(conversation)).toEqual([
-        'Aisha Khan clocked in · 08:58',
-        'Ravi Shah clocked in · 09:30',
-        'Aisha Khan clocked out · 10:32',
-        'Ravi Shah is still clocked in · since 09:30',
+        'Aisha Khan clocked in · 8:58 AM',
+        'Ravi Shah clocked in · 9:30 AM',
+        'Aisha Khan clocked out · 10:32 AM',
+        'Ravi Shah is still clocked in · since 9:30 AM',
       ]);
     });
 
@@ -218,20 +423,20 @@ describe('postsToConversations', () => {
       const posts = [makePost({ id: 'p1', clockEventId: 'evt-1', session: closed })];
       const [adminView] = postsToConversations(posts, 'session', VIEWER_ADMIN, NOW);
       const [memberView] = postsToConversations(posts, 'session', VIEWER_MEMBER, NOW);
-      expect(systemTexts(adminView)).toContain('Aisha Khan clocked out · 10:32 · 1h 34m');
-      expect(systemTexts(memberView)).toContain('You clocked out · 10:32');
+      expect(systemTexts(adminView)).toContain('Aisha Khan clocked out · 10:32 AM · 1h 34m');
+      expect(systemTexts(memberView)).toContain('You clocked out · 10:32 AM');
     });
 
     it('includes the day in Person threads, not in Session or Day threads', () => {
       const posts = [makePost({ id: 'p1', clockEventId: 'evt-1', session: closed })];
       const [person] = postsToConversations(posts, 'person', VIEWER_MEMBER, NOW);
       expect(systemTexts(person)).toEqual([
-        'You clocked in · Tue, Sep 29 · 08:58',
-        'You clocked out · Tue, Sep 29 · 10:32',
+        'You clocked in · Tue, Sep 29 · 8:58 AM',
+        'You clocked out · Tue, Sep 29 · 10:32 AM',
       ]);
       for (const threadBy of ['session', 'day'] as const) {
         const [conversation] = postsToConversations(posts, threadBy, VIEWER_MEMBER, NOW);
-        expect(systemTexts(conversation)[0]).toBe('You clocked in · 08:58');
+        expect(systemTexts(conversation)[0]).toBe('You clocked in · 8:58 AM');
       }
     });
 
@@ -345,9 +550,16 @@ describe('postsToConversations', () => {
       expect(labelOf(posts, 'reply')).not.toContain('Plan');
     });
 
-    it('labels the wrap-up post and leaves an earlier reply unlabeled', () => {
+    it('trusts the server on a post read alone, whose session plan is not loaded', () => {
+      const alone = makePost({ id: 'reply', clockEventId: 'evt-1', session, isSessionPlan: false });
+      expect(labelOf([alone], 'reply')).not.toContain('Plan');
+      const plan = makePost({ id: 'plan', clockEventId: 'evt-1', session, isSessionPlan: true });
+      expect(labelOf([plan], 'plan')).toContain('Plan');
+    });
+
+    it('labels the plan and its own wrap-up post', () => {
       const posts = [
-        makePost({ id: 'reply', clockEventId: 'evt-1', session }),
+        makePost({ id: 'plan', clockEventId: 'evt-1', session }),
         makePost({
           id: 'wrapup',
           clockEventId: 'evt-1',
@@ -356,7 +568,27 @@ describe('postsToConversations', () => {
           wrapUpAt: new Date(SEP_29_1032).toISOString(),
         }),
       ];
+      expect(labelOf(posts, 'plan')).toContain('Plan');
       expect(labelOf(posts, 'wrapup')).toContain('Wrap-up');
+    });
+
+    it('reads a plan post that carries the wrap-up (written before #887) as the wrap-up', () => {
+      const posts = [
+        makePost({
+          id: 'plan',
+          clockEventId: 'evt-1',
+          session,
+          wrapUpAt: new Date(SEP_29_1032).toISOString(),
+        }),
+        makePost({
+          id: 'reply',
+          clockEventId: 'evt-1',
+          session,
+          createdAt: new Date(SEP_29_1032).toISOString(),
+        }),
+      ];
+      expect(labelOf(posts, 'plan')).toContain('Wrap-up');
+      expect(labelOf(posts, 'plan')).not.toContain('Plan');
       expect(labelOf(posts, 'reply')).not.toMatch(/Plan|Wrap-up/);
     });
 
@@ -485,6 +717,21 @@ describe('postsToConversations', () => {
       expect(labelOf(post)).toBe('Wrap-up · Video on its way');
     });
 
+    it('keeps the video status and only links tickets absent from the plan text', () => {
+      const post = makePost({
+        id: 'plan',
+        clockEventId: 'evt-1',
+        session,
+        content: { text: '- [ ] [Onboarding](/app/tickets/tkt-1)', mentions: [] },
+        tickets: [
+          { id: 'tkt-1', title: 'Onboarding' },
+          { id: 'tkt-2', title: 'Payroll' },
+        ],
+        pendingVideos: [{ uploadId: 'up1', role: 'plan', at }],
+      });
+      expect(labelOf(post)).toBe('Plan · Video on its way · [Payroll](/app/tickets/tkt-2)');
+    });
+
     it("says a late one hasn't arrived yet, and a missing one didn't arrive", () => {
       const overdue = makePost({
         id: 'late',
@@ -533,6 +780,18 @@ describe('postsToConversations', () => {
       );
       const label = conversation.thread.find((m) => m.id === 'p1')?.label ?? '';
       expect(label).toContain('[RMX-656: Fix login](/app/tickets/tkt-3)');
+    });
+
+    it('leaves out of the label a ticket already linked in the plan text', () => {
+      const post = makePost({
+        id: 'p1',
+        content: { text: '- [ ] [TH-1: Onboarding checklist](/app/tickets/tkt-1)', mentions: [] },
+        tickets: [tickets[0], { id: 'tkt-4', title: 'Payroll', label: 'TH-4: Payroll' }],
+      });
+      const [conversation] = postsToConversations([post], 'day', VIEWER_MEMBER, NOW);
+      const label = conversation.thread[0].label ?? '';
+      expect(label).not.toContain('/app/tickets/tkt-1');
+      expect(label).toContain('[TH-4: Payroll](/app/tickets/tkt-4)');
     });
 
     it('falls back to the title when the post carries no label', () => {
@@ -945,6 +1204,25 @@ describe('starterConversation', () => {
     expect(conversation.thread[0].text).toMatch(/no shifts yet/i);
     expect(conversation.thread[0].text).toMatch(/share an update below/i);
   });
+
+  it("is Today's own thread in Day grouping, so a link to today opens it", () => {
+    const conversation = starterConversation(viewer, 'team', NOW, 'day');
+    expect(conversation.id).toBe('day:2026-09-29');
+    expect(conversation.title).toBe(
+      withTodayConversation(
+        postsToConversations(
+          [makePost({ id: 'old', createdAt: new Date(SEP_28_0900).toISOString() })],
+          'day',
+          VIEWER_MEMBER,
+          NOW,
+        ),
+        'day',
+        viewer,
+        'team',
+        NOW,
+      )[0].title,
+    );
+  });
 });
 
 describe('Today as the default conversation', () => {
@@ -1076,7 +1354,7 @@ describe('the All grouping', () => {
   it('finds a post by the clock lines of its session, as the other groupings do', () => {
     const search = (query: string) => searchPosts(posts, query, VIEWER_MEMBER).map((p) => p.id);
     expect(search('clocked out')).toEqual(['p-plan']);
-    expect(search('you clocked in 09:00')).toEqual(['p-plan']);
+    expect(search('you clocked in 9:00 AM')).toEqual(['p-plan']);
   });
 
   it('gives an empty feed an All thread of its own, so an all:feed link still opens', () => {
@@ -1090,6 +1368,429 @@ describe('the All grouping', () => {
     expect(starter.title).toBe('All updates');
     expect(starterConversation({ userId: 'user-aisha', name: 'Aisha' }, 'team', NOW).id).toBe(
       'starter',
+    );
+  });
+});
+
+describe('Conversation grouping (#866)', () => {
+  const WED = 'a1a1a1a1a1a1a1a1a1a1a1a1';
+  const THU = 'b2b2b2b2b2b2b2b2b2b2b2b2';
+  const DM = 'c3c3c3c3c3c3c3c3c3c3c3c3';
+  const GROUP = 'd4d4d4d4d4d4d4d4d4d4d4d4';
+  const topic = (overrides: Partial<HuddleConversation> & { id: string }): HuddleConversation => ({
+    teamId: 'team-1',
+    kind: 'workday',
+    displayLabel: null,
+    myLabel: null,
+    ...overrides,
+  });
+  const list = [
+    topic({ id: WED, dateKey: '2026-11-11', closedAt: '2026-11-12T14:00:00.000Z' }),
+    topic({ id: THU, dateKey: '2026-11-12', closedAt: null }),
+    topic({ id: DM, kind: 'direct', displayLabel: 'Bob', memberIds: ['user-aisha', 'user-bob'] }),
+    topic({ id: GROUP, kind: 'group', displayLabel: 'Release 4.2', label: 'Release 4.2' }),
+  ];
+  const topics = toConversationTopics(list);
+  const me = { userId: 'user-aisha', name: 'Aisha Khan' };
+
+  it('finds the open workday', () => {
+    expect(topics.openWorkdayId).toBe(THU);
+  });
+
+  it('names a topic by what the reader sees, else its workday date', () => {
+    expect(topicTitle(list[2])).toBe('Bob');
+    expect(topicTitle(list[0])).toBe('Wed, Nov 11');
+  });
+
+  describe('standup titles (#957)', () => {
+    const at = (h: number, m = 0, day = 14) => new Date(2026, 11, day, h, m).getTime();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const live = topic({
+      id: 'live',
+      dateKey: '2026-12-14',
+      startedAt: iso(at(9, 30)),
+      closedAt: null,
+    });
+    const closed = { ...live, closedAt: iso(at(10, 5)) };
+    const overnight = { ...live, closedAt: iso(at(1, 0, 15)) };
+
+    it('runs from the start to now while live, then to the close', () => {
+      expect(standupRange(live)).toBe(`${formatClockTime(at(9, 30))} – now`);
+      expect(standupRange(closed)).toBe(
+        `${formatClockTime(at(9, 30))} – ${formatClockTime(at(10, 5))}`,
+      );
+    });
+
+    it("names the end's day when it closed on another date", () => {
+      expect(standupRange(overnight)).toMatch(/^.+ – Tue .+$/);
+    });
+
+    it('has no range for a legacy workday or a team conversation', () => {
+      expect(standupRange(list[0])).toBeNull();
+      expect(standupRange(list[3])).toBeNull();
+    });
+
+    it('titles a standup with its day and range, and says Live or Closed in the inbox', () => {
+      expect(topicTitle(live)).toBe(`Mon, Dec 14 (${standupRange(live)})`);
+      expect(inboxTitle(live)).toBe(`${topicTitle(live)} · Live`);
+      expect(inboxTitle(closed)).toBe(`${topicTitle(closed)} · Closed`);
+      expect(inboxTitle(list[2])).toBe('Bob');
+    });
+  });
+
+  it('round-trips a thread id and ignores other groupings', () => {
+    expect(topicIdOfThread(conversationThreadId(DM))).toBe(DM);
+    expect(topicIdOfThread('day:2026-11-11')).toBeNull();
+    expect(topicIdOfThread(undefined)).toBeNull();
+  });
+
+  it('groups posts by their conversation, titled by the topic', () => {
+    const posts = [
+      // A 2 AM post that still belongs to Wednesday's workday.
+      makePost({
+        id: 'p1',
+        conversationId: WED,
+        createdAt: new Date(localMs(2026, 11, 12, 2)).toISOString(),
+      }),
+      makePost({ id: 'p2', conversationId: WED }),
+      makePost({ id: 'p3', conversationId: DM }),
+    ];
+    const convs = postsToConversations(
+      posts,
+      'conversation',
+      VIEWER_MEMBER,
+      Date.now(),
+      posts,
+      topics,
+    );
+    const byId = new Map(convs.map((c) => [c.id, c]));
+    expect(byId.get(conversationThreadId(WED))?.title).toBe('Wed, Nov 11 · Closed');
+    expect(byId.get(conversationThreadId(DM))?.title).toBe('Bob');
+    expect(
+      byId.get(conversationThreadId(WED))?.thread.filter((m) => m.type !== 'system'),
+    ).toHaveLength(2);
+  });
+
+  it('shows a scheduled post with no conversation yet in the open workday', () => {
+    const posts = [makePost({ id: 'p1', deliverAt: new Date(Date.now() + 3600e3).toISOString() })];
+    const convs = postsToConversations(
+      posts,
+      'conversation',
+      VIEWER_MEMBER,
+      Date.now(),
+      posts,
+      topics,
+    );
+    expect(convs.map((c) => c.id)).toEqual([conversationThreadId(THU)]);
+  });
+
+  it('adds empty threads for open topics with no posts, never for a closed workday', () => {
+    const posts = [makePost({ id: 'p1', conversationId: DM })];
+    const grouped = postsToConversations(
+      posts,
+      'conversation',
+      VIEWER_MEMBER,
+      Date.now(),
+      posts,
+      topics,
+    );
+    const ids = withTopicConversations(grouped, 'conversation', topics, me).map((c) => c.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        conversationThreadId(THU),
+        conversationThreadId(GROUP),
+        conversationThreadId(DM),
+      ]),
+    );
+    expect(ids).not.toContain(conversationThreadId(WED));
+    expect(ids.filter((id) => id === conversationThreadId(DM))).toHaveLength(1);
+  });
+
+  it('still shows a closed workday with nothing loaded when a link points at it', () => {
+    const wed = conversationThreadId(WED);
+    const convs = withTopicConversations([], 'conversation', topics, me, Date.now(), wed);
+    expect(convs.map((c) => c.id)).toContain(wed);
+  });
+
+  it('leaves other groupings alone', () => {
+    expect(withTopicConversations([], 'day', topics, me)).toEqual([]);
+  });
+
+  it('opens the open workday by default', () => {
+    const convs = withTopicConversations([], 'conversation', topics, me);
+    expect(defaultConversation(convs, 'conversation', Date.now(), topics.openWorkdayId)?.id).toBe(
+      conversationThreadId(THU),
+    );
+  });
+});
+
+describe('topicAcceptsPosts', () => {
+  const closed = (closedAt: string | null) =>
+    ({
+      id: 'a'.repeat(24),
+      teamId: 't',
+      kind: 'workday',
+      displayLabel: null,
+      myLabel: null,
+      closedAt,
+    }) as HuddleConversation;
+  const now = Date.parse('2026-12-02T12:00:00Z');
+
+  it('takes posts while open, and until the window after it closed', () => {
+    expect(topicAcceptsPosts(closed(null), 48, now)).toBe(true);
+    expect(topicAcceptsPosts(closed('2026-11-30T12:00:00Z'), 48, now)).toBe(true);
+    expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 48, now)).toBe(false);
+    expect(topicAcceptsPosts(closed('2026-11-30T11:59:00Z'), 168, now)).toBe(true);
+  });
+});
+
+describe('where a post can go (the destination menu)', () => {
+  const hex = (c: string) => c.repeat(24);
+  const base = { teamId: 'team-1', displayLabel: null, myLabel: null } as const;
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const topics = toConversationTopics(
+    [
+      {
+        ...base,
+        id: hex('1'),
+        kind: 'workday',
+        dateKey: '2026-11-20',
+        closedAt: hoursAgo(24 * 30),
+      },
+      { ...base, id: hex('2'), kind: 'workday', dateKey: '2026-11-30', closedAt: hoursAgo(30) },
+      { ...base, id: hex('3'), kind: 'workday', dateKey: '2026-12-01', closedAt: null },
+      { ...base, id: hex('4'), kind: 'group', displayLabel: 'Release planning' },
+      { ...base, id: hex('5'), kind: 'direct', displayLabel: 'Bob' },
+      { ...base, id: hex('6'), kind: 'group', displayLabel: 'Alpha' },
+    ],
+    168,
+  );
+
+  it('posts to the open thread if it takes posts, else the open standup (#957)', () => {
+    // A closed standup inside the window (hex 2) still takes posts; one past it (hex 1) doesn't.
+    expect(postDestination(conversationThreadId(hex('2')), topics)?.id).toBe(hex('2'));
+    expect(postDestination(conversationThreadId(hex('1')), topics)?.id).toBe(hex('3'));
+    expect(postDestination(conversationThreadId(hex('5')), topics)?.id).toBe(hex('5'));
+    expect(postDestination('person:bob', topics)?.id).toBe(hex('3'));
+    expect(postDestination('person:bob', topics, hex('4'))?.id).toBe(hex('4'));
+  });
+
+  it('lists what takes posts: open workday, recent ones, then conversations and direct messages', () => {
+    expect(postableTopics(topics).map((t) => t.id)).toEqual([
+      hex('3'),
+      hex('2'),
+      hex('6'),
+      hex('4'),
+      hex('5'),
+    ]);
+  });
+
+  it('goes where the writer picked, if it still takes posts, whatever thread is open', () => {
+    const thread = conversationThreadId(hex('2'));
+    expect(postDestination(thread, topics, hex('5'))?.id).toBe(hex('5'));
+    // A workday past the window can't be picked: the default applies.
+    expect(postDestination(thread, topics, hex('1'))?.id).toBe(hex('2'));
+  });
+
+  it('locks a thread that is a workday past the window, and no other', () => {
+    expect(isThreadLocked(conversationThreadId(hex('1')), topics)).toBe(true);
+    expect(isThreadLocked(conversationThreadId(hex('2')), topics)).toBe(false);
+    expect(isThreadLocked(conversationThreadId(hex('3')), topics)).toBe(false);
+    expect(isThreadLocked(conversationThreadId(hex('4')), topics)).toBe(false);
+    expect(isThreadLocked('person:bob', topics)).toBe(false);
+  });
+});
+
+describe('where a post goes, and whether it shows here (#866 M5)', () => {
+  const OPEN = 'e5e5e5e5e5e5e5e5e5e5e5e5';
+  const CLOSED = 'f6f6f6f6f6f6f6f6f6f6f6f6';
+  const DM = '0a0a0a0a0a0a0a0a0a0a0a0a';
+  const base = { teamId: 'team-1', displayLabel: null, myLabel: null } as const;
+  const topics = toConversationTopics([
+    { ...base, id: OPEN, kind: 'workday', dateKey: '2026-11-12', closedAt: null },
+    {
+      ...base,
+      id: CLOSED,
+      kind: 'workday',
+      dateKey: '2026-11-11',
+      closedAt: '2026-11-12T14:00:00Z',
+    },
+    { ...base, id: DM, kind: 'direct', displayLabel: 'Bob' },
+  ]);
+  const linked = (id: string) => ticketLinkMarkdown({ id, name: `Ticket ${id}` });
+  const view = (overrides: Partial<SendView> = {}): SendView => ({
+    threadBy: 'conversation',
+    openThreadId: conversationThreadId(OPEN),
+    openThreadTitle: 'Thu, Nov 12',
+    searchQuery: '',
+    text: 'Deploy finished',
+    viewer: { userId: 'user-aisha', name: 'Aisha Khan' },
+    ...overrides,
+  });
+
+  it('goes to the open thread when it can take posts, else the open workday', () => {
+    expect(postDestination(conversationThreadId(DM), topics)?.id).toBe(DM);
+    expect(postDestination(conversationThreadId(CLOSED), topics)?.id).toBe(OPEN);
+    expect(postDestination('day:2026-11-11', topics)?.id).toBe(OPEN);
+    expect(postDestination(null, toConversationTopics([]))).toBeNull();
+  });
+
+  it("goes to a closed workday that is still inside the team's window (the setting)", () => {
+    const closedYesterday = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    const recent = (hours: number) =>
+      toConversationTopics(
+        [
+          { ...base, id: OPEN, kind: 'workday', dateKey: '2026-11-12', closedAt: null },
+          {
+            ...base,
+            id: CLOSED,
+            kind: 'workday',
+            dateKey: '2026-11-11',
+            closedAt: closedYesterday,
+          },
+        ],
+        hours,
+      );
+    const inside = recent(48);
+    expect(postDestination(conversationThreadId(CLOSED), inside)?.id).toBe(CLOSED);
+    // Nothing to warn about: the post shows in the thread being read.
+    const dest = postDestination(conversationThreadId(CLOSED), inside);
+    expect(
+      reasonsPostWontShow(dest, inside, view({ openThreadId: conversationThreadId(CLOSED) })),
+    ).toEqual([]);
+    // Past the window it goes to the open workday, as before.
+    expect(postDestination(conversationThreadId(CLOSED), recent(12))?.id).toBe(OPEN);
+  });
+
+  it('shows here when sent from the thread it goes to', () => {
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, view())).toEqual([]);
+  });
+
+  it('warns from a closed workday (row 8)', () => {
+    const dest = postDestination(conversationThreadId(CLOSED), topics);
+    const reasons = reasonsPostWontShow(
+      dest,
+      topics,
+      view({ openThreadId: conversationThreadId(CLOSED) }),
+    );
+    expect(reasons).toEqual([expect.stringContaining('no longer takes new posts')]);
+  });
+
+  it("warns when a search wouldn't match the post, in All, where posts are filtered one by one (row 32)", () => {
+    const all = (overrides: Partial<SendView>) =>
+      view({ threadBy: 'all', openThreadId: 'all:feed', ...overrides });
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'migration' }))).toEqual([
+      expect.stringContaining('“migration”'),
+    ]);
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'deploy' }))).toEqual([]);
+    // The author's own name matches too.
+    expect(reasonsPostWontShow(dest, topics, all({ searchQuery: 'aisha' }))).toEqual([]);
+    // A link's target isn't searched, as in the feed's own search.
+    expect(
+      reasonsPostWontShow(
+        dest,
+        topics,
+        all({ searchQuery: 'migration', text: '[Runbook](https://docs.example/migration)' }),
+      ),
+    ).toEqual([expect.stringContaining('“migration”')]);
+  });
+
+  it('a search keeps the whole thread being read, so a post there needs no search warning', () => {
+    const dest = postDestination(conversationThreadId(OPEN), topics);
+    expect(reasonsPostWontShow(dest, topics, view({ searchQuery: 'migration' }))).toEqual([]);
+  });
+
+  it('warns from another person or ticket; Day and Session open the landing thread instead (row 33)', () => {
+    const dest = postDestination(null, topics);
+    const reasonsFor = (overrides: Partial<SendView>) =>
+      reasonsPostWontShow(dest, topics, view(overrides));
+    expect(
+      reasonsFor({ threadBy: 'person', openThreadId: 'person:user-bob', openThreadTitle: 'Bob' }),
+    ).toEqual([expect.stringContaining("Bob's posts")]);
+    expect(reasonsFor({ threadBy: 'person', openThreadId: 'person:user-aisha' })).toEqual([]);
+    // It says the post goes to the whole team, not to the person whose thread it is.
+    expect(
+      reasonsFor({ threadBy: 'person', openThreadId: 'person:user-bob', openThreadTitle: 'Bob' }),
+    ).toEqual([expect.stringContaining('whole team')]);
+    expect(reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1' })).toHaveLength(1);
+    expect(
+      reasonsFor({ threadBy: 'ticket', openThreadId: 'ticket:t1', text: linked('t1') }),
+    ).toEqual([]);
+    // A post threads under its first ticket only.
+    expect(
+      reasonsFor({
+        threadBy: 'ticket',
+        openThreadId: 'ticket:t2',
+        text: `${linked('t1')} ${linked('t2')}`,
+      }),
+    ).toHaveLength(1);
+    expect(reasonsFor({ threadBy: 'day', openThreadId: 'day:2026-11-11' })).toEqual([]);
+    expect(reasonsFor({ threadBy: 'session', openThreadId: 'session:s1' })).toEqual([]);
+    expect(reasonsFor({ threadBy: 'all', openThreadId: 'all:feed' })).toEqual([]);
+  });
+});
+
+describe('postEditedAt', () => {
+  const sent = '2026-12-15T14:40:35.304Z';
+  const wrapUp = '2026-12-15T21:52:34.264Z';
+
+  it('treats a plan post whose last change was its in-place wrap-up as unedited', () => {
+    expect(
+      postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: wrapUp, wrapUpAt: wrapUp })),
+    ).toBeUndefined();
+  });
+
+  it('still marks a wrap-up edited after it was posted', () => {
+    const edited = '2026-12-16T09:00:00.000Z';
+    expect(
+      postEditedAt(makePost({ id: 'p1', createdAt: wrapUp, updatedAt: edited, wrapUpAt: wrapUp })),
+    ).toBe(edited);
+    expect(
+      postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: edited, wrapUpAt: wrapUp })),
+    ).toBe(edited);
+  });
+
+  it('marks an ordinary edit and leaves an unedited post alone', () => {
+    expect(postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: wrapUp }))).toBe(wrapUp);
+    expect(postEditedAt(makePost({ id: 'p1', createdAt: sent, updatedAt: sent }))).toBeUndefined();
+  });
+});
+
+describe('postRevisions', () => {
+  const photo = {
+    type: 'image' as const,
+    url: 'http://localhost:3100/uploads/a.png',
+    name: 'a.png',
+  } as HuddlePost['attachments'][number];
+
+  it('adds nothing for a post never edited or reconfirmed', () => {
+    expect(postRevisions(makePost({ id: 'p1' }))).toEqual({});
+    expect(postRevisions(makePost({ id: 'p1', revisions: [], reconfirmation: null }))).toEqual({});
+  });
+
+  it('shows earlier versions as their text was, without the photos the post carries', () => {
+    const post = makePost({
+      id: 'p1',
+      attachments: [photo],
+      revisions: [
+        { text: 'First take\n\n![a.png](/uploads/a.png)', time: '2026-12-18T10:00:00.000Z' },
+      ],
+    });
+    expect(postRevisions(post).revisions).toEqual([
+      { text: 'First take', time: '2026-12-18T10:00:00.000Z' },
+    ]);
+  });
+
+  it("passes the author's confirmation through", () => {
+    const reconfirmation = {
+      replyVersion: '2026-12-18T10:05:00.000Z',
+      time: '2026-12-18T11:00:00.000Z',
+      edits: [{ messageId: 'p0', editedAt: '2026-12-18T10:30:00.000Z' }],
+    };
+    expect(postRevisions(makePost({ id: 'p1', reconfirmation })).reconfirmation).toBe(
+      reconfirmation,
     );
   });
 });

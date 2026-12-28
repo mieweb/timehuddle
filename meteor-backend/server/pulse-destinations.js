@@ -12,9 +12,10 @@
  *              composer attaches itself; its media item is embedded
  *   ticket   → an attachment on a Huddle ticket
  *   clock    → an attachment on the uploader's own clock session
- *   huddle   → a new Huddle post in that team, with the Pulse draft's name as its text
+ *   huddle   → a new Huddle post in that team, with the Pulse draft's name as its text,
+ *              in the conversation it names (else the team's open workday)
  *   clock-plan   → a new plan post in that team, then clock in to it
- *   clock-wrapup → the video and a wrap-up line on the session's post, then clock out
+ *   clock-wrapup → a video wrap-up post for the session, then clock out
  *   timesheet-request → the walkthrough on the uploader's own pending timesheet change
  *
  * Each kind is one entry in DESTINATIONS. `check` runs when the link is
@@ -29,6 +30,8 @@ import { MongoInternals } from 'meteor/mongo';
 
 import { createAttachment } from './attachments.js';
 import { isObjectIdHex, rawDb } from './collections.js';
+import { canSee } from './conversations-core.js';
+import { conversationsCollection } from './conversations.js';
 import { appendWrapUp, createHuddlePost, POST_DATE_RE, requireTeamMember } from './huddle.js';
 import { CANONICAL_ITEM, cleanVideoName, isDuplicateKey } from './video-names.js';
 import { requireTeamMembership } from './permissions.js';
@@ -228,14 +231,10 @@ async function finishPost(userId, teamId, post, { sessionUpdateId, captionsUrl, 
 }
 
 /**
- * A new Huddle post carrying the video, with the Pulse draft's name as its
- * text. Sent from the app while clocked in (`sessionUpdateId`, the session at
- * Send), it joins that session as an update, as a typed post does (Q8):
- * through main's `joinOpenSession` while that session is still the open one,
- * else linked to it right after (finishPost). The link flow passes neither,
- * so its posts are made as before.
+ * The embedded upload keeps its conversation and session from Send. A
+ * standalone link follows the same rules as a typed post when it arrives.
  */
-async function postVideo(userId, video, { teamId, postDate, sessionUpdateId = null }) {
+async function postVideo(userId, video, { teamId, postDate, conversationId, sessionUpdateId = null, pulseUploadId }) {
   const mediaId = await addToLibrary(userId, video, { embedded: true });
   const openSessionId = sessionUpdateId ? await openSessionIdOf(userId, teamId) : null;
   const created = await createHuddlePost(userId, {
@@ -243,9 +242,11 @@ async function postVideo(userId, video, { teamId, postDate, sessionUpdateId = nu
     content: { text: video.name ?? '', mentions: [] },
     attachments: [postAttachment(mediaId, video)],
     ...(postDate ? { postDate } : {}),
-    ...(huddlePostOptions({ sessionId: sessionUpdateId, openSessionId }).joinOpenSession
-      ? { joinOpenSession: true }
-      : {}),
+    conversationId,
+    onClosed: pulseUploadId ? 'refuse' : 'redirect',
+    joinOpenSession: pulseUploadId
+      ? huddlePostOptions({ sessionId: sessionUpdateId, openSessionId }).joinOpenSession
+      : Boolean(conversationId),
   });
   if (sessionUpdateId || video.captionsUrl) {
     const post = await rawDb()
@@ -257,6 +258,22 @@ async function postVideo(userId, video, { teamId, postDate, sessionUpdateId = nu
     if (post) await finishPost(userId, teamId, post, { sessionUpdateId, captionsUrl: video.captionsUrl, videoUrl: video.url });
   }
   return created;
+}
+
+/**
+ * The conversation a Pulse post names, checked when its link is made: one in
+ * this team the uploader can see. Whether it still takes posts is decided at
+ * delivery (createHuddlePost), since it may close while the video records.
+ */
+async function requirePostableConversation(userId, team, conversationId) {
+  if (typeof conversationId !== 'string' || !isObjectIdHex(conversationId)) {
+    throw new Meteor.Error('bad-request', 'Invalid conversation id');
+  }
+  const conversation = await conversationsCollection().findOne({ _id: new ObjectId(conversationId) });
+  if (!conversation || String(conversation.teamId) !== String(team._id) || !canSee(conversation, userId, team)) {
+    throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
+  }
+  return conversationId.toLowerCase();
 }
 
 /** This uploader's post in this team carrying the video, if any. */
@@ -358,9 +375,11 @@ const DESTINATIONS = {
   walkthrough: attachedLater(WALKTHROUGH_FILE_NOTE),
 
   huddle: {
-    async check(userId, { teamId }) {
+    async check(userId, { teamId, conversationId }) {
       requireId(teamId, 'team');
-      return teamPlace(await requireTeamMember(userId, teamId));
+      const team = await requireTeamMember(userId, teamId);
+      if (conversationId == null) return teamPlace(team);
+      return { ...teamPlace(team), conversationId: await requirePostableConversation(userId, team, conversationId) };
     },
     // This uploader's post in this team: a post elsewhere carrying the same
     // video (huddle.createPost takes attachment URLs) isn't this delivery.
@@ -379,11 +398,8 @@ const DESTINATIONS = {
       }
       return HUDDLE_NOTE;
     },
-    // `sessionUpdateId` and `conversationId` are what was current at Send
-    // (H4), from the app's row (pulse-upload-delivery.js); a link has
-    // neither. `conversationId` is null until #871, and PR3-R passes it on.
-    async deliver(userId, { teamId, sessionUpdateId = null }, video) {
-      await postVideo(userId, video, { teamId, sessionUpdateId });
+    async deliver(userId, destination, video) {
+      await postVideo(userId, video, destination);
       return HUDDLE_NOTE;
     },
   },
@@ -594,5 +610,15 @@ export async function deliverPulseVideo(userId, destination, video) {
     }
     throw err;
   }
-  return { state: 'done', note: await kind.deliver(userId, destination, video) };
+  try {
+    return { state: 'done', note: await kind.deliver(userId, destination, video) };
+  } catch (err) {
+    // The workday may close or the uploader lose access between Send and
+    // createHuddlePost. Keep the video instead of changing the audience.
+    if (destination.kind === 'huddle' && destination.pulseUploadId && err instanceof Meteor.Error &&
+        ['conversation-closed', 'forbidden', 'not-found'].includes(err.error)) {
+      return { state: 'kept', reason: err.reason };
+    }
+    throw err;
+  }
 }

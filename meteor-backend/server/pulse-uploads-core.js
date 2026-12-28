@@ -126,7 +126,7 @@ export function sendTime(sentAt, now) {
 export const SEND_CONTEXT_WINDOW_MS = 5 * 60 * 1000;
 
 /**
- * Where a begin finds the session (and, after #871, the conversation) a video
+ * Where a begin finds the session a video
  * was sent in (H4). Within 5 minutes of Send, the normal online case, nothing
  * has had time to change: `'at-begin'`, the open session now. Later (the
  * phone was offline), `'as-of-sent'`: the session whose interval holds
@@ -173,11 +173,8 @@ export function isStaleAttempt(row, clientKey) {
 }
 
 /**
- * Whether a row and a begin's arguments name the same place: the same type
- * and key and, for a key that groups several places (huddle.post's
- * `huddle:<teamId>` holds every conversation of the team, Q14), the same
- * normalised target too. A stored target that no longer normalises is
- * matched by key alone.
+ * Compare the normalized targets as well as their lowercase keys, since
+ * Meteor ids are case-sensitive. Older rows may only have a usable key.
  */
 function samePlace(row, args) {
   if (row.type !== args.type || row.targetKey !== args.targetKey) return false;

@@ -7,7 +7,6 @@ import { describe, it, expect } from 'vitest';
 
 import {
   checkClockCallArgs,
-  clockActionTime,
   clockCallSteps,
   firstClockRow,
   isSessionPost,
@@ -298,16 +297,6 @@ describe('wrapUpLine', () => {
     expect(wrapUpLine('Shipped it')).toBe('**Wrap-up:** Shipped it');
     expect(wrapUpLine(null)).toBe('**Wrap-up**');
     expect(wrapUpLine('   ')).toBe('**Wrap-up**');
-  });
-});
-
-describe('clockActionTime', () => {
-  it('is `at` within 30 minutes of the server, and now beyond it or ahead of it', () => {
-    expect(clockActionTime(NOW - 2 * MINUTE, NOW)).toBe(NOW - 2 * MINUTE);
-    expect(clockActionTime(NOW - 30 * MINUTE, NOW)).toBe(NOW - 30 * MINUTE);
-    expect(clockActionTime(NOW - 31 * MINUTE, NOW)).toBe(NOW);
-    expect(clockActionTime(NOW + 10 * MINUTE, NOW)).toBe(NOW);
-    expect(clockActionTime(Number.NaN, NOW)).toBe(NOW);
   });
 });
 

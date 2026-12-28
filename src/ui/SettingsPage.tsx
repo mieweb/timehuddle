@@ -35,6 +35,7 @@ import {
   checkPushNotificationStatus,
   isPushSupported,
   isNativePushRegistered,
+  isBranchIosPushDisabled,
   subscribeToPush,
   unsubscribeFromPush,
 } from '../lib/nativePush';
@@ -61,9 +62,11 @@ import { HuddleTeamLevelSettings } from '../features/notifications/HuddleTeamLev
 import { NotificationEventSettings } from '../features/notifications/NotificationEventSettings';
 import { NOTIFICATION_STRINGS } from '../features/notifications/notificationCopy';
 import { QuietTimeSettings } from '../features/notifications/QuietTimeSettings';
+import { TicketPreferences } from '../features/timers/TicketPreferences';
 import { OrganizationSettings } from '../features/org/OrganizationSettings';
 import { usePulseSignOut } from '../features/pulse-embed/SignOutPulseDialog';
 import { GitHubSourceCard } from '../features/settings/GitHubSourceCard';
+import { MediaLibrary } from '../features/settings/MediaLibrary';
 import { GITHUB_SOURCE_STRINGS } from '../features/settings/settingsCopy';
 import { TeamSettings, useManageableTeams } from '../features/settings/TeamSettings';
 import {
@@ -189,8 +192,7 @@ const BrandSelector: React.FC = () => {
 
 const PushNotificationsSettings: React.FC = () => {
   const isNative = Capacitor.isNativePlatform();
-  // On native, push is always supported (via Capacitor plugin); on web, check browser APIs.
-  const [supported, setSupported] = useState(isNative);
+  const [supported, setSupported] = useState(isPushSupported);
   const [enabled, setEnabled] = useState(false);
   const [enableLoading, setEnableLoading] = useState(false);
   const [disableLoading, setDisableLoading] = useState(false);
@@ -199,6 +201,10 @@ const PushNotificationsSettings: React.FC = () => {
   const [serverHasVapid, setServerHasVapid] = useState<boolean | null>(isNative ? true : null);
 
   const refreshStatus = useCallback(async () => {
+    if (!isPushSupported()) {
+      setEnabled(false);
+      return;
+    }
     if (isNative) {
       try {
         const { receive } = await PushNotifications.checkPermissions();
@@ -208,18 +214,14 @@ const PushNotificationsSettings: React.FC = () => {
       }
       return;
     }
-    if (!isPushSupported()) {
-      setEnabled(false);
-      return;
-    }
     const st = await checkPushNotificationStatus();
     setEnabled(st.permission === 'granted' && st.subscribed && st.serverEnabled);
   }, [isNative]);
 
   useEffect(() => {
+    setSupported(isPushSupported());
     if (!isNative) {
       // On web, check if browser supports push APIs
-      setSupported(isPushSupported());
       // VAPID key is configured if the env var is present
       const vapidKey =
         (typeof import.meta !== 'undefined' &&
@@ -227,7 +229,6 @@ const PushNotificationsSettings: React.FC = () => {
         '';
       setServerHasVapid(vapidKey.length > 0);
     }
-    // On native, supported is already true from useState(isNative)
     void refreshStatus();
   }, [isNative]);
 
@@ -315,9 +316,11 @@ const PushNotificationsSettings: React.FC = () => {
           isNative ? NOTIFICATION_STRINGS.thisDevicePhone : NOTIFICATION_STRINGS.thisDeviceDesktop
         }
         hint={
-          supported
-            ? NOTIFICATION_STRINGS.thisDeviceHint
-            : 'Push notifications are not supported on this platform.'
+          isBranchIosPushDisabled()
+            ? NOTIFICATION_STRINGS.branchIosPushDisabled
+            : supported
+              ? NOTIFICATION_STRINGS.thisDeviceHint
+              : 'Push notifications are not supported on this platform.'
         }
       >
         <Switch
@@ -1228,7 +1231,7 @@ const AdminNote: React.FC = () => (
 const APP_VERSION = import.meta.env.VITE_APP_VERSION || '1.0.0';
 
 export const SettingsPage: React.FC = () => {
-  const { refetch } = useSession();
+  const { user, refetch } = useSession();
   const { navigate } = useRouter();
   const { organizations, selectedOrgId, enterprises, selectedEnterpriseId } = useTeam();
   const manageableTeams = useManageableTeams();
@@ -1291,6 +1294,7 @@ export const SettingsPage: React.FC = () => {
         <ProfileEditor refreshTrigger={refreshTrigger} />
       </Section>
     ),
+    media: user && <MediaLibrary key={user.id} />,
     appearance: (
       <Section title="Theme">
         <DarkModeRow />
@@ -1326,6 +1330,11 @@ export const SettingsPage: React.FC = () => {
           <QuietTimeSettings />
         </Section>
       </>
+    ),
+    tickets: (
+      <Section>
+        <TicketPreferences />
+      </Section>
     ),
     api: (
       <Section>
@@ -1464,7 +1473,10 @@ export const SettingsPage: React.FC = () => {
           size="xs"
           className={cn('settings-version px-2.5', section && 'max-md:hidden')}
         >
-          {SETTINGS_PAGE_STRINGS.version(APP_VERSION)} ·{' '}
+          <Button variant="link" size="sm" onClick={() => navigate('/app/about')}>
+            {SETTINGS_PAGE_STRINGS.version(APP_VERSION)}
+          </Button>{' '}
+          ·{' '}
           <Button variant="link" size="sm" onClick={() => navigate('/app/release-notes')}>
             {SETTINGS_PAGE_STRINGS.whatsNew}
           </Button>

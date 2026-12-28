@@ -159,6 +159,20 @@ test.describe('Profile Routing', () => {
     expect(headingText).not.toBe(TEST_USERS.owner1.name);
   });
 
+  test('an old Feed link opens Activity and preserves tab navigation history', async ({ page }) => {
+    await page.goto('/app/profile/member1?tab=feed');
+    const activity = page.getByRole('tab', { name: 'Activity' });
+    const work = page.getByRole('tab', { name: 'Work' });
+    await expect(activity).toHaveAttribute('aria-selected', 'true');
+    await work.click();
+    await expect(work).toHaveAttribute('aria-selected', 'true');
+    await expect(page).toHaveURL(/\?tab=work$/);
+    await page.goBack();
+    await expect(activity).toHaveAttribute('aria-selected', 'true');
+    await page.goForward();
+    await expect(work).toHaveAttribute('aria-selected', 'true');
+  });
+
   // ── 5. Legacy /:username root URLs redirect/404 (not treated as profiles) ──
 
   test('/:username root path is not treated as a profile route', async ({ page }) => {

@@ -196,14 +196,14 @@ const menu = async (page: Page, name: string, item: string) => {
 test.describe('Media: when the page shows', () => {
   test.setTimeout(60_000);
 
-  test('every team off and nothing unsent: /app/media goes to the Dashboard as on main', async ({
+  test('every team off and nothing unsent: /app/media goes to the media library in Settings as on main', async ({
     page,
   }) => {
     await pulseInApp(page, false);
     await scriptFakePulse(page, { drafts: [] });
     await loginAs(page, TEST_USERS.owner1);
     await page.goto('/app/media?team=x1');
-    await expect(page).toHaveURL(/\/app\/dashboard\?team=x1$/, { timeout: 15_000 });
+    await expect(page).toHaveURL(/\/app\/settings\?team=x1&section=media$/, { timeout: 15_000 });
     await expect(page.getByRole('navigation', { name: 'Main navigation' })).not.toContainText(
       'Media',
     );

@@ -32,13 +32,32 @@ export const SETTINGS_STRINGS = {
   lockForOrgsAndTeams: 'Lock for all organizations and teams',
   failedToSave: 'Failed to update setting',
   teamSettings: {
-    clockGroup: 'Clock',
+    clockGroup: 'Clock and tickets',
+    huddleGroup: 'Huddle',
     membershipGroup: 'Membership',
+    closedWorkdayHours: {
+      title: 'Posting in a closed standup',
+      description:
+        'How long after a standup closes (when the next one starts) people can still post in it. After that, new posts go to the open standup.',
+      selectLabel: 'How long a closed standup still takes new posts',
+      options: {
+        48: '48 hours',
+        168: '1 week',
+        336: '2 weeks',
+        720: '1 month',
+      },
+    },
     requirePlanForClock: {
       title: 'Require a plan for every clock-in/out',
       description:
         'Members post a plan to start each session, and add a wrap-up to it before clocking out — one Huddle post per session.',
       switchLabel: 'Toggle requiring a plan for every clock-in and out',
+    },
+    autoStartFirstTicket: {
+      title: 'Auto start first ticket when session starts',
+      description:
+        'Clocking in with a plan starts the timer on its first ticket. Each member can change this for themselves in their ticket preferences.',
+      switchLabel: 'Toggle starting the first ticket in the plan when a session starts',
     },
     autoAcceptJoins: {
       title: 'Auto-accept join requests',
@@ -146,7 +165,7 @@ export const GITHUB_SOURCE_STRINGS = {
 
 /** One line saying where a setting's value comes from, as seen from `level`. */
 export function describeSetting(
-  setting: ResolvedSetting,
+  setting: ResolvedSetting<unknown>,
   level: SettingsLevel,
   names: SourceNames,
 ): string {

@@ -12,9 +12,9 @@
  *  3. `setAccount` for the signed-in person, before any read;
  *  4. drain the results inbox (a flow that ended across a WebView reload),
  *     acknowledging each result once;
- *  5. read `pulseUploadTypes.list` and, unless Pulse is paused for everyone
- *     (AD34), `resumeOutbox`, `prewarm` and purge stale namespaces. The
- *     "Pulse in the app" setting never stops this (AD25).
+ *  5. read usage and `pulseUploadTypes.list`. Unless Pulse is paused for
+ *     everyone (AD34), resume pending uploads even on disabled teams (AD25),
+ *     prewarm for recording and purge stale namespaces.
  * On every return to the foreground it drains the inbox and resumes again.
  */
 import { useOptionalToast } from '@mieweb/ui';
@@ -49,6 +49,7 @@ import { PULSE_HOST_ID, staleNamespaces } from './namespaces';
 import { createNavigationQueue, type Navigate } from './navigationQueue';
 import { PULSE_EMBED_TEXT } from './pulseEmbedStrings';
 import { pulseErrorCopy } from './pulseErrors';
+import { EMBED_PLATFORMS } from './startPulse';
 import { installTestAdapter, pulseFakeEnabled } from './testAdapter';
 import {
   attachPulseAccount,
@@ -200,7 +201,9 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     // left open across a reload) usage would count another account's videos.
     if (!c || !accountApplied.current) return;
     try {
-      setUsage(await c.usage());
+      const current = await c.usage();
+      setUsage(current);
+      return current;
     } catch (error) {
       console.warn('[pulse-embed] usage failed:', error);
     }
@@ -262,7 +265,8 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
    */
   const syncServer = useCallback(async (): Promise<boolean> => {
     const c = clientRef.current;
-    if (!c) return false;
+    if (!c || !accountApplied.current) return false;
+    const usage = readUsage();
     let list: PulseUploadTypesList;
     try {
       list = await live.current.loadTypes();
@@ -277,12 +281,18 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     setRuntimePaused(list.runtimePaused);
     const facts = { available: true, runtimePaused: list.runtimePaused };
     if (!backgroundWorkAllowed(facts)) return false;
-    await c.resumeOutbox().catch((error) => console.warn('[pulse-embed] resumeOutbox:', error));
-    if (recordingAllowed({ ...facts, teams: list.teams, unsent: null })) {
+    const canRecord = recordingAllowed({ ...facts, teams: list.teams, unsent: null });
+    // In 0.1.0 even an empty resume boots Pulse and binds its runtime to
+    // this account. Avoid that on disabled teams. If usage failed, resume
+    // anyway so an interrupted upload is never stranded by a failed read.
+    if (canRecord || (await usage)?.unsent !== 0) {
+      await c.resumeOutbox().catch((error) => console.warn('[pulse-embed] resumeOutbox:', error));
+    }
+    if (canRecord) {
       await c.prewarm().catch((error) => console.warn('[pulse-embed] prewarm:', error));
     }
     return true;
-  }, []);
+  }, [readUsage]);
 
   /** Once per sign-in, when background work is allowed: purge stale namespaces (§6.4). */
   const purgeStale = useCallback(async (userId: string) => {
@@ -325,8 +335,23 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
       let pulseInfo: PulseInfo | null = null;
       try {
         pulseInfo = await c.getInfo();
-        if (alive) setInfo(pulseInfo);
+        if (!alive) return;
+        // A web update can run on an older native shell. TimeHuddle needs
+        // account-scoped uploads and must resume without presenting Pulse.
+        if (
+          !EMBED_PLATFORMS.includes(pulseInfo.platform) ||
+          !pulseInfo.capabilities.includes('upload.pulse') ||
+          !pulseInfo.capabilities.includes('headless') ||
+          !pulseInfo.methods.includes('setAccount') ||
+          !pulseInfo.methods.includes('resumeOutbox') ||
+          !pulseInfo.methods.includes('respondHostRequest')
+        ) {
+          setStatus('unavailable');
+          return;
+        }
+        setInfo(pulseInfo);
         await c.configure(pulseConfigureOptions());
+        if (!alive) return;
       } catch (error) {
         console.warn('[pulse-embed] configure failed:', error);
         if (alive) setStatus('unavailable');
@@ -412,9 +437,8 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     void (async () => {
       await drainInbox();
       if (await syncServer()) await purgeStale(accountId);
-      await readUsage();
     })();
-  }, [accountId, drainInbox, syncServer, purgeStale, readUsage]);
+  }, [accountId, drainInbox, syncServer, purgeStale]);
 
   // ── Back in the foreground: results that ended meanwhile, and the outbox ──
   useEffect(() => {
@@ -424,12 +448,11 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
       void (async () => {
         await drainInbox();
         await syncServer();
-        await readUsage();
       })();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [status, drainInbox, syncServer, readUsage]);
+  }, [status, drainInbox, syncServer]);
 
   const open = useCallback(
     async (request: OpenRequest): Promise<FlowResult | null> => {
@@ -479,8 +502,7 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
 
   const refresh = useCallback(() => {
     void syncServer();
-    void readUsage();
-  }, [syncServer, readUsage]);
+  }, [syncServer]);
 
   const value = useMemo<PulseEmbed>(() => {
     const ready = status === 'ready' && client !== null;

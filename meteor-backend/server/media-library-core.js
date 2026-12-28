@@ -1,9 +1,7 @@
 /**
- * What a user's media library and profile Feed (media.list, media.listForUser
- * in uploads.js) leave out, with no Meteor or database: the media Huddle posts
- * carry or show — their own posts, and others' they added an upload to (an
- * admin's edit). Those belong to the post and its team, not to everyone who
- * may view the uploader's profile.
+ * Filters for media.list and media.listForUser in uploads.js. Both exclude
+ * uploads used in Huddle posts, including uploads an admin added to someone
+ * else's post. Those uploads belong to the post and its team.
  */
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
@@ -18,6 +16,23 @@ const MEDIA_URL = /\/uploads\/media\/[^\s)"'<>?#]+/g;
 export function uploadUrlsIn(text) {
   if (typeof text !== 'string') return [];
   return [...new Set(text.match(MEDIA_URL) ?? [])];
+}
+
+/** How many upload paths one pattern of uploadPathPatterns names. */
+const PATHS_PER_PATTERN = 200;
+
+/**
+ * Regular expressions that together match text naming any of `paths` (upload
+ * paths, as uploadUrlsIn gives them), in groups, so a user with many uploads
+ * never builds one huge pattern.
+ */
+export function uploadPathPatterns(paths) {
+  const literal = (path) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [];
+  for (let i = 0; i < paths.length; i += PATHS_PER_PATTERN) {
+    patterns.push(paths.slice(i, i + PATHS_PER_PATTERN).map(literal).join('|'));
+  }
+  return patterns;
 }
 
 /**

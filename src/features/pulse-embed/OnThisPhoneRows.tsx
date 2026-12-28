@@ -89,7 +89,7 @@ export function PulseChip({ chip }: { chip: Chip }) {
 }
 
 /** This phone's poster, swapped for the server's once that has loaded. */
-function RowPoster({
+export function RowPoster({
   name,
   local,
   server,
@@ -98,6 +98,7 @@ function RowPoster({
   local: string | null;
   server: string | null;
 }) {
+  const [failed, setFailed] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
   useEffect(() => {
     if (!server) return;
@@ -111,8 +112,13 @@ function RowPoster({
   const src = (server && loaded === server ? server : null) ?? local ?? server;
   return (
     <div className="pulse-row-poster flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted">
-      {src ? (
-        <img src={src} alt={T.poster(name)} className="h-full w-full object-cover" />
+      {src && src !== failed ? (
+        <img
+          src={src}
+          onError={() => setFailed(src)}
+          alt={T.poster(name)}
+          className="h-full w-full object-cover"
+        />
       ) : (
         <Film className="size-5 text-muted-foreground" aria-hidden />
       )}

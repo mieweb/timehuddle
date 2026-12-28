@@ -26,6 +26,135 @@ describe('reading the search text', () => {
       expect(readQuery(query)).toBeNull();
     }
   });
+
+  it('reads owner/repo-123 and owner/repo#123 as an address', () => {
+    for (const query of ['mieweb/ui-870', 'mieweb/ui#870']) {
+      expect(readQuery(query)).toEqual({ container: 'mieweb/ui', number: '870' });
+    }
+    expect(readQuery('acme/my-repo-12')).toEqual({ container: 'acme/my-repo', number: '12' });
+  });
+
+  it('refuses a repo made only of dots, which would climb out of the path', () => {
+    for (const query of ['acme/..-1', 'acme/.#1', '..-1', '...-1']) {
+      expect(readQuery(query)).toBeNull();
+    }
+  });
+});
+
+describe('finding an issue by repo and number', () => {
+  const issue = (owner: string, repo: string, number: number) => ({
+    number,
+    title: `Issue ${number}`,
+    html_url: `https://github.com/${owner}/${repo}/issues/${number}`,
+    repository_url: `https://api.github.com/repos/${owner}/${repo}`,
+  });
+
+  /** A GitHub that has `exists` and answers 404 (null, as the driver does) for any other issue. */
+  const github = (repos: object[], exists: Record<string, object>) => {
+    const asked: string[] = [];
+    const request = vi.fn(async (path: string) => {
+      asked.push(path);
+      if (path === '/user') return { login: 'me' };
+      if (path.startsWith('/user/repos')) return repos;
+      return exists[path] ?? null;
+    });
+    return { request, asked };
+  };
+
+  it('asks a typed address directly, like a pasted link', async () => {
+    const { request, asked } = github([], {
+      '/repos/mieweb/ui/issues/870': issue('mieweb', 'ui', 870),
+    });
+    const found = await githubHooks.githubSearch('mieweb/ui-870', {
+      request,
+      userId: 'u-address',
+      owners: null,
+    });
+    expect(found.map((each) => each.ref)).toEqual(['ui-870']);
+    expect(asked).toEqual(['/repos/mieweb/ui/issues/870']);
+  });
+
+  it('looks among the member’s repos first', async () => {
+    const { request, asked } = github(
+      [{ name: 'ui', full_name: 'me/ui', owner: { login: 'me' } }],
+      { '/repos/me/ui/issues/5': issue('me', 'ui', 5) },
+    );
+    const found = await githubHooks.githubSearch('ui-5', {
+      request,
+      userId: 'u-own',
+      owners: ['me', 'mieweb'],
+    });
+    expect(found.map((each) => each.ref)).toEqual(['ui-5']);
+    expect(asked.filter((path) => path.startsWith('/repos/'))).toEqual(['/repos/me/ui/issues/5']);
+  });
+
+  it('tries each picked account when no reachable repo has the name, labelling by owner', async () => {
+    const { request, asked } = github(
+      [{ name: 'other', full_name: 'mieweb/other', owner: { login: 'mieweb' } }],
+      { '/repos/mieweb/ui/issues/870': issue('mieweb', 'ui', 870) },
+    );
+    const found = await githubHooks.githubSearch('ui-870', {
+      request,
+      userId: 'u-picked',
+      owners: ['me', 'mieweb'],
+    });
+    expect(asked.filter((path) => path.startsWith('/repos/'))).toEqual([
+      '/repos/me/ui/issues/870',
+      '/repos/mieweb/ui/issues/870',
+    ]);
+    expect(found.map((each) => each.ref)).toEqual(['mieweb/ui-870']);
+  });
+
+  it('with none picked, tries each account in the member’s list, at most 12', async () => {
+    const repos = Array.from({ length: 20 }, (_, n) => ({
+      name: 'x',
+      full_name: `org${n}/x`,
+      owner: { login: `org${n}` },
+    }));
+    const { request, asked } = github(repos, {});
+    const found = await githubHooks.githubSearch('ui-1', {
+      request,
+      userId: 'u-many',
+      owners: null,
+    });
+    expect(found).toEqual([]);
+    const tried = asked.filter((path) => path.startsWith('/repos/'));
+    expect(tried).toHaveLength(12);
+    expect(tried[0]).toBe('/repos/me/ui/issues/1');
+  });
+
+  it('finds nothing, without failing, where GitHub answers 404', async () => {
+    const { request } = github([], {});
+    await expect(
+      githubHooks.githubSearch('acme/gone-3', { request, userId: 'u-404', owners: null }),
+    ).resolves.toEqual([]);
+  });
+
+  it('reports a failure only when every repo tried failed', async () => {
+    const limited = Object.assign(new Error('rate limited'), { rateLimited: true });
+    const repos = [{ name: 'other', full_name: 'acme/other', owner: { login: 'acme' } }];
+    const allFail = vi.fn(async (path: string) => {
+      if (path === '/user') return { login: 'me' };
+      if (path.startsWith('/user/repos')) return repos;
+      throw limited;
+    });
+    await expect(
+      githubHooks.githubSearch('ui-2', { request: allFail, userId: 'u-fail', owners: null }),
+    ).rejects.toBe(limited);
+
+    const oneFails = vi.fn(async (path: string) => {
+      if (path === '/user') return { login: 'me' };
+      if (path.startsWith('/user/repos')) return repos;
+      if (path === '/repos/me/ui/issues/2') throw limited;
+      return issue('acme', 'ui', 2);
+    });
+    const found = await githubHooks.githubSearch('ui-2', {
+      request: oneFails,
+      userId: 'u-partial',
+      owners: null,
+    });
+    expect(found.map((each) => each.ref)).toEqual(['acme/ui-2']);
+  });
 });
 
 describe('where a search looks', () => {

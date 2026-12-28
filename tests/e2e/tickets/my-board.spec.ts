@@ -33,9 +33,10 @@ test.describe('My Board', () => {
     const boardRow = tickets.rowByTitle(title);
     await expect(boardRow).toBeVisible();
 
-    // The row has its ▶/⏸ button, and a toggle that would take it off the board.
+    // The row has its ▶/⏸ button; every row here is on the board, so it has no
+    // board toggle of its own (#890) — the selection bar takes it off.
     await expect(tickets.timerButtonForRow(title)).toBeVisible();
-    await expect(tickets.removeFromBoardRowButton(title)).toBeVisible();
+    await expect(tickets.removeFromBoardRowButton(title)).toHaveCount(0);
 
     await tickets.selectTicket(title);
     await expect(tickets.removeFromBoardButton).toBeVisible();
@@ -48,17 +49,15 @@ test.describe('My Board', () => {
     await expect(tickets.moveToBoardButton).toHaveCount(0);
   });
 
-  test('bulk action bar shows Delete, static Archive/Close Issues, and the contextual board button', async () => {
+  test('bulk action bar shows Delete, Close Issues, and the contextual board button', async () => {
     const title = `E2E Bulk Bar ${Date.now()}`;
     await tickets.createTicket(title);
     await tickets.selectTicket(title);
 
     await expect(tickets.bulkDeleteButton).toBeVisible();
     await expect(tickets.bulkDeleteButton).toBeEnabled();
-    await expect(tickets.archiveButton).toBeVisible();
-    await expect(tickets.archiveButton).toBeDisabled();
     await expect(tickets.closeIssuesButton).toBeVisible();
-    await expect(tickets.closeIssuesButton).toBeDisabled();
+    await expect(tickets.closeIssuesButton).toBeEnabled();
     await expect(tickets.moveToBoardButton).toBeVisible();
 
     await tickets.deselectAllButton.click();

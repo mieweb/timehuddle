@@ -42,6 +42,9 @@ export const SIGN_OUT_TEXT = {
   cancel: 'Cancel',
   signOut: 'Sign out',
   offline: "You're offline. Videos will send next time you sign in.",
+  sharedOffline: "You're offline. Reconnect to send your videos before signing out.",
+  sharedPending: 'Stay signed in while your videos send. Check again to finish signing out.',
+  checkAgain: 'Check again',
   /** Send now queued what it could; these stay on this phone. */
   notSent: (n: number) =>
     `${videos(n)} couldn't be sent and ${n === 1 ? 'is' : 'are'} still on this phone.`,
@@ -165,7 +168,7 @@ type SendClient = Pick<PulseClient, 'listDrafts' | 'upload'>;
 
 /**
  * Queues every unsent draft. Resolves how many are not on their way: 0 means
- * every unsent video is queued or uploading, and the sign-out may go on;
+ * every unsent video is queued or uploading. Signing out pauses that work;
  * null means the drafts couldn't be read (nothing was sent). Never rejects.
  */
 export async function sendUnsent(client: SendClient): Promise<{ notSent: number | null }> {

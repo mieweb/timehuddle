@@ -1,26 +1,49 @@
 /**
  * Unit tests for redmine-billable (server/redmine-billable.js): reading the
- * Billable custom field off time entries, and which entry it is copied from
- * for each issue (#686).
+ * Billable custom field off time entries, which entry it is copied from for
+ * each issue (#686), and its definition, for the dropdown it is picked from (#786),
+ * or the statuses seen on recent entries until an administrator's key has read it.
  */
 import { describe, expect, it } from 'vitest';
 
 import {
   BillableLookupIncomplete,
   billableByIssue,
+  billableDefinitionOf,
   billableFieldOf,
   findBillableInPages,
   firstBillable,
+  isAllowedBillable,
+  isBillableValue,
   sameBillable,
+  seenBillablesOf,
+  seenDefinitionOf,
+  withCopiedChoices,
 } from '../server/redmine-billable';
 
 const BILLABLE = { id: 7, name: 'Billable status', value: '1' };
 
+describe('isBillableValue', () => {
+  it.each(['0', '1', 'Internal Meeting', ['Client A', 'Client B']].map((value) => [value]))(
+    'accepts a Redmine status value (%j)',
+    (value) => {
+      expect(isBillableValue(value)).toBe(true);
+    },
+  );
+
+  it.each([null, undefined, true, 1, {}, ['Billable', 1]].map((value) => [value]))(
+    'rejects non-text status values (%j)',
+    (value) => {
+      expect(isBillableValue(value)).toBe(false);
+    },
+  );
+});
+
 describe('billableFieldOf', () => {
   it('finds the field named Billable or Billable status, in any case', () => {
-    expect(billableFieldOf({ custom_fields: [{ id: 3, name: 'Other', value: 'x' }, BILLABLE] })).toEqual(
-      BILLABLE,
-    );
+    expect(
+      billableFieldOf({ custom_fields: [{ id: 3, name: 'Other', value: 'x' }, BILLABLE] }),
+    ).toEqual(BILLABLE);
     expect(billableFieldOf({ custom_fields: [{ id: 4, name: 'BILLABLE', value: 'No' }] })).toEqual({
       id: 4,
       name: 'BILLABLE',
@@ -30,7 +53,9 @@ describe('billableFieldOf', () => {
 
   it('never takes another field that merely mentions billable', () => {
     expect(
-      billableFieldOf({ custom_fields: [{ id: 8, name: 'Billable notes', value: 'Patient Jane Doe' }] }),
+      billableFieldOf({
+        custom_fields: [{ id: 8, name: 'Billable notes', value: 'Patient Jane Doe' }],
+      }),
     ).toBeNull();
   });
 
@@ -190,8 +215,12 @@ describe('sameBillable', () => {
   });
 
   it('compares a list value by its contents', () => {
-    expect(sameBillable({ ...BILLABLE, value: ['a', 'b'] }, { ...BILLABLE, value: ['a', 'b'] })).toBe(true);
-    expect(sameBillable({ ...BILLABLE, value: ['a'] }, { ...BILLABLE, value: ['a', 'b'] })).toBe(false);
+    expect(
+      sameBillable({ ...BILLABLE, value: ['a', 'b'] }, { ...BILLABLE, value: ['a', 'b'] }),
+    ).toBe(true);
+    expect(sameBillable({ ...BILLABLE, value: ['a'] }, { ...BILLABLE, value: ['a', 'b'] })).toBe(
+      false,
+    );
   });
 });
 
@@ -229,13 +258,15 @@ describe('findBillableInPages', () => {
   });
 
   it('is incomplete when more entries remain after the last page it reads', async () => {
-    await expect(findBillableInPages(scope(without(301)).fetchPage, { issue_id: 5 })).rejects.toBeInstanceOf(
-      BillableLookupIncomplete,
-    );
+    await expect(
+      findBillableInPages(scope(without(301)).fetchPage, { issue_id: 5 }),
+    ).rejects.toBeInstanceOf(BillableLookupIncomplete);
   });
 
   it('without a total, ends on a short page, and is incomplete after three full ones', async () => {
-    expect(await findBillableInPages(scope(without(150), { totalCount: false }).fetchPage, {})).toBeNull();
+    expect(
+      await findBillableInPages(scope(without(150), { totalCount: false }).fetchPage, {}),
+    ).toBeNull();
     await expect(
       findBillableInPages(scope(without(300), { totalCount: false }).fetchPage, {}),
     ).rejects.toBeInstanceOf(BillableLookupIncomplete);
@@ -252,3 +283,131 @@ describe('findBillableInPages', () => {
   });
 });
 
+/** Redmine's `/custom_fields.json` entry for redmine0's yes/no field. */
+const YES_NO_FIELD = {
+  id: 1,
+  name: 'Billable status',
+  customized_type: 'time_entry',
+  field_format: 'bool',
+  is_required: true,
+  multiple: false,
+  possible_values: [
+    { value: '1', label: 'Yes' },
+    { value: '0', label: 'No' },
+  ],
+};
+
+describe('billableDefinitionOf', () => {
+  it("reads the time-entry Billable field: its id, whether it is required, and Redmine's choices", () => {
+    expect(billableDefinitionOf([YES_NO_FIELD])).toEqual({
+      id: 1,
+      name: 'Billable status',
+      required: true,
+      multiple: false,
+      options: [
+        { value: '1', label: 'Yes' },
+        { value: '0', label: 'No' },
+      ],
+    });
+  });
+
+  it('skips a Billable field on issues, and a field only named like it', () => {
+    expect(
+      billableDefinitionOf([
+        { ...YES_NO_FIELD, customized_type: 'issue' },
+        { ...YES_NO_FIELD, id: 2, name: 'Billable notes' },
+      ]),
+    ).toBeNull();
+  });
+
+  it('offers Yes and No for a yes/no field that lists no choices', () => {
+    const { possible_values: _none, ...bare } = YES_NO_FIELD;
+    expect(billableDefinitionOf([bare])?.options.map((option) => option.label)).toEqual([
+      'Yes',
+      'No',
+    ]);
+  });
+
+  it('labels a list choice with its own value, and keeps a field that takes several', () => {
+    const field = {
+      ...YES_NO_FIELD,
+      field_format: 'list',
+      multiple: true,
+      is_required: false,
+      possible_values: [{ value: 'Client A' }, { value: 'Internal Meeting', label: '' }],
+    };
+    expect(billableDefinitionOf([field])).toMatchObject({
+      required: false,
+      multiple: true,
+      options: [
+        { value: 'Client A', label: 'Client A' },
+        { value: 'Internal Meeting', label: 'Internal Meeting' },
+      ],
+    });
+  });
+
+  it('has no dropdown for a field members may not set, and holds no one to a field hidden from them', () => {
+    expect(billableDefinitionOf([{ ...YES_NO_FIELD, editable: false }])).toBeNull();
+    expect(billableDefinitionOf([{ ...YES_NO_FIELD, visible: false }])?.required).toBe(false);
+  });
+
+  it('has no dropdown for a free-text field, so its value is copied as before', () => {
+    const { possible_values: _none, ...text } = { ...YES_NO_FIELD, field_format: 'string' };
+    expect(billableDefinitionOf([text])).toBeNull();
+    expect(billableDefinitionOf(null)).toBeNull();
+  });
+});
+
+describe('isAllowedBillable', () => {
+  const definition = billableDefinitionOf([YES_NO_FIELD])!;
+
+  it('allows only the choices Redmine offers', () => {
+    expect(isAllowedBillable(definition, '0')).toBe(true);
+    expect(isAllowedBillable(definition, 'Maybe')).toBe(false);
+  });
+
+  it('allows several values only on a field that takes several', () => {
+    expect(isAllowedBillable(definition, ['1', '0'])).toBe(false);
+    expect(isAllowedBillable({ ...definition, multiple: true }, ['1', '0'])).toBe(true);
+  });
+});
+
+describe('statuses seen on recent entries', () => {
+  const STATUS = { id: 3, name: 'Billable status' };
+  const seenOn = (...values: (string | string[])[]) =>
+    values.map((value) => ({ ...STATUS, value }));
+
+  it('collects each status once, from the field in use only', () => {
+    const older = { id: 1, name: 'Billable', value: '1' };
+    expect(seenBillablesOf([...seenOn('Non-Billable', 'Billable', 'Billable'), older])).toEqual({
+      id: 3,
+      name: 'Billable status',
+      multiple: false,
+      values: ['Billable', 'Non-Billable'],
+    });
+    expect(seenBillablesOf(seenOn(['Billable', 'Internal Meeting']))?.multiple).toBe(true);
+    expect(seenBillablesOf([])).toBeNull();
+  });
+
+  it('offers the seen statuses as a required dropdown, Yes and No for a yes/no field', () => {
+    const list = seenDefinitionOf({ ...STATUS, multiple: false, values: ['Billable', 'Non-Billable'] });
+    expect(list).toMatchObject({ id: 3, required: true, seen: true });
+    expect(list?.options).toEqual([
+      { value: 'Billable', label: 'Billable' },
+      { value: 'Non-Billable', label: 'Non-Billable' },
+    ]);
+    expect(seenDefinitionOf({ ...STATUS, multiple: false, values: ['1'] })?.options).toHaveLength(2);
+    expect(seenDefinitionOf(null)).toBeNull();
+  });
+
+  it("adds a copied default to the seen choices, but never to Redmine's own", () => {
+    const seen = seenDefinitionOf({ ...STATUS, multiple: false, values: ['Billable'] });
+    const copied = [{ ...STATUS, value: 'Internal Meeting' }, { id: 1, name: 'Billable', value: '1' }];
+    expect(withCopiedChoices(seen, copied)?.options.map((o) => o.value)).toEqual([
+      'Billable',
+      'Internal Meeting',
+    ]);
+    const own = { ...seen!, seen: undefined };
+    expect(withCopiedChoices(own, copied)).toBe(own);
+  });
+});

@@ -6,8 +6,8 @@
  * this file runs them.
  *
  * One call: the draft's `intent` row (pulse-uploads.js's insertIntent), then
- * the post (the wrap-up line on the session's post, or the plan post) with
- * the video marked as on its way, then clockStop or clockStart at the Send.
+ * the post (the wrap-up or plan post for the session) with
+ * the video marked as on its way, then clockStop or clockStart at the post’s server time.
  * The begin that follows adopts the row by draftKey, and its video only ever
  * attaches to that post: it never clocks anyone (pulse-upload-delivery.js).
  *
@@ -27,7 +27,6 @@ import { isObjectIdHex, rawDb } from './collections.js';
 import { appendWrapUp, createHuddlePost, requireTeamMember } from './huddle.js';
 import {
   checkClockCallArgs,
-  clockActionTime,
   clockCallSteps,
   firstClockRow,
   missingVideoWrite,
@@ -123,11 +122,11 @@ function recordOnRow(rowId, fields) {
   return pulseUploadsCollection().updateOne({ _id: rowId }, { $set: { ...fields, updatedAt: new Date() } });
 }
 
-/** End the session at `at`; one that ended meanwhile (by hand, or a call alongside) answers as recorded. */
-async function stopSession(userId, value, at) {
+/** End the session with the wrap-up; one that ended meanwhile (by hand, or a call alongside) answers as recorded. */
+async function stopSession(userId, value) {
   const { clockStop } = await clockModule();
   try {
-    return await clockStop(userId, { teamId: value.teamId, clockEventId: value.clockEventId, at });
+    return await clockStop(userId, { teamId: value.teamId, clockEventId: value.clockEventId });
   } catch (err) {
     if (err instanceof Meteor.Error && err.error === 'not-found') {
       const session = await sessionOf(userId, value);
@@ -162,12 +161,12 @@ async function runSteps(userId, value, row, session) {
 
   let clockEvent;
   if (stop) {
-    clockEvent = steps.includes('clock') ? await stopSession(userId, value, sentAt) : await publicEvent(session);
+    clockEvent = steps.includes('clock') ? await stopSession(userId, value) : await publicEvent(session);
   } else {
     const post = written.find((p) => idOf(p._id) === postId);
     if (steps.includes('clock')) {
       const { clockStart } = await clockModule();
-      clockEvent = await clockStart(userId, { teamId: value.teamId, planPostId: postId, reuseOpen: true, at: sentAt });
+      clockEvent = await clockStart(userId, { teamId: value.teamId, planPostId: postId, reuseOpen: true });
     } else {
       const linked = await sessions().findOne({ _id: new ObjectId(post.clockEventId) });
       if (!linked) throw new Meteor.Error('not-found', 'The clock session for that plan is gone');
@@ -203,7 +202,8 @@ async function clockCall(name, { userId }, args) {
       draftKey: value.draftKey,
       uploadType: value.type,
       target: value.target,
-      sentAt: clockActionTime(value.at, now),
+      // Server time only (#959). The post and session share the clock service’s time.
+      sentAt: now,
       clockEventId: value.clockEventId,
       teamId: value.teamId,
       name: value.name,

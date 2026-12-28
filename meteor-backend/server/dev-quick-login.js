@@ -181,6 +181,19 @@ async function provisionDevUser(spec) {
   return userId;
 }
 
+// Two local apps may sign into the same fresh fixture simultaneously. Share
+// the account/teams setup, while letting Accounts issue each session its own token.
+const pendingProvision = new Map();
+
+function provisionOnce(spec) {
+  let pending = pendingProvision.get(spec);
+  if (!pending) {
+    pending = provisionDevUser(spec).finally(() => pendingProvision.delete(spec));
+    pendingProvision.set(spec, pending);
+  }
+  return pending;
+}
+
 Accounts.registerLoginHandler('devQuickLogin', async (options) => {
   if (!options.devQuickLogin) return undefined;
   if (!isDevQuickLoginEnabled({ isDevelopment: Meteor.isDevelopment, env: process.env })) {
@@ -190,7 +203,7 @@ Accounts.registerLoginHandler('devQuickLogin', async (options) => {
   const spec = DEV_ROLES[options.devQuickLogin.role];
   if (!spec) throw new Meteor.Error('bad-request', 'Unknown dev role');
 
-  const userId = await provisionDevUser(spec);
+  const userId = await provisionOnce(spec);
   console.log(`[dev-quick-login] signed in as ${spec.email} (${options.devQuickLogin.role})`);
   return { userId };
 });

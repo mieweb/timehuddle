@@ -57,7 +57,7 @@ const KEY_VECTORS = [
   {
     type: 'huddle.post',
     target: { kind: 'huddle', teamId: TEAM, conversationId: CONVERSATION },
-    key: 'huddle:tm7xkq2zpr4sw9abc',
+    key: 'huddle:tm7xkq2zpr4sw9abc:cv3nrt8ywq2pl5kmz',
   },
   { type: 'library.video', target: { kind: 'library' }, key: 'library:us9df2gh4jk6lz8xc' },
 ] as const;
@@ -102,8 +102,8 @@ const PLACES: Array<{ input: PulsePlaceInput; key: string; id: string }> = [
   },
   {
     input: { type: 'huddle.post', teamId: TEAM, conversationId: CONVERSATION, label: 'Platform' },
-    key: 'huddle:tm7xkq2zpr4sw9abc',
-    id: TEAM,
+    key: 'huddle:tm7xkq2zpr4sw9abc:cv3nrt8ywq2pl5kmz',
+    id: `${TEAM}:${CONVERSATION}`,
   },
   {
     input: { type: 'library.video', userId: USER, label: 'My library' },
@@ -149,6 +149,14 @@ describe('targetKeyOf', () => {
     const plan = (postDate: string) =>
       targetKeyOf('clock.plan', { kind: 'clock-plan', teamId: TEAM, postDate }, USER);
     expect(plan('2026-11-18')).not.toBe(plan('2026-11-19'));
+  });
+
+  it('keeps a private draft out of other conversations and rejects an overlong context key', () => {
+    const post = (conversationId?: string, teamId = TEAM) =>
+      targetKeyOf('huddle.post', { kind: 'huddle', teamId, conversationId }, USER);
+    expect(post(CONVERSATION)).not.toBe(post('another'));
+    expect(post(CONVERSATION)).not.toBe(post());
+    expect(post('a'.repeat(64), 'b'.repeat(64))).toBeNull();
   });
 
   it('refuses a target of another kind, an id that could break a key, and a plan without its day', () => {

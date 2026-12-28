@@ -10,6 +10,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Capacitor's NotificationRouter must stay the UNUserNotificationCenter
         // delegate — it is what feeds `pushNotificationActionPerformed` to JS.
         // Claiming it here silently swallowed every notification tap.
+        PulseKitBackgroundSessions.prepare()
         return true
     }
 
@@ -66,6 +67,14 @@ enum PulseKitBackgroundSessions {
         AnyObject, Selector, NSString, @escaping @convention(block) () -> Void
     ) -> ObjCBool
 
+    // Reattach tasks iOS kept running even if the user never opens the recorder.
+    static func prepare() {
+        let selector = NSSelectorFromString("prepareBackgroundUploads")
+        guard let pulseKitClass = NSClassFromString("PulseKit") as? NSObject.Type,
+              pulseKitClass.responds(to: selector) else { return }
+        pulseKitClass.perform(selector)
+    }
+
     /// Returns true when PulseKit took the events (and owns calling `completionHandler`); false when
     /// PulseKit is missing, lacks the method, or doesn't own `identifier`, and the caller must call
     /// the handler.
@@ -80,5 +89,33 @@ enum PulseKitBackgroundSessions {
         let forwardIMP = unsafeBitCast(shared.method(for: selector), to: ForwardIMP.self)
         let handler: @convention(block) () -> Void = { completionHandler() }
         return forwardIMP(shared, selector, identifier as NSString, handler).boolValue
+    }
+}
+
+// iOS 27 won't launch an app built with its SDK unless the app uses scenes.
+// The window comes from Main.storyboard (Info.plist UISceneStoryboardFile);
+// deep links arrive here instead of the app delegate, so they're passed on
+// to Capacitor the same way.
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        if let url = connectionOptions.urlContexts.first?.url {
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
+        }
+        if let activity = connectionOptions.userActivities.first {
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, continue: activity) { _ in }
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: context.url, options: [:])
+        }
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, continue: userActivity) { _ in }
     }
 }

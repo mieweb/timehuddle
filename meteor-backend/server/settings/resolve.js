@@ -34,7 +34,8 @@ function sourceOf(entry, index) {
 function explicitValue(entry, key, def) {
   if (!def.levels.includes(entry.level)) return undefined;
   const value = entry.settings?.[key];
-  return typeof value === def.type ? value : undefined;
+  if (typeof value !== def.type) return undefined;
+  return def.allowed && !def.allowed.includes(value) ? undefined : value;
 }
 
 // A lock only counts where its level holds a value for the key.

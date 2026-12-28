@@ -18,3 +18,5 @@ The in-app page for one ticket. Every ticket is a TimeHuddle ticket (#736); a Re
 **Redmine time entries are everyone's, the newest 10**, minus the ones TimeHuddle pushed for the viewer (matched by id in `redmine_time_syncs`): that time already shows as the viewer's own sessions.
 
 **Time sessions are the viewer's own.** `timers.getTicketSessions` is scoped to the caller, like `timers.getTicketTotal`, so nobody sees another person's sessions here.
+
+**Your time on the ticket, and what reached Redmine** (#916): the header shows your total (`timers.getTicketTotal`) and the timer offers to resume it. Each of your finished sessions says what of its day was sent to Redmine, with links to the entries (`redmine-receipts.js` on the server, `RedmineReceiptNote` here and on the timesheet).

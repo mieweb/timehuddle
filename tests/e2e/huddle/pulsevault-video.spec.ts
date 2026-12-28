@@ -15,7 +15,7 @@
  * card, and playing it must load the actual /pulsevault/artifacts/:id URL,
  * not just "some video exists".
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { playPulseVideoCard } from '../fixtures/pulseVideo';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { selectSharedTestTeam } from '../fixtures/team';
@@ -32,7 +32,9 @@ import {
   attachTicket,
   clockOut,
   composerEditor,
+  getUserIdByEmail,
   inboxComposer,
+  mediaInput,
   openComposer,
   openPostInInbox,
   sendFromInbox,
@@ -65,16 +67,15 @@ test.describe('Huddle — direct video upload', () => {
     await clockOut(page);
   });
 
-  test("uploading a video via the composer's Video button posts a playable video", async ({
+  test("uploading a video via the composer's Media button posts a playable video", async ({
     page,
   }) => {
     const postText = `Huddle Video Post ${Date.now()}`;
 
     await composerEditor(page).fill(postText);
 
-    await page.getByRole('button', { name: 'Video', exact: true }).click();
-    const videoInput = page.locator('input[type="file"][aria-label="Choose a video to attach"]');
-    await videoInput.setInputFiles(TEST_MP4);
+    await page.getByRole('button', { name: 'Media', exact: true }).click();
+    await mediaInput(page).setInputFiles(TEST_MP4);
 
     // The attach bar shows the filename as a chip once uploadMedia() resolves.
     await expect(page.getByText('test-video.mp4')).toBeVisible({ timeout: 20000 });
@@ -135,6 +136,79 @@ test.describe('Huddle — a Pulse upload posts itself', () => {
   });
 });
 
+/** The caller's posts in a team, over REST. */
+async function huddlePosts(request: APIRequestContext, token: string, teamId: string) {
+  const res = await request.post('/api/huddle_getPosts', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { teamId },
+  });
+  type Post = {
+    content: { text: string };
+    conversationId?: string;
+    attachments?: { url: string }[];
+  };
+  return (await res.json()).result.posts as Post[];
+}
+
+// A Pulse video for a conversation posts into it, private to its members.
+test.describe('Huddle — a Pulse upload to a direct message', () => {
+  test.setTimeout(120000);
+
+  test('lands in the direct message, and only its members can see or send to it', async ({
+    page,
+    browser,
+  }) => {
+    await loginAs(page, TEST_USERS.owner1);
+    const teamId = await selectSharedTestTeam(page);
+    const token = await getSessionToken(page);
+    const memberId = await getUserIdByEmail(TEST_USERS.member1.email);
+    const created = await page.request.post('/api/huddle_conversations_create', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { teamId, kind: 'direct', memberIds: [memberId] },
+    });
+    expect(created.status()).toBe(200);
+    const conversationId = (await created.json()).result.id as string;
+
+    const { videoid, uploadToken } = await reservePulseUpload(page.request, token, {
+      kind: 'huddle',
+      teamId,
+      conversationId,
+    });
+    const name = `Pulse DM ${Date.now()}`;
+    await uploadRealVideoViaApi(page.request, videoid, uploadToken, { name });
+
+    const carriesVideo = (p: { attachments?: { url: string }[] }) =>
+      p.attachments?.some((a) => a.url.includes(videoid)) ?? false;
+    await expect
+      .poll(
+        async () =>
+          (await huddlePosts(page.request, token, teamId)).find(carriesVideo)?.conversationId,
+        {
+          timeout: 30000,
+        },
+      )
+      .toBe(conversationId);
+
+    // A teammate outside the direct message neither sees the post nor can send a Pulse to it.
+    const outsider = await browser.newContext();
+    try {
+      const outsiderPage = await outsider.newPage();
+      await loginAs(outsiderPage, TEST_USERS.member2);
+      const outsiderToken = await getSessionToken(outsiderPage);
+      expect(
+        (await huddlePosts(outsiderPage.request, outsiderToken, teamId)).some(carriesVideo),
+      ).toBe(false);
+      const refused = await outsiderPage.request.post('/api/pulsevault_reserve', {
+        headers: { Authorization: `Bearer ${outsiderToken}` },
+        data: { destination: { kind: 'huddle', teamId, conversationId } },
+      });
+      expect(refused.ok()).toBe(false);
+    } finally {
+      await outsider.close();
+    }
+  });
+});
+
 test.describe('Huddle — ticket video cross-posting', () => {
   test.setTimeout(120000);
 
@@ -152,7 +226,7 @@ test.describe('Huddle — ticket video cross-posting', () => {
     await deleteTicket(page, TICKET_TITLE);
   });
 
-  test("a ticket's attached Pulse video is pulled into the post when the ticket is attached", async ({
+  test("a ticket's attached Pulse video is pulled into the post that links the ticket", async ({
     page,
   }) => {
     await page.goto('/app/huddle');
@@ -162,10 +236,6 @@ test.describe('Huddle — ticket video cross-posting', () => {
     await inboxComposer(page).fill(postText);
 
     await attachTicket(page, TICKET_TITLE);
-
-    // The video is pulled in automatically the moment the ticket is picked —
-    // this is the behavior under test, and it must be visible before posting.
-    await expect(page.getByText('(from ticket)')).toBeVisible({ timeout: 10000 });
 
     await sendFromInbox(page);
 

@@ -83,6 +83,31 @@ describe('clock (wormhole)', () => {
     expect(res.result.workSeconds).toBeGreaterThanOrEqual(0);
   });
 
+  it('tells the app a shift was agreed to be clocked out, however it was recorded', async () => {
+    const agreed = await wormhole('clock.agreeAutoClockout', { clockEventId }, jwt);
+    expect(agreed.ok).toBe(true);
+    const status = await wormhole<{ event: { shiftReminderResponse: string | null; autoClockoutAgreed: boolean } }>(
+      'clock.status',
+      { teamId },
+      jwt,
+    );
+    expect(status.result.event).toMatchObject({ shiftReminderResponse: 'agreed', autoClockoutAgreed: true });
+
+    // A shift agreed before the response was recorded with the flag carries only the flag.
+    const db = await getDb();
+    await db.collection('clockevents').updateOne({ _id: new ObjectId(clockEventId) }, { $set: { shiftReminderResponse: null } });
+    const legacy = await wormhole<{ event: { shiftReminderResponse: string | null; autoClockoutAgreed: boolean } }>(
+      'clock.status',
+      { teamId },
+      jwt,
+    );
+    expect(legacy.result.event).toMatchObject({ shiftReminderResponse: null, autoClockoutAgreed: true });
+    await db.collection('clockevents').updateOne(
+      { _id: new ObjectId(clockEventId) },
+      { $unset: { shiftReminderResponse: '', autoClockoutAgreed: '' } },
+    );
+  });
+
   it('pauses the clock', async () => {
     const res = await wormhole<{ id: string }>('clock.pause', { teamId }, jwt);
     expect(res.ok).toBe(true);

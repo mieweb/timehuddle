@@ -54,7 +54,7 @@ Path params use `matchPath('/app/tickets/:ticketId', pathname)`, which returns `
 | Dashboard                       | `tab=me\|team`, `view=timesheet`, `member`, `request`                                        |
 | Huddle                          | `view=me` (Personal), `conversation`, `q`; `post` resolves to the `conversation` holding it  |
 | Tickets → My Week               | `view=week`, `date=YYYY-MM-DD` (today when absent)                                           |
-| Profile                         | `tab` (Feed when absent)                                                                     |
+| Profile                         | `tab=work` opens Work. Activity opens by default and for old `tab=feed` links.               |
 | People `/app/organization`      | `tab=members\|invitations\|chart` (admins; Members when absent), `q`, `role`                 |
 | Settings → Usage                | `period`, `usageOrg` — not `org`, which is the app-wide scope                                |
 | Settings                        | `section`; `github=taken\|expired`, `github_confirm=<code>` (Connect GitHub, read once)      |
@@ -63,7 +63,9 @@ Path params use `matchPath('/app/tickets/:ticketId', pathname)`, which returns `
 
 Search boxes use `useSearchParam(name)`: the page filters as you type and the URL follows once typing pauses.
 
-**Huddle stays mounted** behind other pages (`<Activity>` in `AppLayout`), so it keeps its state, scroll and drafts. A hidden `<Activity>` pauses every effect, so it can't write the visible page's URL. The nav link back to it is a bare `/app/huddle`, so Huddle remembers its `conversation`, `view` and `q` while on screen and restores them on return; a link that carries any of `conversation`, `post`, `postId`, `view` or `q` wins over the remembered view.
+**Huddle stays mounted** behind other pages (`<Activity>` in `AppLayout`), so it keeps its state, scroll and drafts. A hidden `<Activity>` pauses every effect, so it can't write the visible page's URL. The nav link back to it is a bare `/app/huddle`, so Huddle remembers its `conversation`, `post`, `view` and `q` while on screen and restores them on return; a link that carries any of `conversation`, `post`, `postId`, `view` or `q` wins over the remembered view.
+
+A profile post link opens its Huddle conversation. A post outside the loaded history keeps `?post=` in the URL so reloading returns to the same message. **Show recent messages** returns to the latest messages in that conversation. Legacy `/app/media` bookmarks open the owner’s **Settings → Personal → Media library**.
 
 A signed-out visitor who opens an `/app/...` link signs in and comes back to it ([`lib/returnTo.ts`](../lib/returnTo.ts)).
 
@@ -81,7 +83,7 @@ Notification payloads and bookmarks already in the wild use these. They are read
 
 ## A Page Behind a Rule: `/app/media`
 
-`/app/media` was retired (in `RETIRED_ROUTES`) and is a page again: Unsent videos and Your library ([`features/media`](../features/media/MediaPage.tsx)). It shows only under Pulse's visibility rule: Pulse runs in this app, and one of the person's teams has "Pulse in the app" on or Pulse holds unsent videos on this phone. Where the rule doesn't hold (any browser, the desktop, an app without Pulse, or every setting off and nothing unsent), the page replaces the URL with `/app/dashboard`, keeping the query, exactly as the retired route did. Its nav entry follows the same rule.
+`/app/media` was retired (in `RETIRED_ROUTES`) and is a page again: Unsent videos and Your library ([`features/media`](../features/media/MediaPage.tsx)). It shows only under Pulse's visibility rule: Pulse runs in this app, and one of the person's teams has "Pulse in the app" on or Pulse holds unsent videos on this phone. Where the rule doesn't hold (any browser, the desktop, an app without Pulse, or every setting off and nothing unsent), the page replaces the URL with `/app/settings?section=media`, keeping the team or organization, exactly as the retired route did. Its nav entry follows the same rule.
 
 ## Paths That Don't Resolve
 

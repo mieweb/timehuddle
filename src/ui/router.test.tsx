@@ -248,7 +248,7 @@ describe('useSearchParam', () => {
   });
 });
 
-// ── /app/media: shown under the visibility rule, else the Dashboard as on main ─
+// ── /app/media: shown under the visibility rule, else the media library in Settings as on main ─
 
 describe('/app/media', () => {
   const off: PulseTeamSettings = {
@@ -307,24 +307,26 @@ describe('/app/media', () => {
     vi.useRealTimers();
   });
 
-  it('with no plugin and no unsent drafts, goes to the Dashboard exactly as on main', async () => {
+  it('with no plugin and no unsent drafts, goes to the media library in Settings exactly as on main', async () => {
     const { length } = renderMedia(embedWith({ status: 'unavailable' }));
     // Main's RETIRED_ROUTES rewrite of the same link: same place, query kept, no history entry.
-    await waitFor(() => expect(url()).toBe('/app/dashboard?team=t1'));
-    expect(window.location.pathname + window.location.search).toBe('/app/dashboard?team=t1');
+    await waitFor(() => expect(url()).toBe('/app/settings?team=t1&section=media'));
+    expect(window.location.pathname + window.location.search).toBe(
+      '/app/settings?team=t1&section=media',
+    );
     expect(window.history.length).toBe(length);
     expect(screen.queryByRole('heading', { name: /Unsent videos/ })).toBeNull();
   });
 
-  it('in a browser (Pulse off) it goes to the Dashboard too', async () => {
+  it('in a browser (Pulse off) it goes to the media library in Settings too', async () => {
     renderMedia(PULSE_EMBED_OFF, '/app/media');
-    await waitFor(() => expect(url()).toBe('/app/dashboard'));
+    await waitFor(() => expect(url()).toBe('/app/settings?section=media'));
   });
 
-  it('with every team off and nothing unsent, it goes to the Dashboard', async () => {
+  it('with every team off and nothing unsent, it goes to the media library in Settings', async () => {
     const client = createFakePulse({}).client as PulseClient;
     renderMedia(embedWith({ status: 'ready', client, teams: { t1: off }, usage: usage(0) }));
-    await waitFor(() => expect(url()).toBe('/app/dashboard?team=t1'));
+    await waitFor(() => expect(url()).toBe('/app/settings?team=t1&section=media'));
   });
 
   it('with every team off and one unsent draft, it shows Unsent videos (AD25)', async () => {
@@ -351,6 +353,6 @@ describe('/app/media', () => {
     act(() => vi.advanceTimersByTime(MEDIA_GATE_WAIT_MS - 1));
     expect(url()).toBe('/app/media?team=t1');
     act(() => vi.advanceTimersByTime(1));
-    expect(url()).toBe('/app/dashboard?team=t1');
+    expect(url()).toBe('/app/settings?team=t1&section=media');
   });
 });

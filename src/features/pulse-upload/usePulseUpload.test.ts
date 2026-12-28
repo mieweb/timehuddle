@@ -188,6 +188,7 @@ describe('usePulseUpload', () => {
     // Scanned from another screen: no way back, and the place's key stays in the token.
     expect(params.has('app')).toBe(false);
     expect(params.has('return')).toBe(false);
+    expect(params.has('nativeReturn')).toBe(false);
     expect(params.has('ref')).toBe(false);
   });
 
@@ -235,6 +236,7 @@ describe('usePulseUpload', () => {
       expect(params.get('app')).toBe('TimeHuddle');
       // The page and its team; what was searched or filtered for stays off the link.
       expect(params.get('return')).toBe('https://huddle.example.org/app/tickets?team=t1');
+      expect(params.has('nativeReturn')).toBe(false);
       expect(params.has('ref')).toBe(false);
     });
 
@@ -350,6 +352,21 @@ describe('usePulseUpload', () => {
       // Not the pre-shift link: a fresh one, reserved at the tap.
       expect(result.current.link?.videoid).toBe(SECOND.videoid);
     });
+  });
+
+  it('opens Pulse with a callback to the same ticket and team in the native app', async () => {
+    device.nativeApp = true;
+    const path = `/app/tickets/${TICKET_A.id}`;
+    vi.stubGlobal('location', { pathname: path, search: '?team=t1&q=private&token=secret' });
+    reserve.mockResolvedValueOnce(PLACE);
+    const { result } = renderHook(() => usePulseUpload(TICKET_A));
+
+    await act(() => result.current.start());
+
+    const params = new URLSearchParams(new URL(openExternal.mock.calls[0][0]).hash.slice(1));
+    expect(params.get('nativeReturn')).toBe(`timehuddle://open${path}?team=t1`);
+    expect(params.has('return')).toBe(false);
+    expect(params.get('app')).toBe('TimeHuddle');
   });
 
   it('in the app, cancels a launch still loading once the destination changes', async () => {

@@ -10,6 +10,7 @@ import {
   carriedTitle,
   carryLockId,
   findOrCarry,
+  redmineIssueIdFromUrl,
   withCarryLock,
 } from '../server/ticket-carry-core';
 
@@ -180,5 +181,31 @@ describe('withCarryLock', () => {
     expect(work).not.toHaveBeenCalled();
     // Someone else's lock is left alone.
     expect(locks.rows.has('team1:482')).toBe(true);
+  });
+});
+
+describe('redmineIssueIdFromUrl (#971)', () => {
+  const base = 'https://redmine.example.com';
+
+  it('reads the number from an issue on the server', () => {
+    expect(redmineIssueIdFromUrl('https://redmine.example.com/issues/223', base)).toBe('223');
+    expect(redmineIssueIdFromUrl(' https://REDMINE.example.com/issues/223/ ', base)).toBe('223');
+    expect(redmineIssueIdFromUrl('https://redmine.example.com/issues/223?tab=history#note-4', base)).toBe('223');
+  });
+
+  it('honours a server that lives under a path', () => {
+    const sub = 'https://example.com/redmine';
+    expect(redmineIssueIdFromUrl('https://example.com/redmine/issues/9', sub)).toBe('9');
+    expect(redmineIssueIdFromUrl('https://example.com/issues/9', sub)).toBeNull();
+    expect(redmineIssueIdFromUrl('https://example.com/other/issues/9', sub)).toBeNull();
+  });
+
+  it('refuses another server, another page, or no server', () => {
+    expect(redmineIssueIdFromUrl('https://other.example.com/issues/223', base)).toBeNull();
+    expect(redmineIssueIdFromUrl('http://redmine.example.com/issues/223', base)).toBeNull();
+    expect(redmineIssueIdFromUrl('https://redmine.example.com/projects/pm/issues', base)).toBeNull();
+    expect(redmineIssueIdFromUrl('https://redmine.example.com/issues/223/edit', base)).toBeNull();
+    expect(redmineIssueIdFromUrl('not a url', base)).toBeNull();
+    expect(redmineIssueIdFromUrl('https://redmine.example.com/issues/223', null)).toBeNull();
   });
 });

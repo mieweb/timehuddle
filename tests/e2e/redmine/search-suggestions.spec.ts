@@ -199,16 +199,16 @@ test.describe('Redmine search suggestions', () => {
     await expect(option(/Alpha intake validation/)).toBeVisible();
   });
 
-  test('offers to connect Redmine when no account is linked', async ({ page }) => {
+  test('offers to connect sources when none is linked', async ({ page }) => {
     const { input, option } = await openTickets(page, {
       status: { connected: false },
       'issues.relevant': { connected: false, baseUrl: null, issues: [], partial: false },
     });
 
     await input.click();
-    await option('Connect Redmine to see your issues').click();
+    await option('Connect sources to see your tickets').click();
 
-    await expect(page).toHaveURL(/\/app\/settings/);
+    await expect(page).toHaveURL(/\/app\/settings\?.*section=integrations/);
   });
 
   test('says so quietly when some signals did not answer', async ({ page }) => {

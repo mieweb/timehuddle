@@ -3,6 +3,7 @@ import { MongoInternals } from 'meteor/mongo';
 import { Teams, TeamJoinRequests, rawDb, isValidId } from './collections';
 import { requireIdentity, identityForConnection, findUserById } from './auth-bridge';
 import { createNotification } from './notify-core';
+import { deleteNotifications } from './push';
 import { isTeamAdminOrOrgOwner } from './org-helpers';
 import { addMemberToTeamOrgIfAllowed } from './settings';
 
@@ -279,10 +280,7 @@ Meteor.methods({
       await Meteor.callAsync('teams.declineJoinRequest', { requestId: reqId });
     }
 
-    await rawDb().collection('notifications').deleteOne({
-      _id: new ObjectId(notificationId),
-      userId: identity.userId,
-    });
+    await deleteNotifications({ _id: new ObjectId(notificationId), userId: identity.userId });
 
     return { ok: true };
   },

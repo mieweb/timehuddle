@@ -10,6 +10,33 @@ const ddpMocks = vi.hoisted(() => ({
   devQuickLogin: vi.fn(),
 }));
 
+const nativeMocks = vi.hoisted(() => ({
+  isNative: false,
+  scheme: 'timehuddle',
+  ready: Promise.resolve(),
+  openBrowser: vi.fn(),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => nativeMocks.isNative },
+}));
+
+vi.mock('@capacitor/browser', () => ({
+  Browser: {
+    open: nativeMocks.openBrowser,
+    addListener: () => Promise.resolve({ remove: vi.fn() }),
+  },
+}));
+
+vi.mock('../lib/nativeAppScheme', () => ({
+  nativeAppScheme: () => nativeMocks.scheme,
+  get nativeAppSchemeReady() {
+    return nativeMocks.ready;
+  },
+  canUseSharedOAuth: () =>
+    !nativeMocks.isNative || ['timehuddle', 'timehuddledev'].includes(nativeMocks.scheme),
+}));
+
 vi.mock('../lib/useSession', () => ({
   useSession: () => ({
     user: null,
@@ -46,6 +73,9 @@ vi.mock('@mieweb/ui', () => ({
     children: ReactNode;
     [key: string]: unknown;
   }) => <button {...rest}>{children}</button>,
+  ButtonGroup: ({ children, ...rest }: React.HTMLAttributes<HTMLDivElement>) => (
+    <div {...rest}>{children}</div>
+  ),
   Input: ({ label, ...rest }: { label?: string; [key: string]: unknown }) => (
     <label>
       {label}
@@ -64,7 +94,81 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+  nativeMocks.isNative = false;
+  nativeMocks.scheme = 'timehuddle';
+  nativeMocks.ready = Promise.resolve();
   window.history.replaceState(null, '', '/');
+});
+
+describe('LoginForm native OAuth identity', () => {
+  it('keeps OAuth on the released native app', async () => {
+    nativeMocks.isNative = true;
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
+
+    await waitFor(() => {
+      expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
+        url: 'http://localhost:3100/auth/google?native=1&scheme=timehuddle',
+        presentationStyle: 'fullscreen',
+      });
+    });
+  });
+
+  it('returns OAuth to the TimeHuddle Dev app that started it', async () => {
+    nativeMocks.isNative = true;
+    nativeMocks.scheme = 'timehuddledev';
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }));
+
+    await waitFor(() => {
+      expect(nativeMocks.openBrowser).toHaveBeenCalledWith({
+        url: 'http://localhost:3100/auth/google?native=1&scheme=timehuddledev',
+        presentationStyle: 'fullscreen',
+      });
+    });
+  });
+
+  it('offers native OAuth only once the app knows which app it is', async () => {
+    nativeMocks.isNative = true;
+    let identify!: () => void;
+    nativeMocks.ready = new Promise((resolve) => (identify = resolve));
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull();
+    identify();
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeTruthy();
+  });
+
+  it('uses direct sign-in instead of OAuth in an isolated native app', async () => {
+    nativeMocks.isNative = true;
+    nativeMocks.scheme = 'timehuddle-local-test';
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'github,google,apple');
+    vi.stubEnv('VITE_DEV_QUICK_LOGIN', 'true');
+    ddpMocks.devQuickLogin.mockResolvedValue(undefined);
+
+    render(<LoginForm />);
+
+    expect(screen.queryByRole('button', { name: /^Continue with / })).toBeNull();
+    expect(screen.getByLabelText('Password')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Member' }));
+    await waitFor(() => expect(ddpMocks.devQuickLogin).toHaveBeenCalledWith('member'));
+    expect(nativeMocks.openBrowser).not.toHaveBeenCalled();
+  });
+
+  it('keeps web OAuth available when the local native scheme is configured', () => {
+    nativeMocks.scheme = 'timehuddle-local-test';
+    vi.stubEnv('VITE_SOCIAL_PROVIDERS', 'google');
+
+    render(<LoginForm />);
+
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeTruthy();
+  });
 });
 
 describe('LoginForm team invitations', () => {
@@ -156,12 +260,15 @@ describe('LoginForm dev sign-in gate', () => {
     expect(devCard()).toBeNull();
   });
 
-  it('renders a sign-in button per role in development', () => {
+  it('puts the development roles before the email sign-in field', () => {
     vi.stubEnv('DEV', true);
 
     render(<LoginForm />);
 
     const group = screen.getByRole('group', { name: /development sign-in by role/i });
+    expect(group.compareDocumentPosition(screen.getByLabelText('Email address'))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(
       within(group)
         .getAllByRole('button')

@@ -268,6 +268,29 @@ describe('PulseEmbedProvider', () => {
     expect(methods(fake)).toContain('listNamespaces');
   });
 
+  it('leaves the runtime unbound with no enabled teams and no unsent videos', async () => {
+    const fake = fakePulse();
+    void setPulseAccount('u1');
+    mount(fake.client, {
+      loadTypes: () => Promise.resolve(typesList({ teams: { t1: off } })),
+    });
+    await vi.waitFor(() => expect(methods(fake)).toContain('listNamespaces'));
+    expect(embed.usage?.unsent).toBe(0);
+    expect(methods(fake)).not.toContain('resumeOutbox');
+    expect(methods(fake)).not.toContain('prewarm');
+  });
+
+  it('still resumes with no enabled teams if the catalog read failed', async () => {
+    const fake = fakePulse();
+    vi.spyOn(fake.client, 'usage').mockRejectedValue(new Error('catalog unavailable'));
+    void setPulseAccount('u1');
+    mount(fake.client, {
+      loadTypes: () => Promise.resolve(typesList({ teams: { t1: off } })),
+    });
+    await vi.waitFor(() => expect(methods(fake)).toContain('resumeOutbox'));
+    expect(methods(fake)).not.toContain('prewarm');
+  });
+
   it('resumes and prewarms with the setting on', async () => {
     const fake = fakePulse();
     void setPulseAccount('u1');
@@ -461,6 +484,21 @@ describe('PulseEmbedProvider', () => {
     mount(fake.client, { drafts: true });
     await vi.waitFor(() => expect(status()).toBe('unavailable'));
     expect(methods(fake)).not.toContain('configure');
+    expect(embed.surfacesVisible).toBe(false);
+  });
+
+  it.each([
+    { capabilities: ['upload.file', 'headless'] },
+    { capabilities: ['upload.pulse'] },
+    { methods: ['info', 'configure', 'open'] },
+    { platform: 'android' as const },
+  ])('keeps the link on a shell that cannot host TimeHuddle uploads (%j)', async (info) => {
+    const fake = fakePulse({ info });
+    void setPulseAccount('u1');
+    const { loadTypes } = mount(fake.client);
+    await vi.waitFor(() => expect(status()).toBe('unavailable'));
+    expect(methods(fake)).not.toContain('configure');
+    expect(loadTypes).not.toHaveBeenCalled();
     expect(embed.surfacesVisible).toBe(false);
   });
 

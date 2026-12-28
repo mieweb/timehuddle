@@ -84,6 +84,8 @@ describe('pulseLinkHints', () => {
     const others = [
       pulseLinkHints('user2', huddle), // another person
       pulseLinkHints(USER, { kind: 'huddle', teamId: SESSION }), // another team
+      pulseLinkHints(USER, { ...huddle, conversationId: 'a'.repeat(24) }), // a conversation in it
+      pulseLinkHints(USER, { ...huddle, conversationId: 'b'.repeat(24) }), // another conversation
       pulseLinkHints(USER, { kind: 'clock-plan', teamId: TEAM, postDate: '2026-11-09' }), // another kind
       pulseLinkHints(USER, { kind: 'clock-plan', teamId: TEAM, postDate: '2026-11-10' }), // another day
       pulseLinkHints(USER, { kind: 'library' }),

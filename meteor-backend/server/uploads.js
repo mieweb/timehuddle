@@ -1,13 +1,13 @@
 import { WebApp } from 'meteor/webapp';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isObjectIdHex, isValidId } from './collections';
 import { resolveToken, requireIdentity } from './auth-bridge';
 import { requireProfileAccess } from './profile-access';
 import { artifactIsEvidenceUnderReview } from './timesheet-change-requests';
 import { discardVideo, removeVideoArtifacts } from './pulsevault';
 // The backend's videoIdOf: a legacy post's full URL counts, whatever its host.
 import { CANONICAL_ITEM, cleanVideoName, listedVideoName, titleRowOf, videoIdOf, videoNamesFor } from './video-names.js';
-import { excludingPostMedia, ownUploadsAmong, uploadIdsOf, uploadUrlsIn } from './media-library-core.js';
+import { excludingPostMedia, ownUploadsAmong, uploadIdsOf, uploadPathPatterns, uploadUrlsIn } from './media-library-core.js';
 import { keepForReference, markUnusedUploads, uploadUseQueries } from './post-attachments-core.js';
 import { captionsUrlOf } from './pulse-captions-core.js';
 import { accountPulseCleanup, artifactsToRemove } from './pulse-delivery-core.js';
@@ -469,7 +469,7 @@ WebApp.connectHandlers.use('/api/me/background', async (req, res, next) => {
  * Store one media file under /uploads/media and record it in `mediaitems`.
  * `write(dest)` puts the bytes at `dest` (a rename for multipart uploads, a
  * writeFile for decoded inline images). `embedded` marks media that only a
- * post's text references, so it stays out of the library and profile Feed.
+ * post's text references, so it stays out of media library listings.
  * Returns the inserted document.
  */
 export async function storeMedia({ userId, mimeType, size, title, embedded }, write) {
@@ -575,16 +575,13 @@ export async function discardMedia(docs) {
 }
 
 /**
- * The media `userId`'s Huddle posts carry or show, scheduled or sent, and
- * their uploads others' posts carry: a post's photos, files and videos belong
- * to the post and its team, not to everyone who may view the uploader's
- * profile, so library and profile listings leave them out (excludingPostMedia). `mediaIds`: images/documents reference the
- * library row's own `_id`; a composer-staged video's `mediaId` is Pulse's
- * `videoid` instead (src/features/huddle/api.ts uploadMedia), and a Pulse
- * video is matched by its URL's video id too, whatever its `mediaId`. `urls`:
- * uploads a post's text shows, which needn't be among its attachments (a
- * plan's pasted screenshot stays in the text when the wrap-up's attachments
- * replace the plan's).
+ * Finds media used in this user's scheduled or sent Huddle posts, plus uploads
+ * they added to other people's posts. The library excludes these uploads to
+ * keep them with the post and its team. Images and documents reference the
+ * library row's own `_id`. For videos staged in the composer, the attachment's
+ * `mediaId` holds Pulse's `videoid`. The video URL can also identify it.
+ * Collecting inline upload URLs covers a plan's pasted screenshot that stays
+ * in the text when the wrap-up's attachments replace the plan's.
  */
 async function postMedia(userId) {
   const db = rawDb();
@@ -594,14 +591,38 @@ async function postMedia(userId) {
   // Pulse video on someone else's post is a share, not an upload for it.
   const own = await db
     .collection('mediaitems')
-    .find({ userId, embedded: { $ne: true } }, { projection: { _id: 1 } })
+    .find({ userId, embedded: { $ne: true } }, { projection: { _id: 1, url: 1 } })
     .toArray();
-  const [mediaIds, urls, texts, onOthersPosts] = await Promise.all([
+  const ownPaths = new Set(own.flatMap((item) => uploadUrlsIn(item.url)));
+  const uploadText = { $regex: '/uploads/media/' };
+  const [mediaIds, urls, texts, othersHistory, onOthersPosts] = await Promise.all([
     posts.distinct('attachments.mediaId', { userId }),
     posts.distinct('attachments.url', { userId }),
+    // Earlier versions too: an upload an edit took off is still shown in the
+    // post's history, to the post's audience only, so it stays out of the
+    // library (which a wider audience can read).
     posts
-      .find({ userId, 'content.text': { $regex: '/uploads/media/' } }, { projection: { 'content.text': 1 } })
+      .find(
+        { userId, $or: [{ 'content.text': uploadText }, { 'revisions.text': uploadText }] },
+        { projection: { 'content.text': 1, 'revisions.text': 1 } },
+      )
       .toArray(),
+    // ...including the history of other people's posts, where an admin's
+    // upload stays once an edit takes it off: only posts naming this user's
+    // own uploads, and only those uploads are taken from them.
+    ownPaths.size
+      ? posts
+          .find(
+            {
+              userId: { $ne: userId },
+              $or: uploadPathPatterns([...ownPaths]).map((pattern) => ({
+                'revisions.text': { $regex: pattern },
+              })),
+            },
+            { projection: { 'revisions.text': 1 } },
+          )
+          .toArray()
+      : [],
     own.length
       ? posts.distinct('attachments.mediaId', {
           userId: { $ne: userId },
@@ -617,15 +638,18 @@ async function postMedia(userId) {
     const video = videoIdOf(url);
     if (video) ids.add(video);
   }
-  return { mediaIds: ids, urls: new Set(texts.flatMap((post) => uploadUrlsIn(post.content?.text))) };
+  const postTexts = (post) => [post.content?.text, ...(post.revisions ?? []).map((r) => r.text)];
+  const inText = texts.flatMap((post) => postTexts(post).flatMap(uploadUrlsIn));
+  const inOthersHistory = othersHistory
+    .flatMap((post) => postTexts(post).flatMap(uploadUrlsIn))
+    .filter((path) => ownPaths.has(path));
+  return { mediaIds: ids, urls: new Set([...inText, ...inOthersHistory]) };
 }
 
 /**
- * Library and profile listings (and pulsevault.listVideos, its videos) show
- * only what someone put there themselves:
- * not media embedded in a post's text, nor anything their Huddle posts carry
- * or show (scheduled or sent), nor an upload waiting to be deleted, filtered at read time against `huddlePosts`
- * rather than a flag written onto the media document, so older posts follow too.
+ * Media library listings, including pulsevault.listVideos, exclude embedded
+ * media, uploads pending deletion, and media used by Huddle posts. Checking
+ * post references at read time covers uploads on older posts as well.
  */
 export async function libraryItemsFilter(userId) {
   return {
@@ -789,28 +813,45 @@ function toPublicMediaItem(m, names = new Map()) {
 }
 
 Meteor.methods({
-  async 'media.list'({ limit } = {}) {
-    const identity = await requireIdentity(this);
-    const userId = identity.userId;
+  async 'media.list'({ limit, gallery = false, beforeId } = {}) {
+    const { userId } = await requireIdentity(this);
+    if (beforeId != null && (!gallery || !isObjectIdHex(beforeId))) {
+      throw new Meteor.Error('bad-request', 'Invalid gallery cursor');
+    }
     const safeLimit = Math.min(Math.max(1, limit ?? 50), 100);
     const docs = await rawDb().collection('mediaitems')
-      .find({ userId, ...(await libraryItemsFilter(userId)) })
-      .sort({ uploadedAt: -1 })
-      .limit(safeLimit)
+      .find({
+        userId,
+        ...(await libraryItemsFilter(userId)),
+        ...(gallery ? { type: { $in: ['image', 'video'] } } : {}),
+        // The library filter can already constrain _id to exclude post attachments.
+        ...(beforeId ? { $and: [{ _id: { $lt: new ObjectId(beforeId) } }] } : {}),
+      })
+      // Gallery pages use immutable IDs, including for old uploads with no timestamp.
+      .sort(gallery ? { _id: -1 } : { uploadedAt: -1 })
+      .limit(gallery ? safeLimit + 1 : safeLimit)
       .toArray();
-    return { items: await toPublicMediaItems(docs) };
+    const page = docs.slice(0, safeLimit);
+    const items = await toPublicMediaItems(page);
+    if (!gallery) return { items };
+    return { items, nextBeforeId: docs.length > safeLimit ? items.at(-1).id : null };
   },
 
   async 'media.listForUser'({ userId: targetUserId, limit } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(targetUserId)) throw new Meteor.Error('bad-request', 'Invalid userId');
-    // Same rule as `users.get`: this is the profile's Feed, so disagreeing
-    // would leave an authorized profile with an empty one.
+    // Reading another user's media library requires profile access.
     await requireProfileAccess(userId, targetUserId, 'Not a teammate');
     const safeLimit = Math.min(Math.max(1, limit ?? 50), 100);
     const docs = await rawDb().collection('mediaitems')
-      .find({ userId: targetUserId, ...(await libraryItemsFilter(targetUserId)) })
+      .find({
+        userId: targetUserId,
+        ...(await libraryItemsFilter(targetUserId)),
+        // Undeliverable videos (including those for private conversations)
+        // stay in the owner's library and never appear on a teammate's profile.
+        ...(userId !== targetUserId ? { keptReason: { $exists: false } } : {}),
+      })
       .sort({ uploadedAt: -1 })
       .limit(safeLimit)
       .toArray();

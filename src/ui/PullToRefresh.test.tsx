@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KEYBOARD_OPEN_ATTRIBUTE } from '@mieweb/ui/hooks';
 
 const refreshMocks = vi.hoisted(() => ({
   triggerRefresh: vi.fn(),
@@ -64,6 +65,7 @@ function dispatchTouch(target: HTMLElement, type: string, clientY: number) {
   }
 
   target.dispatchEvent(event);
+  return event;
 }
 
 function renderPullToRefresh() {
@@ -85,6 +87,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  document.documentElement.removeAttribute(KEYBOARD_OPEN_ATTRIBUTE);
   cleanup();
   vi.clearAllMocks();
   if (originalMaxTouchPoints) {
@@ -109,6 +112,25 @@ describe('PullToRefresh', () => {
     dispatchTouch(thread, 'touchend', 220);
 
     expect(refreshMocks.triggerRefresh).not.toHaveBeenCalled();
+  });
+
+  it.each([200, -200])('keeps a keyboard-dismiss drag free to scroll (%i px)', (distance) => {
+    renderPullToRefresh();
+    const thread = screen.getByTestId('thread');
+    document.documentElement.setAttribute(KEYBOARD_OPEN_ATTRIBUTE, '');
+
+    dispatchTouch(thread, 'touchstart', 100);
+    document.documentElement.removeAttribute(KEYBOARD_OPEN_ATTRIBUTE);
+    const move = dispatchTouch(thread, 'touchmove', 100 + distance);
+    dispatchTouch(thread, 'touchend', 100 + distance);
+
+    expect(move.defaultPrevented).toBe(false);
+    expect(refreshMocks.triggerRefresh).not.toHaveBeenCalled();
+
+    dispatchTouch(thread, 'touchstart', 100);
+    dispatchTouch(thread, 'touchmove', 300);
+    dispatchTouch(thread, 'touchend', 300);
+    expect(refreshMocks.triggerRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('refreshes when a downward drag starts at the top with no nested scroller blocked', async () => {

@@ -115,7 +115,9 @@ const PLACES = {
   },
   clock: { key: (d) => d.id, label: () => 'Session video' },
   huddle: {
-    key: (d) => d.teamId,
+    // One draft per conversation: a recording begun for a private one must
+    // never resume as a post to another audience.
+    key: (d) => (d.conversationId ? `${d.teamId}:${d.conversationId}` : d.teamId),
     label: ({ team }) => teamLabel(team, 'Huddle', 'Huddle update'),
     name: () => 'Huddle update',
   },

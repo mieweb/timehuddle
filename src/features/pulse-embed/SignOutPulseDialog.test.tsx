@@ -360,6 +360,37 @@ describe('usePulseSignOut', () => {
     expect(fake!.drafts()).toHaveLength(1);
   });
 
+  it('shared phone: Send now waits for delivery before signing out', async () => {
+    const queued = mountFake([draft('d1', 'ready')], { t1: team({ pulseSharedDevice: true }) });
+    await tapSignOut();
+    await tap('Send now');
+    expect(queued.drafts()[0].state).toBe('queued');
+    expect(signOut).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toBe(SIGN_OUT_TEXT.sharedPending);
+    await tap('Check again');
+    expect(signOut).not.toHaveBeenCalled();
+    act(() => queued.transition('d1', { type: 'delivered', outcome: 'done' }));
+    await tap('Check again');
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(methods().filter((m) => m === 'upload')).toHaveLength(1);
+    expect(methods()).not.toContain('purge');
+  });
+
+  it('shared phone: offline never offers to leave unsent videos on the phone', async () => {
+    mountFake([draft('d1', 'ready')], { t1: team({ pulseSharedDevice: true }) });
+    await tapSignOut();
+    online = false;
+    await tap('Send now');
+    expect(screen.getByRole('status').textContent).toBe(SIGN_OUT_TEXT.sharedOffline);
+    expect(queryButton('Sign out')).toBeNull();
+    expect(queryButton('Keep for next sign-in')).toBeNull();
+    expect(signOut).not.toHaveBeenCalled();
+    expect(methods()).not.toContain('upload');
+    await tap('Delete and sign out');
+    expect(methods()).toContain('purge');
+    expect(signOut).toHaveBeenCalledTimes(1);
+  });
+
   it('deleting the account purges this account’s videos; without Pulse it does nothing', async () => {
     mountFake([draft('d1', 'draft')]);
     await act(() => api.purgeDeletedAccount());

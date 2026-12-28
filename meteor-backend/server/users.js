@@ -74,9 +74,7 @@ async function resolveTeamMemberships(userId) {
 }
 
 /**
- * The non-personal teams both users are in, after checking the caller may see
- * the profile at all. The rule itself lives in `profile-access`, because the
- * Feed and Activity tabs are separate methods that must agree with it.
+ * The non-personal teams both users are in, after checking profile access.
  */
 async function requireSharedTeams(viewerId, targetUserId) {
   if (viewerId === targetUserId) return [];
@@ -261,7 +259,7 @@ Meteor.methods({
   /**
    * Records that this user just opened the native app on `platform`.
    *
-   * The web app reads it back (as `hasIosApp` on the current user) to choose
+   * The web app reads it back (as `hasIosApp` / `hasAndroidApp` on the current user) to choose
    * between asking someone to install the app and offering to open it (#859).
    * Called on every app start, whether or not notifications are allowed, so
    * it doesn't depend on a push token being registered.

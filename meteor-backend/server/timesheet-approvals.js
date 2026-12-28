@@ -18,6 +18,7 @@ import {
   rawDb,
 } from './collections';
 import { requireIdentity } from './auth-bridge';
+import { deleteNotifications } from './push';
 import { applyClockCreateManual, applyClockDelete, applyClockUpdate } from './clock';
 import { breakSignature, findBreaksForEvent } from './clock-core';
 import { applyTimerDelete, applyTimerUpdate, teamForEntry } from './timers';
@@ -303,12 +304,10 @@ async function resolve(request, reviewerId, { approved, note }) {
 
   // The reviewer's prompt has been answered — clear it from every admin's inbox
   // so a second admin isn't shown a decision that has already been made.
-  await rawDb()
-    .collection('notifications')
-    .deleteMany({
-      'data.type': 'timesheet-change-request',
-      'data.requestId': request._id.toHexString(),
-    });
+  await deleteNotifications({
+    'data.type': 'timesheet-change-request',
+    'data.requestId': request._id.toHexString(),
+  });
 
   const updated = await TimesheetChangeRequests.findOneAsync(request._id);
   return toPublicChangeRequest(updated);
@@ -417,12 +416,10 @@ Meteor.methods({
     if (removed === 0) {
       throw new Meteor.Error('already-resolved', 'This request has already been reviewed.');
     }
-    await rawDb()
-      .collection('notifications')
-      .deleteMany({
-        'data.type': 'timesheet-change-request',
-        'data.requestId': requestId,
-      });
+    await deleteNotifications({
+      'data.type': 'timesheet-change-request',
+      'data.requestId': requestId,
+    });
     return { ok: true };
   },
 });

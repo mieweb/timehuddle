@@ -9,7 +9,7 @@
  */
 import { MongoInternals } from 'meteor/mongo';
 import { ClockEvents, rawDb, isValidId, isObjectIdHex } from './collections';
-import { sendToUser } from './push';
+import { sendToUser, syncBadge } from './push';
 import { findUserById } from './auth-bridge';
 import {
   DELIVER_EVERYWHERE,
@@ -21,11 +21,21 @@ import {
 import { getPrefs } from './notification-prefs';
 import { resolveSettings } from './settings';
 import { isViewingTeam } from './presence';
+import { emitClockOutActivity } from './activity-core';
+import { huddleUrl } from './huddle-url-core';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
 function notifications() {
   return rawDb().collection('notifications');
+}
+
+/** A team by hex or legacy string id, or null. */
+export async function findTeam(teamId) {
+  if (!isValidId(teamId)) return null;
+  return rawDb()
+    .collection('teams')
+    .findOne({ _id: isObjectIdHex(teamId) ? new ObjectId(teamId) : teamId });
 }
 
 /**
@@ -35,10 +45,8 @@ function notifications() {
 async function orgPolicyFor(data) {
   const setting = orgSettingForType(data.type);
   const teamId = data.teamId ? String(data.teamId) : null;
-  if (!setting || !isValidId(teamId)) return null;
-  const team = await rawDb()
-    .collection('teams')
-    .findOne({ _id: isObjectIdHex(teamId) ? new ObjectId(teamId) : teamId });
+  if (!setting) return null;
+  const team = await findTeam(teamId);
   return team ? (await resolveSettings(team))[setting] : null;
 }
 
@@ -84,6 +92,9 @@ export async function createNotification({ userId, title, body, data }) {
     createdAt: new Date(),
   };
   await notifications().insertOne(doc);
+  // A phone alert carries the new badge itself. Without one (phone alerts off, quiet time, a
+  // desktop-only type) the stored row still raises the unread count, so the icon is told apart.
+  if (!delivery.phone) syncBadge(userId);
   if (delivery.desktop || delivery.phone) {
     // The push carries the row's id so tapping it can mark it read; the stored
     // row doesn't need it.
@@ -133,6 +144,191 @@ export async function notifyClockAdmins(actorUserId, teamId, startTime, action) 
       }).catch(() => {})
     )
   );
+}
+
+/**
+ * Send `notice` at most once per recipient, type and `data[onceBy]`: finishing
+ * a clock-out that was interrupted (and so runs again) never repeats a notice,
+ * nor do two racing starts of the same standup.
+ */
+async function createNotificationOnce(notice, onceBy) {
+  const sent = await notifications().findOne({
+    userId: notice.userId,
+    'data.type': notice.data.type,
+    [`data.${onceBy}`]: notice.data[onceBy],
+  });
+  if (!sent) await createNotification(notice);
+}
+
+/**
+ * Tell the team, all but its starter, that `starterId` started a standup
+ * (#957). Each person gets it once for that standup.
+ */
+export async function notifyStandupStarted(team, starterId, workday) {
+  const teamId = String(team._id);
+  const conversationId = workday._id.toHexString();
+  const name = await userDisplayName(starterId);
+  const recipients = new Set([...(team.members ?? []), ...(team.admins ?? [])]);
+  recipients.delete(starterId);
+  await Promise.all(
+    [...recipients].map((userId) =>
+      createNotificationOnce(
+        {
+          userId,
+          title: `Standup started by ${name}`,
+          body: `New updates in ${team.name} now go to this standup.`,
+          data: {
+            type: 'standup-started',
+            teamId,
+            conversationId,
+            userId: starterId,
+            url: huddleUrl({ teamId, conversationId }),
+          },
+        },
+        'conversationId',
+      ).catch((err) => console.error('[notify] standup-started failed:', err)),
+    ),
+  );
+}
+
+/**
+ * Tell a team's admins (and, for a manual clock-out, the member) that a
+ * member clocked out. Links to the session's Huddle post when it has one,
+ * else the team's Huddle. An `auto` clock-out skips the member's own
+ * notice: the 8h job sends its own. Each notice carries the session's
+ * `clockEventId` and goes out once, as does the member's activity-feed entry.
+ * Returns the member's display name.
+ */
+export async function notifyClockOut({
+  userId,
+  teamId,
+  clockEventId,
+  team,
+  accumulatedTime,
+  sessionPost,
+  auto = false,
+}) {
+  const userName = await userDisplayName(userId);
+  const totalSecs = accumulatedTime ?? 0;
+  const h = Math.floor(totalSecs / 3600);
+  const m = Math.floor((totalSecs % 3600) / 60);
+  const durationText = h > 0 ? `${h}h ${m}m` : `${m}m`;
+  const url = huddleUrl({ teamId, postId: sessionPost?._id.toHexString() });
+  const adminBody = auto
+    ? `${userName} was automatically clocked out of ${team.name} after 8 hours (${durationText})`
+    : `${userName} clocked out of ${team.name} (${durationText})`;
+
+  await Promise.all(
+    (team.admins ?? [])
+      .filter((id) => id !== userId)
+      .map((adminId) =>
+        createNotificationOnce({
+          userId: adminId,
+          title: 'Huddle',
+          body: adminBody,
+          data: {
+            type: 'clock-out',
+            userId,
+            userName,
+            teamName: team.name,
+            teamId,
+            clockEventId,
+            duration: durationText,
+            url,
+          },
+        }, 'clockEventId').catch(() => {})
+      )
+  );
+
+  if (!auto) {
+    createNotificationOnce({
+      userId,
+      title: 'Huddle',
+      body: `You clocked out of ${team.name} (${durationText})`,
+      data: {
+        type: 'clock-out-self',
+        teamName: team.name,
+        teamId,
+        clockEventId,
+        duration: durationText,
+        url,
+      },
+    }, 'clockEventId').catch(() => {});
+  }
+
+  await emitClockOutActivity({
+    userId,
+    userName,
+    teamId,
+    teamName: team.name,
+    clockEventId,
+    durationSeconds: accumulatedTime ?? undefined,
+    auto,
+  });
+  return userName;
+}
+
+/**
+ * Tell a team's admins that `userId` clocked in, linking the plan post when
+ * there is one, else the team's Huddle. A clock-in waiting for its plan
+ * (#959) has this sent once: by the plan when it lands, or by the fallback
+ * job when it doesn't. With `claimed`, it goes out only if this call is the
+ * one that clears the session's `clockInNotifyPending`.
+ */
+export async function notifyClockIn({ userId, teamId, clockEventId, planPostId, claimed = false }) {
+  if (claimed) {
+    const { modifiedCount } = await rawDb()
+      .collection('clockevents')
+      .updateOne(
+        { _id: new ObjectId(clockEventId), clockInNotifyPending: true },
+        { $unset: { clockInNotifyPending: '' } },
+      );
+    if (modifiedCount !== 1) return;
+  }
+  const team = await findTeam(teamId);
+  if (!team) return;
+  const userName = await userDisplayName(userId);
+  const url = huddleUrl({ teamId, postId: planPostId });
+  await Promise.all(
+    (team.admins ?? [])
+      .filter((id) => id !== userId)
+      .map((adminId) =>
+        createNotification({
+          userId: adminId,
+          title: 'Huddle',
+          body: `${userName} clocked in to ${team.name}`,
+          data: { type: 'clock-in', userId, userName, teamName: team.name, teamId, url },
+        }).catch(() => {}),
+      ),
+  );
+}
+
+/**
+ * The clock-out notices of a session that clocked out before its wrap-up
+ * (#959), held so they link the wrap-up: sent once, by the wrap-up when it
+ * lands (`postId`) or by the fallback job without it. Only the call that
+ * clears the session's `clockOutNotifyPending` sends them.
+ */
+export async function notifyClockOutClaimed({ userId, teamId, clockEventId, postId }) {
+  const sessions = rawDb().collection('clockevents');
+  const { modifiedCount } = await sessions.updateOne(
+    { _id: new ObjectId(clockEventId), clockOutNotifyPending: true },
+    { $unset: { clockOutNotifyPending: '' } },
+  );
+  if (modifiedCount !== 1) return;
+  const [team, event] = await Promise.all([
+    findTeam(teamId),
+    sessions.findOne({ _id: new ObjectId(clockEventId) }, { projection: { accumulatedTime: 1 } }),
+  ]);
+  if (!team) return;
+  await notifyClockOut({
+    userId,
+    teamId,
+    clockEventId,
+    team,
+    accumulatedTime: event?.accumulatedTime,
+    sessionPost: postId ? { _id: new ObjectId(postId) } : null,
+  });
 }
 
 /** Resolve a user's display name (better-auth `user` collection). */

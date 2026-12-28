@@ -16,6 +16,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Spinner } from '@mieweb/ui';
+import { KEYBOARD_OPEN_ATTRIBUTE } from '@mieweb/ui/hooks';
 
 import { useSidebar } from './AppLayout';
 import { useRefreshTrigger } from '@lib/RefreshContext';
@@ -116,8 +117,13 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ children }) => {
       blockedRef.current = false;
       pullYRef.current = 0;
 
-      // Block if sidebar open or already refreshing
-      if (isMobileOpenRef.current || isRefreshingRef.current) {
+      // A swipe begun while typing belongs to the timeline, even if dismissing
+      // the keyboard clears its open flag before this drag crosses the threshold.
+      if (
+        isMobileOpenRef.current ||
+        isRefreshingRef.current ||
+        document.documentElement.hasAttribute(KEYBOARD_OPEN_ATTRIBUTE)
+      ) {
         blockedRef.current = true;
         return;
       }

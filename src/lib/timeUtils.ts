@@ -7,6 +7,14 @@ export function formatDuration(totalSeconds: number): string {
   return `${m}m`;
 }
 
+/**
+ * Time logged on a ticket as shown on it (#916), or null under a minute: a
+ * run of a few seconds has nothing worth showing as "0m".
+ */
+export function formatLoggedTime(totalSeconds: number | undefined): string | null {
+  return (totalSeconds ?? 0) >= 60 ? formatDuration(totalSeconds ?? 0) : null;
+}
+
 /** Format seconds into "HH:MM:SS" for live timers */
 export function formatTimer(totalSeconds: number): string {
   if (totalSeconds <= 0) return '00:00:00';

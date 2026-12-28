@@ -693,7 +693,7 @@ describe('beginDecision', () => {
     const posted = row({
       type: 'huddle.post',
       target: { ...team, conversationId: 'convA1' },
-      targetKey: `huddle:${TEAM.toLowerCase()}`,
+      targetKey: `huddle:${TEAM.toLowerCase()}:conva1`,
       state: 'uploading',
     });
     const sameConversation = begin({ type: 'huddle.post', target: { ...team, conversationId: 'convA1' } });

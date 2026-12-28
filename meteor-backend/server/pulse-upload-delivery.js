@@ -7,7 +7,7 @@
  *  - A row whose place is one of pulse-destinations.js's kinds is delivered by
  *    deliverPulseVideo, as the link flow is, with what was current at Send
  *    (H4: the session a Huddle post joins) and the row it came from.
- *  - A clock type's video goes on the post its clock call made or appended to
+ *  - A clock type's video goes on the post its clock call made
  *    at Send (`session-post`), found by the postId stored on the row.
  *  - A video whose place is gone is kept: it shows in the uploader's library
  *    with why (`keptReason`).
@@ -83,7 +83,7 @@ function postObjectId(postId) {
 const SESSION_POST_FIELDS = { projection: { _id: 1, userId: 1, attachments: 1 } };
 
 /**
- * A clock type's video, onto the post its clock call made or appended to at
+ * A clock type's video, onto the post its clock call made at
  * Send (§8.3): the post stored on the row, never one found by a query (#854).
  * A post that is gone keeps the video; one that has it already (a replay)
  * only loses its marks.
@@ -121,7 +121,9 @@ async function deliverToSessionPost(row, video) {
  * Returns the media item's id.
  */
 async function keepInLibrary(row, video, reason) {
-  const mediaId = await addToLibrary(row.userId, video);
+  // Keep the item off the public profile until keptMediaUpdate atomically
+  // makes it available to its owner and records why it couldn't be posted.
+  const mediaId = await addToLibrary(row.userId, video, { embedded: true });
   await rawDb()
     .collection('mediaitems')
     .updateMany({ videoid: video.artifactId, userId: row.userId }, keptMediaUpdate(reason));

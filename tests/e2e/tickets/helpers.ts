@@ -87,7 +87,7 @@ export async function getSessionToken(page: Page): Promise<string> {
 export type PulseDestination =
   | { kind: 'library' }
   | { kind: 'ticket' | 'redmine' | 'clock'; id: string }
-  | { kind: 'huddle'; teamId: string }
+  | { kind: 'huddle'; teamId: string; conversationId?: string }
   | { kind: 'clock-plan'; teamId: string; postDate: string }
   | { kind: 'clock-wrapup'; clockEventId: string; postDate: string }
   | { kind: 'timesheet-request'; id: string };

@@ -49,6 +49,14 @@ export const clockText = {
   prompt: (mode: ComposerMode) =>
     mode === 'plan' ? 'What are you working on?' : 'What did you work on?',
   /**
+   * A post the clock action is waiting for (#959): it clocked in or out first
+   * and the post didn't land, so the composer only posts it.
+   */
+  owedNote: (mode: ComposerMode) =>
+    mode === 'plan'
+      ? "You're clocked in, but your plan didn't post. Post it here."
+      : "You're clocked out, but your wrap-up didn't post. Post it before you clock in again.",
+  /**
    * Where the post goes. `HUDDLE_LINK_TOKEN` marks the link; `teamName` is
    * given when a wrap-up posts to a team other than the one selected.
    */
@@ -61,19 +69,28 @@ export const clockText = {
   placeholder: (mode: ComposerMode) => (mode === 'plan' ? "Today I'll…" : 'I worked on…'),
   /** The collapsed one-line stand-in's accessible name. */
   writeLabel: (mode: ComposerMode) => (mode === 'plan' ? 'Write a plan' : 'Write a wrap-up'),
-  submit: (mode: ComposerMode) =>
-    mode === 'plan' ? 'Clock in with a plan' : 'Clock out with a wrap-up',
+  submit: (mode: ComposerMode, owed = false) => {
+    if (owed) return mode === 'plan' ? 'Post plan' : 'Post wrap-up';
+    return mode === 'plan' ? 'Clock in with a plan' : 'Clock out with a wrap-up';
+  },
   pulse: (clockedIn: boolean) => (clockedIn ? 'Clock out with Pulse' : 'Clock in with Pulse'),
   /** Between the two ways to clock in or out: "Clock in with a plan or Clock in with Pulse". */
   or: 'or',
   loadingPlan: 'Loading your plan…',
   postFailed: 'Failed to post. Please try again.',
+  /** Tickets waiting to start (a ▶, or Start session's pins) that couldn't be read into the plan. */
+  ticketsNotAdded: (count: number) =>
+    count === 1
+      ? "One ticket couldn't be added to your plan. Add it with Ticket."
+      : `${count} tickets couldn't be added to your plan. Add them with Ticket.`,
   noWrapUpTeam: 'No team for this session — cannot post a wrap-up.',
-  shortcutHint: (mode: ComposerMode, empty: boolean) => {
-    const action = mode === 'plan' ? 'clock in' : 'clock out';
-    if (!empty) return `⌘↵ to post and ${action}`;
+  shortcutHint: (mode: ComposerMode, empty: boolean, owed = false) => {
+    const action = owed
+      ? '⌘↵ to post'
+      : `⌘↵ to post and ${mode === 'plan' ? 'clock in' : 'clock out'}`;
+    if (!empty) return action;
     const first = mode === 'plan' ? 'Write a plan first' : 'Write a wrap-up first';
-    return `${first} · ⌘↵ to post and ${action}`;
+    return `${first} · ${action}`;
   },
 
   // ── Recent sessions ──
@@ -99,4 +116,32 @@ export const clockText = {
       : `${count} sessions under 1 minute hidden`;
   },
   showShortSessions: (shown: boolean) => (shown ? 'Hide' : 'Show'),
+
+  // ── Today's plan (while clocked in, M4) ──
+  todaysPlan: "Today's plan",
+  planProgress: (done: number, total: number) => `${done} of ${total} done`,
+  loadingTodaysPlan: "Loading today's plan",
+  planLoadFailedWith: (reason: string) => `Could not load today's plan: ${reason}`,
+  planSaveFailed: 'Could not save the plan. Please try again.',
+  planCheckFailed: 'Could not update the plan. Please try again.',
+  /** A plan ticket's timer button. */
+  startPlanTicketLabel: (title: string) => `Start timer for ${title}`,
+  stopPlanTicketLabel: (title: string) => `Stop timer for ${title}`,
+  /** A plan ticket's time this session, in the pill under it. */
+  planTicketTimeRunning: (title: string) => `Time on ${title} this session, running`,
+  planTicketTimePaused: (title: string) => `Time on ${title} this session, paused`,
+  /** Starting a ticket that was taken out of today's plan. */
+  addBackTitle: "Add it back to today's plan?",
+  addBackBody: (title: string) =>
+    `${title} isn't in today's plan anymore. Add it back so your plan shows you're working on it, or just start its timer.`,
+  addBackAndStart: 'Add back and start',
+  justStart: 'Just start',
+  /** Clocking out while a ticket of today's plan is running (M5). */
+  runningAtClockOutTitle: 'Done with this ticket?',
+  runningAtClockOutBody: (title: string) =>
+    `${title} is still running. Check it off to take it out of Pinned, or keep it unchecked to carry it over to your next session.`,
+  checkOffRunning: 'Check it off',
+  keepRunningPinned: 'Keep for next session',
+  /** The running ticket's badge under the clock: its name and live time. */
+  runningTicketTime: (title: string, time: string) => `${title} · ${time}`,
 } as const;

@@ -22,7 +22,13 @@ import { createRateLimiter } from './rate-limit';
 import { enforceRedmineLimit } from './redmine';
 import { findRedmineAccount } from './redmine-account';
 import { optionalRedmineBaseUrl } from './redmine-client';
-import { carriedTitle, carryLockId, findOrCarry, withCarryLock } from './ticket-carry-core';
+import {
+  carriedTitle,
+  carryLockId,
+  findOrCarry,
+  redmineIssueIdFromUrl,
+  withCarryLock,
+} from './ticket-carry-core';
 import { redmineLinkFor } from './ticket-link-core';
 import { announceLinkChange, assertOnDefaultRedmine, readLinkableIssue } from './ticket-links';
 import { hostOf } from './ticket-ids';
@@ -143,11 +149,21 @@ Meteor.methods({
    * if there is none. Any team member may ask. Creating one needs the caller's
    * Redmine account on the deployment's own server, and reads the issue with
    * their key; the new ticket is theirs and assigned to them.
+   * The issue may be named by its address instead, as `url` (pasted into
+   * the composer, #971): only an address on the deployment's own Redmine counts.
    * Returns `{ ticket, created }`.
    */
-  async 'tickets.carryIssue'({ teamId, issueId } = {}) {
+  async 'tickets.carryIssue'({ teamId, issueId: givenId, url } = {}) {
     const { userId } = await requireIdentity(this);
     const team = await requireTeamMembership(userId, teamId);
+    const issueId =
+      url === undefined ? givenId : redmineIssueIdFromUrl(url, optionalRedmineBaseUrl());
+    if (url !== undefined && issueId === null) {
+      throw new Meteor.Error(
+        'validation-error',
+        "Only issues on this TimeHuddle's Redmine server can be added as tickets.",
+      );
+    }
     if (!isRedmineIssueId(issueId)) {
       throw new Meteor.Error('validation-error', 'issueId must be a Redmine issue number');
     }

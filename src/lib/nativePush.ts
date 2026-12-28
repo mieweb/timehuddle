@@ -7,6 +7,7 @@
  *
  * Usage: import { isPushSupported, subscribeToPush, unsubscribeFromPush } from './nativePush'
  */
+import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 
@@ -22,8 +23,15 @@ export { checkPushNotificationStatus };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+/** Branch iPhone apps use wildcard signing without the APNs entitlement. */
+export function isBranchIosPushDisabled(): boolean {
+  return Capacitor.getPlatform() === 'ios' && import.meta.env.VITE_BRANCH_IOS_BUILD === 'true';
+}
+
 export function isPushSupported(): boolean {
-  return Capacitor.isNativePlatform() || isPushNotificationSupported();
+  return (
+    !isBranchIosPushDisabled() && (Capacitor.isNativePlatform() || isPushNotificationSupported())
+  );
 }
 
 // ─── Subscribe ────────────────────────────────────────────────────────────────
@@ -46,6 +54,9 @@ async function isIOSSimulator(): Promise<boolean> {
 }
 
 export async function subscribeToPush(): Promise<void> {
+  if (isBranchIosPushDisabled()) {
+    throw new Error('Push notifications are disabled in branch iPhone builds.');
+  }
   if (!Capacitor.isNativePlatform()) {
     return subscribeToWebPush();
   }
@@ -105,20 +116,30 @@ export async function subscribeToPush(): Promise<void> {
       .catch(reject);
   });
 
+  const res = await saveNativeToken(token);
+
+  if (!res.ok) throw new Error(`Server push-subscribe failed: HTTP ${res.status}`);
+  setNativePushRegistered(true);
+}
+
+/**
+ * Hands this phone's push token to the server, with the app it belongs to: one server can
+ * serve two apps (TimeHuddle and TimeHuddle Dev), and Apple only delivers to the right one.
+ */
+async function saveNativeToken(token: string): Promise<Response> {
   const platform = Capacitor.getPlatform() as 'ios' | 'android';
-  const token2 = localStorage.getItem('meteor_resume_token') || sessionToken.get();
-  const res = await fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
+  // Without its app a token would go to the wrong APNs topic, so a failed lookup fails registration.
+  const { id: appId } = await App.getInfo();
+  const authToken = localStorage.getItem('meteor_resume_token') || sessionToken.get();
+  return fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
     method: 'POST',
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...(token2 ? { Authorization: `Bearer ${token2}` } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
     },
-    body: JSON.stringify({ type: 'native', token, platform }),
+    body: JSON.stringify({ type: 'native', token, platform, appId }),
   });
-
-  if (!res.ok) throw new Error(`Server push-subscribe failed: HTTP ${res.status}`);
-  setNativePushRegistered(true);
 }
 
 // ─── Native registration state ─────────────────────────────────────────────
@@ -127,6 +148,7 @@ const PUSH_REGISTERED_KEY = 'timehuddle_push_registered_v1';
 
 /** Returns true if a token was successfully sent to the backend on this device. */
 export function isNativePushRegistered(): boolean {
+  if (isBranchIosPushDisabled()) return false;
   return localStorage.getItem(PUSH_REGISTERED_KEY) === '1';
 }
 
@@ -136,6 +158,28 @@ function setNativePushRegistered(value: boolean): void {
   } else {
     localStorage.removeItem(PUSH_REGISTERED_KEY);
   }
+}
+
+// ─── App badge ────────────────────────────────────────────────────────────────
+
+type BadgeNavigator = Navigator & {
+  setAppBadge?: (count: number) => Promise<void>;
+  clearAppBadge?: () => Promise<void>;
+};
+
+/**
+ * Show the unread total where this platform lets the app do it. On the web that is the
+ * Badging API; on Android, once nothing is unread, the alerts still in the shade are cleared.
+ * An iPhone's icon is set by the server (a badge-only push), so it needs nothing here.
+ */
+export function syncAppBadge(total: number): void {
+  if (Capacitor.getPlatform() === 'android') {
+    if (total === 0) void PushNotifications.removeAllDeliveredNotifications().catch(() => {});
+    return;
+  }
+  if (Capacitor.isNativePlatform()) return;
+  const nav = navigator as BadgeNavigator;
+  void (total > 0 ? nav.setAppBadge?.(total) : nav.clearAppBadge?.())?.catch(() => {});
 }
 
 // ─── Auto-register on startup ────────────────────────────────────────────────
@@ -156,6 +200,7 @@ const PUSH_PROMPTED_KEY = 'timehuddle_push_prompted_v1';
  *   so each account on a shared device gets its own opt-in chance.
  */
 export async function autoRegisterPush(userId: string): Promise<void> {
+  if (isBranchIosPushDisabled()) return;
   if (!Capacitor.isNativePlatform()) {
     await _autoRegisterWeb(userId);
     return;
@@ -303,17 +348,7 @@ async function _registerAndSaveToken(): Promise<void> {
       .catch(reject);
   });
 
-  const platform = Capacitor.getPlatform() as 'ios' | 'android';
-  const authToken = localStorage.getItem('meteor_resume_token') || sessionToken.get();
-  const res = await fetch(`${METEOR_API_BASE}/api/notifications_pushSubscribe`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    },
-    body: JSON.stringify({ type: 'native', token, platform }),
-  });
+  const res = await saveNativeToken(token);
 
   if (!res.ok) {
     console.warn(`[nativePush] push-subscribe failed: HTTP ${res.status}`);
@@ -326,6 +361,7 @@ async function _registerAndSaveToken(): Promise<void> {
 // ─── Unsubscribe ──────────────────────────────────────────────────────────────
 
 export async function unsubscribeFromPush(): Promise<void> {
+  if (isBranchIosPushDisabled()) return;
   if (!Capacitor.isNativePlatform()) {
     return unsubscribeFromWebPush();
   }

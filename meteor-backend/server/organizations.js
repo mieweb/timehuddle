@@ -10,7 +10,7 @@ import {
   restoreBlockedMemberships,
   restoreLegacyRoleArrays,
 } from './org-helpers';
-import { buildAbilityFor } from './permissions';
+import { buildAbilityFor, isBlockedFromOrg } from './permissions';
 import { redmineUrlRefusal } from './redmine-client';
 import { DEFAULT_TICKET_PREFIX, normalizeSourcePrefixes, normalizeTicketPrefix } from './ticket-ids';
 import {
@@ -125,23 +125,25 @@ async function buildOrgAccess(userId, org) {
 
 const PREFIXES_CHANGED = 'The ticket IDs changed while you were editing. Reload and try again.';
 
-// Ticket ID prefixes are an owner's call alone: an org owner, by membership,
-// and not blocked from the org (a block keeps their `org_members` row).
-async function isOrgOwner(orgId, userId) {
+// Owner-only settings (ticket ID prefixes, linked GitHub repositories) are an
+// owner's call alone: an org owner, by membership, and not blocked from the org
+// (a block keeps their `org_members` row).
+export async function isOrgOwner(orgId, userId) {
   if ((await getOrgMembership(orgId, userId))?.role !== 'owner') return false;
-  const blocked = await rawDb()
-    .collection('users')
-    .findOne({ _id: String(userId), 'blocked.orgId': orgId }, { projection: { _id: 1 } });
-  return !blocked;
+  return !(await isBlockedFromOrg(orgId, userId));
 }
 
-// The org, if `userId` owns it.
-async function requireOrgOwner(orgId, userId) {
+// The org, if `userId` owns it; otherwise `forbidden`, saying `refusal`.
+export async function requireOrgOwner(
+  orgId,
+  userId,
+  refusal = 'Only an organization owner can change ticket IDs',
+) {
   if (!isValidId(orgId)) throw new Meteor.Error('not-found', 'Invalid orgId');
   const org = await rawDb().collection('organizations').findOne({ _id: new ObjectId(orgId) });
   if (!org) throw new Meteor.Error('not-found', 'Organization not found');
   if (!(await isOrgOwner(orgId, userId))) {
-    throw new Meteor.Error('forbidden', 'Only an organization owner can change ticket IDs');
+    throw new Meteor.Error('forbidden', refusal);
   }
   return org;
 }

@@ -190,9 +190,10 @@ function team(id: string, orgId: string) {
     isPersonal: false,
     ticketPrefix: 'TH',
     sourcePrefixes: [],
-    settings: { requirePlanForClock: true, autoAcceptJoins: false },
+    settings: { requirePlanForClock: true, autoStartFirstTicket: false, autoAcceptJoins: false },
     resolvedSettings: {
       requirePlanForClock: { value: true, source: 'system' as const, locked: false },
+      autoStartFirstTicket: { value: false, source: 'system' as const, locked: false },
       autoAcceptJoins: { value: false, source: 'system' as const, locked: false },
     },
     createdAt: '2026-01-01T00:00:00Z',
@@ -286,6 +287,21 @@ describe('TeamContext URL scope', () => {
   it('switches org when the URL team lives in another org', async () => {
     renderAt('/app/huddle?team=t3');
     await waitFor(() => expect(scope()).toBe('t3|org-b|ok'));
+  });
+
+  it('keeps a Personal post link when a fresh browser gets its default team', async () => {
+    localStorage.clear();
+    renderAt('/app/huddle?view=me&post=p1&conversation=c1');
+    await waitFor(() => expect(scope()).toMatch(/^t\d\|/));
+    expect(new URLSearchParams(window.location.search).get('view')).toBe('me');
+    expect(new URLSearchParams(window.location.search).get('post')).toBe('p1');
+  });
+
+  it('leaves the open Huddle thread when the reader picks another team', async () => {
+    renderAt('/app/huddle?team=t1&post=p1&conversation=c1');
+    await waitFor(() => expect(scope()).toBe('t1|org-a|ok'));
+    act(() => ctx.setSelectedTeamId('t2'));
+    expect(window.location.search).toBe('?team=t2');
   });
 
   it('writes the URL when the team is switched', async () => {

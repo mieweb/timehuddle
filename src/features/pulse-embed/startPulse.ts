@@ -26,7 +26,7 @@ export type StartPulseReason =
   | 'unsupported'
   /** The plugin speaks another major version of the contract. */
   | 'contract'
-  /** Pulse in the app is iPhone-only until the Android plugin ships (PR4). */
+  /** TimeHuddle enables the embedded recorder on iPhone only. */
   | 'platform'
   | 'ipad'
   /** Pulse is paused for everyone (AD34). */
@@ -41,7 +41,7 @@ export interface StartPulseDecision {
   reason: StartPulseReason;
 }
 
-/** Where Pulse in the app runs today: iOS only, Android after PR4 (its stub reports unavailable). */
+/** TimeHuddle builds the Android plugin with pulsekitAndroid=false to keep the link fallback. */
 export const EMBED_PLATFORMS: readonly PulseInfo['platform'][] = ['ios'];
 
 export interface StartPulseFacts {
@@ -91,7 +91,7 @@ export function startPulse(facts: StartPulseFacts): StartPulseDecision {
   const { info } = facts;
   if (!facts.pluginAvailable || !info) return no('no-plugin');
   if (info.contract?.major !== CONTRACT.major) return no('contract');
-  // Platform before `supported`, so Android before PR4 always reads as `platform`.
+  // Keep the same reason even if a different Android build reports support.
   if (!EMBED_PLATFORMS.includes(info.platform)) return no('platform');
   if (!info.supported) return no(info.unsupportedReason === 'ipad' ? 'ipad' : 'unsupported');
   if (facts.isIPad) return no('ipad');

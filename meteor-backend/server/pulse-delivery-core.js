@@ -5,7 +5,7 @@
  * against the collections.
  *
  *  - A clock type's video (`clock.wrapup`, `clock.plan`) goes on the post its
- *    clock call made or appended to at Send (`session-post`), found by the
+ *    clock call made at Send (`session-post`), found by the
  *    postId stored on the row, never by a query (#854: a session's other
  *    posts are updates, SESSION_POST_FILTER). Delivery adds the video and
  *    clears the post's pending and missing marks; it never touches the post's
@@ -91,7 +91,7 @@ export function pulseAttachmentFields(video, destination) {
  * form): its resolved destination, plus the row it came from (for the
  * attachment's fields) and, for a Huddle post, what was current at Send (H4):
  * `sessionUpdateId` (the uploader's session then) and `conversationId`
- * (passed through; null until #871, PR3-R uses it).
+ * (the selected conversation or the workday open at Send).
  * @param {any} row
  */
 export function deliveryDestinationOf(row) {
@@ -103,7 +103,7 @@ export function deliveryDestinationOf(row) {
     ...destination,
     ...from,
     sessionUpdateId: row.sessionId ?? null,
-    conversationId: row.conversationId ?? null,
+    conversationId: row.conversationId ?? destination.conversationId ?? row.target?.conversationId ?? null,
   };
 }
 
@@ -474,4 +474,3 @@ export function artifactsToRemove(rows, items) {
   }
   return [...ids];
 }
-

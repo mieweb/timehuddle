@@ -56,6 +56,8 @@ function applySettingsPatch(patch, level, resolved, next) {
     if (value === null) {
       next.unset[`settings.${key}`] = '';
       delete next.settings[key];
+    } else if (def.allowed && !def.allowed.includes(value)) {
+      throw new SettingsInputError('bad-request', `${key} must be one of ${def.allowed.join(', ')} or null`);
     } else if (typeof value === def.type) {
       next.set[`settings.${key}`] = value;
       next.settings[key] = value;

@@ -22,6 +22,21 @@ describe('buildSettingsUpdate', () => {
     expect(update.$unset).toEqual({ 'settings.autoAcceptJoins': '' });
   });
 
+  it('takes one of the allowed hours for a closed workday, and refuses any other', () => {
+    expect(
+      buildSettingsUpdate({ level: 'team', settings: { huddleClosedWorkdayHours: 168 } }).$set,
+    ).toEqual({ 'settings.huddleClosedWorkdayHours': 168 });
+    expect(
+      buildSettingsUpdate({ level: 'team', settings: { huddleClosedWorkdayHours: 720 } }).$set,
+    ).toEqual({ 'settings.huddleClosedWorkdayHours': 720 });
+    expect(() =>
+      buildSettingsUpdate({ level: 'team', settings: { huddleClosedWorkdayHours: 100 } }),
+    ).toThrow(/must be one of 48, 168, 336, 720/);
+    expect(() =>
+      buildSettingsUpdate({ level: 'org', settings: { huddleClosedWorkdayHours: 48 } }),
+    ).toThrow(/cannot be set on a org/);
+  });
+
   it('rejects an unknown key', () => {
     expect(() => buildSettingsUpdate({ level: 'team', settings: { nope: true } })).toThrow(
       /Unknown setting/,

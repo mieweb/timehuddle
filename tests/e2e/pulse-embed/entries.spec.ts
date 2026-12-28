@@ -15,6 +15,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 
+import { getUserIdByEmail } from '../huddle/helpers';
 import { selectSharedTestTeam } from '../fixtures/team';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import {
@@ -36,7 +37,12 @@ type FakeFlow = { result: 'sent'; name?: string } | { result: 'kept' } | { resul
 interface OpenArgs {
   entry?: string;
   draftId?: string;
-  context?: { key: string; label: string; uploadType?: { id: string } };
+  context?: {
+    key: string;
+    label: string;
+    uploadType?: { id: string };
+    data?: { target?: unknown };
+  };
 }
 
 interface FakeWindow {
@@ -220,13 +226,21 @@ test.describe('Record with Pulse: session videos', () => {
 test.describe('Record with Pulse: the composer', () => {
   test.setTimeout(90_000);
 
-  test('the message box records a new post for its team', async ({ page }) => {
+  test('the message box records for the selected direct conversation', async ({ page }) => {
     await pulseInAppOn(page);
     await skipPrePrompt(page);
     await scriptFakePulse(page, [{ result: 'sent', name: 'Post take' }]);
     await loginAs(page, TEST_USERS.owner1);
     const teamId = await selectSharedTestTeam(page);
-    await page.goto('/app/huddle');
+    const token = await getSessionToken(page);
+    const memberId = await getUserIdByEmail(TEST_USERS.member1.email);
+    const created = await page.request.post('/api/huddle_conversations_create', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { teamId, kind: 'direct', memberIds: [memberId] },
+    });
+    expect(created.status()).toBe(200);
+    const conversationId = (await created.json()).result.id as string;
+    await page.goto(`/app/huddle?team=${teamId}&conversation=conversation:${conversationId}`);
 
     const composer = page.locator('.huddle-composer-pulse');
     const record = composer.getByRole('button', { name: 'Record with Pulse' });
@@ -236,7 +250,8 @@ test.describe('Record with Pulse: the composer', () => {
 
     const open = await lastOpen(page);
     expect(open.entry).toBe('record');
-    expect(open.context?.key).toBe(`huddle:${teamId.toLowerCase()}`);
+    expect(open.context?.key).toBe(`huddle:${teamId}:${conversationId}`.toLowerCase());
+    expect(open.context?.data?.target).toEqual({ kind: 'huddle', teamId, conversationId });
     expect(open.context?.uploadType?.id).toBe('huddle.post');
     await expect(page.getByText(`Sending to ${open.context?.label}`).first()).toBeVisible();
     await expect(record).toBeFocused();

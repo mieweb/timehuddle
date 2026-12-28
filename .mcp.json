@@ -5,6 +5,12 @@
       "command": "npx",
       "args": ["-y", "@playwright/mcp@0.0.80"],
       "env": {}
+    },
+    "xcode": {
+      "type": "stdio",
+      "command": "xcrun",
+      "args": ["mcpbridge"],
+      "env": {}
     }
   }
 }

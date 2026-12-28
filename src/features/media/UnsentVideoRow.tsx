@@ -17,12 +17,11 @@ import {
   SendIcon,
   TrashIcon,
 } from '@mieweb/ui';
-import { Film } from 'lucide-react';
 import { useRef, useState, type ReactElement } from 'react';
 
 import { rowChip } from '../pulse-embed/chips';
 import type { PulseRow } from '../pulse-embed/mergeRows';
-import { PulseChip } from '../pulse-embed/OnThisPhoneRows';
+import { PulseChip, RowPoster } from '../pulse-embed/OnThisPhoneRows';
 import { PULSE_EMBED_TEXT } from '../pulse-embed/pulseEmbedStrings';
 import { MEDIA_TEXT } from './mediaStrings';
 import { menuActions, rowTap, type MenuAction, type RowFacts } from './rowActions';
@@ -73,17 +72,7 @@ export function UnsentVideoRow({
 
   return (
     <li className="unsent-video-row flex items-center gap-3" data-state={chip.state}>
-      <div className="unsent-video-poster flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted">
-        {row.localPoster ? (
-          <img
-            src={row.localPoster}
-            alt={PULSE_EMBED_TEXT.rows.poster(name)}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <Film className="size-5 text-muted-foreground" aria-hidden />
-        )}
-      </div>
+      <RowPoster name={name} local={row.localPoster} server={null} />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
         {tappable ? (
           <Button

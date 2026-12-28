@@ -79,6 +79,50 @@ describe('fromSessions', () => {
     expect(entry.text).toBe('started a timer (running)');
     expect(entry.detail).toMatch(/^Since /);
   });
+
+  it('says what of a finished session’s day was sent to Redmine (#916)', () => {
+    const [entry] = fromSessions(
+      [
+        {
+          id: 's3',
+          date: '2026-09-21',
+          startTime: start,
+          endTime: start + 1_800_000,
+          durationSeconds: 1800,
+          redmine: {
+            issueId: '42',
+            date: '2026-09-21',
+            url: 'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-09-21',
+            entries: [{ id: 7, hours: 0.5 }],
+            discarded: false,
+            unsentSeconds: 0,
+          },
+        },
+      ],
+      'You',
+    );
+    expect(entry.receipt).toMatchObject({ state: 'sent', text: 'Sent 0.5 h to Redmine' });
+    expect(entry.receipt?.link?.href).toBe(
+      'https://rm.example/issues/42/time_entries?set_filter=1&user_id=me&spent_on=2026-09-21',
+    );
+  });
+
+  it('gives no receipt to a session whose time does not go to Redmine', () => {
+    const [entry] = fromSessions(
+      [
+        {
+          id: 's4',
+          date: '2026-09-21',
+          startTime: start,
+          endTime: start + 60_000,
+          durationSeconds: 60,
+          redmine: null,
+        },
+      ],
+      'You',
+    );
+    expect(entry.receipt).toBeUndefined();
+  });
 });
 
 describe('fromConversation (#757)', () => {

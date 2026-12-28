@@ -12,6 +12,7 @@ import { selectSharedTestTeam } from '../fixtures/team';
 import {
   deletePost,
   getUserIdByEmail,
+  groupInboxBy,
   inboxMessage,
   inboxComposer,
   inboxSearch,
@@ -19,6 +20,8 @@ import {
   openPostInInbox,
   seedPost,
   seedPostDaysAgo,
+  seedWorkdayPost,
+  deleteWorkdayPost,
 } from './helpers';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -102,14 +105,17 @@ test.describe('Huddle stays mounted', () => {
     page,
   }) => {
     test.setTimeout(180000);
-    const postIds: string[] = [];
+    // One past workday per date, so the list is long enough to scroll.
+    const seeded: { postId: string; workdayId: string }[] = [];
+    const userId = await getUserIdByEmail(TEST_USERS.owner1.email);
     try {
       for (let daysBack = 1; daysBack <= 25; daysBack++) {
-        postIds.push(
-          await seedPost(page, {
+        seeded.push(
+          await seedWorkdayPost({
             teamId,
+            userId,
             text: uniqueToken(`scroll-${daysBack}`),
-            postDate: dateKey(-daysBack),
+            dateKey: dateKey(-daysBack),
           }),
         );
       }
@@ -128,7 +134,7 @@ test.describe('Huddle stays mounted', () => {
 
       await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(before);
     } finally {
-      for (const id of postIds) await deletePost(id);
+      for (const ids of seeded) await deleteWorkdayPost(ids);
     }
   });
 
@@ -143,24 +149,39 @@ test.describe('Huddle stays mounted', () => {
     await expect(conversationRows(page).first()).toBeHidden();
   });
 
-  test('a link to a post older than 30 days widens the window until it is found', async ({
+  test('a post link can retry its direct lookup without widening through years of history', async ({
     page,
   }) => {
     const token = uniqueToken('old-link');
     const userId = await getUserIdByEmail(TEST_USERS.owner1.email);
-    const oldPostId = await seedPostDaysAgo({ teamId, userId, text: token, daysAgo: 75 });
+    const oldPostId = await seedPostDaysAgo({ teamId, userId, text: token, daysAgo: 740 });
     try {
+      const since: number[] = [];
+      page.on('request', (request) => {
+        if (!request.url().endsWith('/api/huddle_getPosts')) return;
+        const from = request.postDataJSON()?.since;
+        if (from) since.push(Date.parse(from));
+      });
+      await page.route(
+        '**/api/huddle_getLinkedPost',
+        (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{}' }),
+        { times: 1 },
+      );
       await page.goto(`/app/huddle?post=${oldPostId}`);
+      await expect(page.getByRole('alert')).toContainText('Couldn’t load this post.');
+      await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(inboxMessage(page, token).first()).toBeVisible({ timeout: 30000 });
-      await expect(page.getByText('Post not found', { exact: false })).toHaveCount(0);
+      expect(since.length).toBeGreaterThan(0);
+      expect(Math.min(...since)).toBeGreaterThan(Date.now() - 120 * DAY_MS);
     } finally {
       await deletePost(oldPostId);
     }
   });
 
-  test('a first visit opens Today in Day grouping', async ({ page }) => {
+  test('Day grouping opens Today', async ({ page }) => {
     await seedPost(page, { teamId, text: uniqueToken('today'), postDate: dateKey(-1) });
     await page.goto('/app/huddle');
+    await groupInboxBy(page, 'Day');
     await expect(page.getByRole('group', { name: `Chat: ${dayLabel()}` })).toBeVisible({
       timeout: 20000,
     });

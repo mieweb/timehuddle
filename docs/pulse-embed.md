@@ -22,10 +22,10 @@ instead of repeating it.
   "Too large to send to TimeHuddle" before Send, and the server refuses anything larger.
 - **Off by default.** Every team starts with the feature off; see
   [Turn it on, team by team](#turn-it-on-team-by-team).
-- **Send needs a PulseKit with the upload outbox.** The pinned PulseKit, `0.1.0-rc.4`, is built
-  from mieweb/pulse#304, which answers `uploadMode: 'pulse'` as unsupported. Sending through
-  TimeHuddle needs a PulseKit release that includes mieweb/pulse#305 (drafts, the data API and
-  the upload outbox).
+- **Native build required.** Use an iPhone with iOS 16.6 or later and a TimeHuddle build
+  containing [PulseKit 0.1.0](https://github.com/mieweb/pulse/releases/tag/pulsekit-v0.1.0).
+  A web update alone cannot install PulseKit. Both the client and the Capacitor plugin come
+  from that release. Android uses the plugin's fallback build (`pulsekitAndroid=false`).
 
 ## How a Video Travels
 
@@ -77,14 +77,14 @@ section at the top of the Media page (`/app/media`).
 
 ### What each record button sends
 
-| Button                                        | Upload type     | Place (target)                   | Key                              | Lands as                                              |
-| --------------------------------------------- | --------------- | -------------------------------- | -------------------------------- | ----------------------------------------------------- |
-| A ticket's row, the ticket page's Videos      | `ticket.video`  | `{kind:'ticket', id}`            | `ticket:<id>`                    | An attachment on the ticket                           |
-| An open session's videos                      | `clock.session` | `{kind:'clock', id}`             | `clock:<clockEventId>`           | An attachment on the session                          |
-| **Clock out with a Pulse video**              | `clock.wrapup`  | `{kind:'clock', id}`             | `clock:<clockEventId>`           | On the wrap-up line of the session post, made at Send |
-| **Clock in with a Pulse video**               | `clock.plan`    | `{kind:'clock-plan', teamId, …}` | `clock-plan:<teamId>:<postDate>` | On the plan post, made at Send                        |
-| The Huddle message box                        | `huddle.post`   | `{kind:'huddle', teamId}`        | `huddle:<teamId>`                | A new post in the team's Huddle                       |
-| None (Move to… → My library, and kept videos) | `library.video` | `{kind:'library'}`               | `library:<userId>`               | A video in the uploader's media library               |
+| Button                                        | Upload type     | Place (target)                             | Key                                  | Lands as                                |
+| --------------------------------------------- | --------------- | ------------------------------------------ | ------------------------------------ | --------------------------------------- |
+| A ticket's row, the ticket page's Videos      | `ticket.video`  | `{kind:'ticket', id}`                      | `ticket:<id>`                        | An attachment on the ticket             |
+| An open session's videos                      | `clock.session` | `{kind:'clock', id}`                       | `clock:<clockEventId>`               | An attachment on the session            |
+| **Clock out with a Pulse video**              | `clock.wrapup`  | `{kind:'clock', id}`                       | `clock:<clockEventId>`               | On the wrap-up post made at Send        |
+| **Clock in with a Pulse video**               | `clock.plan`    | `{kind:'clock-plan', teamId, …}`           | `clock-plan:<teamId>:<postDate>`     | On the plan post, made at Send          |
+| The Huddle message box                        | `huddle.post`   | `{kind:'huddle', teamId, conversationId?}` | `huddle:<teamId>[:<conversationId>]` | A post in the selected conversation     |
+| None (Move to… → My library, and kept videos) | `library.video` | `{kind:'library'}`                         | `library:<userId>`                   | A video in the uploader's media library |
 
 The key groups a place's drafts on the phone and its rows on the server. The server builds it in
 `meteor-backend/server/pulse-upload-types.js` and the app in `src/features/pulse-embed/place.ts`;
@@ -95,16 +95,16 @@ tests on both sides pin one table of keys.
 Where a video lands is fixed when the person taps Send, not when the upload finishes. A video
 sent at 4:55 PM that uploads at 9:00 AM the next day still belongs to the 4:55 PM session.
 
-- **Send time.** The phone sends `sentAt`. The server keeps it within the last 7 days, and reads
+- **Send time for ordinary uploads.** The phone sends `sentAt`. The server keeps it within the last 7 days, and reads
   a time in the future as its own now.
-- **The session a post joins.** A message-box video sent while clocked in joins that session
+- **The session a post joins.** A stand-up video sent while clocked in joins that session
   as an update post, like a typed post. If `begin` comes within 5 minutes of Send, the server uses
   the session open now; later (the phone was offline), it uses the session whose interval holds
   `sentAt`, and never a later one. A video sent while clocked out joins no session.
-- **The conversation.** TimeHuddle has no conversations until #871 lands, so `conversationId` is
-  stored as `null` and a message-box video posts to the team's Huddle as a typed post would.
-  After #871, the conversation open at Send is recorded instead, and group and direct
-  conversations are valid places for it. That work waits on #871.
+- **The conversation.** The recorder retains the conversation selected in the composer.
+  A group or direct message stays in that conversation and does not join a clock session.
+  If the destination no longer accepts a post, the server keeps the video in the sender's
+  library. It never substitutes another conversation.
 - **Clock types** do their clock action at Send, as described next.
 
 ### Clock in and out at Send
@@ -112,13 +112,11 @@ sent at 4:55 PM that uploads at 9:00 AM the next day still belongs to the 4:55 P
 The Clock page's two Pulse buttons show only when the team has both **Record with Pulse in the
 iPhone app** and **Clock in and out with a Pulse video** on, and they need a connection.
 
-- **Clock out & send** calls `clock.stopWithVideo`. It appends the wrap-up line to the session
-  post with a "Video on its way" mark, makes the `intent` row, then clocks out **at Send's time**
-  (`endTime = at`), not at upload time.
-- **Clock in & send** calls `clock.startWithPlan`. It makes the plan post with the same mark,
-  then clocks in at Send's time.
-- A Send time more than 30 minutes old reads as the server's now, as for a plain clock press.
-  The app's toast shows the time the server recorded.
+- **Clock out & send** calls `clock.stopWithVideo`. The server creates the wrap-up post,
+  marks it "Video on its way", records the upload intent and clocks out.
+- **Clock in & send** calls `clock.startWithPlan` and creates a plan post with the same mark.
+- Both clock actions use the server time of the new post. The app shows that time even if
+  the phone clock is off or the upload takes longer.
 - Both are idempotent per draft: a retry finishes only the steps that hadn't run and answers with
   what the first call recorded. A video over 500 MB is refused before anything changes.
 - If the clock call fails, nothing is clocked and the draft stays unsent in Pulse. Closing a
@@ -185,12 +183,12 @@ with its schema and rate limit, on `/api/docs`.
 | `pulseUploads.retarget`  | The app: Move to… on a kept video       | Sends a kept video somewhere else                                                                              |
 | `pulseUploads.adminList` | Settings → Team                         | Rows of the teams the caller administers, for support                                                          |
 | `pulseUploads.metrics`   | Settings → Team                         | A team's last 30 days (at most 90): success rate, time to attach, kept, failed, abandoned, overdue, duplicates |
-| `clock.stopWithVideo`    | The app, at a wrap-up's Send            | Wrap-up line, `intent` row, clock out at `at`                                                                  |
-| `clock.startWithPlan`    | The app, at a plan's Send               | Plan post, `intent` row, clock in at `at`                                                                      |
+| `clock.stopWithVideo`    | The app, at a wrap-up's Send            | Wrap-up post, `intent` row and clock-out at the post time                                                      |
+| `clock.startWithPlan`    | The app, at a plan's Send               | Plan post, `intent` row and clock-in at the post time                                                          |
 
 Publications: `pulseUploads.mine` (the caller's rows on their way, and those that landed in the
-last 7 days) and `pulseUploads.forTarget` (a place's rows on their way, for people who can see
-the place).
+last 7 days) and `pulseUploads.forTarget` (a place's pending rows for people who can see
+the place, restricted to the sender for Huddle posts).
 
 Raw HTTP routes, documented on `/pulsevault/docs`:
 
@@ -220,7 +218,11 @@ lock a choice.
 | --------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
 | **Record with Pulse in the iPhone app** | `pulseInApp`        | The record buttons open Pulse in the app. Off hides the buttons only: recorded videos still send |
 | **Clock in and out with a Pulse video** | `pulseClockInOut`   | The Clock page's two Pulse buttons (needs `pulseInApp` too)                                      |
-| **This team uses shared phones**        | `pulseSharedDevice` | Signing out deletes unsent videos instead of keeping them for the next sign-in                   |
+| **This team uses shared phones**        | `pulseSharedDevice` | Sign-out waits for delivery or explicit deletion. Session expiry clears unsent videos.           |
+
+In **Settings → Team**, select the team you manage. Turn off **Record with Pulse in the iPhone app** to stop new embedded recordings or use **Reset to inherited** to restore the organization’s choice.
+
+<img src="images/pulse-embed/settings.png" width="270" alt="Test Team Alpha has in-app recording and video clock actions enabled, with shared phones off and Reset to inherited available" />
 
 Turning `pulseInApp` off never strands a video. The Media entry, the Unsent videos section and
 the sign-out warning stay while the phone holds an unsent video, and queued videos keep sending.
@@ -267,18 +269,9 @@ backends only.
 
 ### The Pulse pins
 
-The app pins Pulse in two packages, at the same version:
-
-- `@mieweb/capacitor-pulse` (the native plugin): `vendor/mieweb-capacitor-pulse.tgz`, packed from
-  the `pulsekit-v0.1.0-rc.4` tag on mieweb/pulse. Its `Package.swift` downloads PulseKit's
-  xcframeworks from that tag's GitHub prerelease, each checked against its SHA-256.
-- `@mieweb/pulse-embed` (the JS client): `vendor/mieweb-pulse-embed.tgz`, the same version.
-
-They are vendored because the packages aren't on npm yet: their first publish needs an @mieweb
-npm org member (see Pulse's
-[releasing.md](https://github.com/mieweb/pulse/blob/main/docs/embedding/releasing.md)). Once
-they are published, pin the exact npm version and delete the tarballs. `vendor/README.md` says
-how to refresh a tarball.
+Both packages are pinned to the [PulseKit 0.1.0 release](https://github.com/mieweb/pulse/releases/tag/pulsekit-v0.1.0).
+The Capacitor plugin downloads the native frameworks through SwiftPM and checks their SHA-256
+digests. See [vendor/README.md](../vendor/README.md) for the two tarballs and how to update them.
 
 `scripts/check-native-sync.sh --static` checks the pins without a sync: the plugin's entries in
 the generated native files, the lockfile against each tarball, an exact pin, real checksums, and
@@ -446,6 +439,72 @@ VITE_PULSE_FAKE=1 npx playwright test -c tests/playwright.config.ts tests/e2e/pu
 
 ### On a phone
 
-Device runs need a TimeHuddle iOS build with the plugin; the steps are in Pulse's
-[timehuddle-ios.md](https://github.com/mieweb/pulse/blob/main/docs/embedding/timehuddle-ios.md)
-and, for a PulseKit you built yourself, [dev-loop.md](https://github.com/mieweb/pulse/blob/main/docs/embedding/dev-loop.md).
+Use a test team and a development account. Install a fresh **native iPhone build** of this
+branch with PulseKit 0.1.0. A browser preview can exercise the fallback and team settings.
+The existing store build cannot acquire PulseKit through a web update.
+
+#### Build the app and server together
+
+Start from this branch on a Mac with Node 24, Meteor, Docker, Xcode and local development
+signing assets. See [Run branches side by side](../README.md#run-branches-side-by-side) for
+prerequisites, signing and teardown. Put the iPhone and Mac on the same network. Clear any
+app or server overrides that would select a different branch.
+
+```sh
+nvm use
+git submodule update --init vendor/meteor-wormhole
+npm ci
+npm ci --prefix meteor-backend
+npm run branch -- config
+npm run branch -- server
+npm run branch -- ios
+```
+
+Check that the API address in the configuration is reachable from the phone. If needed,
+set `TIMEHUDDLE_DEV_HOST` to the Mac’s LAN address before starting both commands.
+Install the printed `App.app` using Xcode’s **Devices and Simulators** window. Sign in with
+a development role or password. The branch app has a separate identifier and OTA is off.
+
+#### Test a ticket
+
+1. In [Settings → Team](#turn-it-on-team-by-team), enable **Record with Pulse in the iPhone app**
+   for a test team. Select that same team, open **Tickets** and tap the Pulse icon on a ticket
+   that belongs to the team. The first prompt explains camera and microphone access. Choose
+   **Continue** to proceed or **Not now** to return to the ticket.
+
+   <img src="images/pulse-embed/embed-row.png" width="235" alt="Pulse button beside the example onboarding ticket in Test Team Alpha" />
+   <img src="images/pulse-embed/team-confirm.png" width="235" alt="First-use permission explanation with Not now and Continue" />
+
+2. Allow camera and microphone access in iOS. Record a short clip or tap **+** to import a
+   test video from Photos. Check the ticket title, tap **Export**, then **Send to** that
+   ticket. The simulator screenshots below use a sample clip because it has no camera feed.
+
+   <img src="images/pulse-embed/camera.png" width="235" alt="Pulse recorder inside TimeHuddle with the ticket title, record button and import control" />
+   <img src="images/pulse-embed/send.png" width="235" alt="Pulse export preview with a Send button naming the onboarding ticket" />
+
+3. Open the ticket’s **Videos** section after upload. Confirm there is one new video, play
+   it and reopen the ticket to check for duplicates. A team admin can check the delivery
+   state in **Settings → Team → Pulse videos from the app**.
+
+   <img src="images/pulse-embed/success.png" width="235" alt="One playable attachment on the ticket after sending the sample clip" />
+
+4. For a second clip choose **Keep draft**. Find it under **More → Media → Unsent videos**.
+   Disable in-app recording for the team. The draft should remain available and the original
+   recording options should return. The examples below use a simulated draft and a browser
+   fallback with an inert example QR code.
+
+   <img src="images/pulse-embed/team-unsent.png" width="235" alt="Kept draft under Unsent videos, grouped with its ticket" />
+   <img src="images/pulse-embed/fallback-example.png" width="235" alt="Original QR link in a desktop browser with in-app recording disabled" />
+
+#### Additional physical iPhone checks
+
+- Re-enable recording. Send from a session, a standup and a private conversation.
+  Check the audience and confirm a private video stays out of the shared standup.
+- Enable **Clock in and out with a Pulse video**. Send a plan and a wrap-up while online.
+  Check the session times against the server posts. Keeping a draft must leave the clock alone.
+- Send a ticket video offline, reconnect, then interrupt another upload and relaunch.
+  Each should attach once. Check captions on a clip that has them.
+- Sign out with an unsent test clip. A personal phone can keep it for the next sign-in.
+  On a shared phone wait for delivery or explicitly delete it. Use disposable clips only.
+- Try both hands, larger text and VoiceOver. Check cancel, retry and back controls in
+  recording, editing, media and sign-out, including with the keyboard open.

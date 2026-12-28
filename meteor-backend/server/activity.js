@@ -1,8 +1,8 @@
 import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isObjectIdHex, isValidId } from './collections';
 import { requireIdentity } from './auth-bridge';
-import { requireTeamMembership } from './permissions';
+import { readableTeamIds, requireTeamMembership } from './permissions';
 import { requireProfileAccess } from './profile-access';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -43,12 +43,40 @@ async function getLog(userId, limit = 50, before) {
   return { events, nextCursor };
 }
 
-// The log reads one user's (or one ticket's) activity, newest first.
+/**
+ * `events` without those about a ticket in a team `viewerId` can't read: their
+ * payload names the ticket, and sharing one team with this person doesn't
+ * show another team's tickets (#939).
+ */
+async function onlyReadableTickets(viewerId, events) {
+  const ticketIds = [...new Set(events.map((e) => e.payload.ticketId).filter(isObjectIdHex))];
+  const tickets = ticketIds.length
+    ? await rawDb()
+        .collection('tickets')
+        .find({ _id: { $in: ticketIds.map((id) => new ObjectId(id)) } }, { projection: { teamId: 1 } })
+        .toArray()
+    : [];
+  const ticketTeam = new Map(tickets.map((t) => [t._id.toHexString(), t.teamId]));
+  const teamOf = (e) => ticketTeam.get(e.payload.ticketId) ?? e.payload.teamId ?? e.teamId;
+  const aboutTickets = events.filter((e) => e.payload.ticketId);
+  const readable = await readableTeamIds(viewerId, aboutTickets.map(teamOf).filter(Boolean));
+  return events.filter((e) => !e.payload.ticketId || readable.has(teamOf(e)));
+}
+
+// The log reads one user's (or one ticket's) activity, newest first. A session
+// gets one clock.out entry however many times its clock-out is finished.
 Meteor.startup(async () => {
   try {
     const activities = rawDb().collection('activities');
     await activities.createIndex({ userId: 1, occurredAt: -1 });
     await activities.createIndex({ 'payload.ticketId': 1, occurredAt: -1 });
+    await activities.createIndex(
+      { type: 1, 'payload.clockEventId': 1 },
+      {
+        unique: true,
+        partialFilterExpression: { type: 'clock.out', 'payload.clockEventId': { $exists: true } },
+      }
+    );
   } catch (error) {
     console.error('[activity] failed to create indexes:', error);
   }
@@ -68,15 +96,16 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'userId is required');
     }
 
-    // Same rule as `users.get`: this is the profile's Activity tab, so
-    // disagreeing would leave an authorized profile with an unavailable one.
+    // Reading another user's work event log requires profile access.
     await requireProfileAccess(
       userId,
       targetUserId,
       'You can only view activity of teammates.',
     );
 
-    return getLog(targetUserId, limit, before);
+    const log = await getLog(targetUserId, limit, before);
+    if (targetUserId === userId) return log;
+    return { ...log, events: await onlyReadableTickets(userId, log.events) };
   },
 
   async 'activity.ticketActivity'({ ticketId, limit } = {}) {

@@ -9,7 +9,8 @@
  */
 import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
-import { Timers, WorkItems, Tickets, Teams, ClockEvents, isValidId, rawDb } from './collections';
+import { Timers, WorkItems, Tickets, Teams, ClockEvents, isObjectIdHex, isValidId, rawDb } from './collections';
+import { readableTeamIds } from './permissions';
 import { requireIdentity } from './auth-bridge';
 import { createNotification, userDisplayName } from './notify-core';
 import { requiresApproval, submitChangeRequest } from './timesheet-change-requests';
@@ -24,12 +25,20 @@ import {
 } from './ticket-refs';
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
-import { unsentRedmineFor } from './redmine';
+import {
+  linkedSendAdjustment,
+  ownRedmineOnlyByIssue,
+  ownRedmineOnlySeconds,
+  roundedIssueSeconds,
+  unsentRedmineFor,
+} from './redmine';
+import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
 import { redmineStampFor } from './timer-core';
-import { discardTimerUpdate, postTimerUpdate } from './timer-updates';
+import { discardTimerUpdate, postCheckedOff, postTimerUpdate } from './timer-updates';
 import { TimerUpdate, startAction } from './timer-updates-core';
+import { planTouchAndGo } from './session-plan';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -123,7 +132,11 @@ async function announceStart(userId, session, previous, discardSessionId) {
     workItemId: session.workItemId,
     discardPrevious,
   });
-  return action ? postTimerUpdate(action, session, { remember: true }) : null;
+  // Touch and go on today's plan (M4): a check-off is its own update, read
+  // before the one for what's started.
+  const checkedOff = await planTouchAndGo(userId, previous, session, { discardPrevious });
+  if (checkedOff) await postCheckedOff(userId, checkedOff, { at: session.startTime - 1 });
+  return action ? await postTimerUpdate(action, session, { remember: true, at: session.startTime }) : null;
 }
 
 /**
@@ -379,6 +392,21 @@ async function getDayEntries(userId, dateStr) {
 /** Most sessions a ticket page's Activity lists. */
 const TICKET_SESSIONS_LIMIT = 100;
 
+/** Most tickets one `getTicketTotals` call answers for: a page of the Tickets list. */
+const TICKET_TOTALS_LIMIT = 500;
+
+/** Each session with its work item, as `redmineReceiptsFor` takes them. */
+async function withWorkItems(sessions) {
+  const ids = [...new Set(sessions.map((s) => s.workItemId))].filter(isObjectIdHex);
+  const items = ids.length
+    ? await WorkItems.find({ _id: { $in: ids.map((id) => new Mongo.ObjectID(id)) } }, {
+        fields: { source: 1, ticketId: 1 },
+      }).fetchAsync()
+    : [];
+  const byId = new Map(items.map((e) => [e._id.toHexString(), e]));
+  return sessions.map((session) => ({ session, workItem: byId.get(session.workItemId) ?? null }));
+}
+
 /** Ids (hex) of the caller's WorkItems for one ticket in one source. */
 async function callerWorkItemIds(userId, ticketId, source) {
   const items = await WorkItems.find(
@@ -405,6 +433,42 @@ async function callerSessionSelector(userId, ticketId, source) {
   return !account || onDefaultRedmine(account)
     ? { userId, $or: [onWorkItems, { redmineIssueId: String(ticketId) }] }
     : { userId, ...onWorkItems };
+}
+
+/**
+ * The caller's own closed seconds on one ticket in TimeHuddle; a Redmine
+ * issue's, and the part of a ticket's that went to a linked issue, with each
+ * day rounded as a send rounds it.
+ */
+async function trackedTicketSeconds(userId, ticketId, source) {
+  if (normalizeSource(source) === REDMINE) {
+    const rounded = await roundedIssueSeconds(userId, [String(ticketId)]);
+    if (rounded.has(String(ticketId))) return rounded.get(String(ticketId));
+  }
+  const selector = await callerSessionSelector(userId, ticketId, source);
+  const agg = await rawDb().collection('timers').aggregate([
+    { $match: { ...selector, endTime: { $ne: null } } },
+    { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
+  ]).toArray();
+  const total = agg[0]?.total ?? 0;
+  if (!total || normalizeSource(source) !== HUDDLE) return total;
+  const extra = await linkedSendAdjustment(userId, [String(ticketId)]);
+  return total + (extra.get(String(ticketId)) ?? 0);
+}
+
+/**
+ * The caller's own time in Redmine on the ticket's issue (a Redmine issue, or
+ * the one a TimeHuddle ticket is linked to) that this TimeHuddle did not send.
+ */
+async function redmineOnlySecondsOn(userId, ticketId, source) {
+  if (normalizeSource(source) === REDMINE) return ownRedmineOnlySeconds(userId, String(ticketId));
+  if (!isValidId(ticketId)) return 0;
+  const ticket = await Tickets.findOneAsync(new Mongo.ObjectID(ticketId), {
+    fields: { linkedIssue: 1 },
+  });
+  const link = ticket?.linkedIssue;
+  if (link?.source !== REDMINE) return 0;
+  return ownRedmineOnlySeconds(userId, String(link.id), link.host ?? null);
 }
 
 Meteor.methods({
@@ -534,18 +598,18 @@ Meteor.methods({
   },
 
   /**
-   * Get the caller's own total seconds for a ticket across all closed sessions.
+   * Get the caller's own total seconds for a ticket: their closed sessions
+   * (Redmine-bound days rounded as a send rounds them), plus their own time on
+   * its Redmine issue that this TimeHuddle did not send, read live.
    * Scoped to the caller: unscoped, any user could read everyone's time on any ticket.
    */
   async 'timers.getTicketTotal'({ ticketId, source } = {}) {
     const { userId } = await requireIdentity(this);
-    const selector = await callerSessionSelector(userId, ticketId, source);
-    const db = rawDb();
-    const agg = await db.collection('timers').aggregate([
-      { $match: { ...selector, endTime: { $ne: null } } },
-      { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
-    ]).toArray();
-    return { totalSeconds: agg[0]?.total ?? 0 };
+    const [tracked, inRedmineOnly] = await Promise.all([
+      trackedTicketSeconds(userId, ticketId, source),
+      redmineOnlySecondsOn(userId, ticketId, source),
+    ]);
+    return { totalSeconds: tracked + inRedmineOnly };
   },
 
   /**
@@ -563,15 +627,118 @@ Meteor.methods({
       await callerSessionSelector(userId, ticketId, source),
       { sort: { startTime: -1 }, limit: TICKET_SESSIONS_LIMIT }
     ).fetchAsync();
+    const receipts = await redmineReceiptsFor(userId, await withWorkItems(sessions));
     return {
-      sessions: sessions.map((t) => ({
+      sessions: sessions.map((t, i) => ({
         id: t._id.toHexString(),
         date: t.date,
         startTime: t.startTime,
         endTime: t.endTime ?? null,
         durationSeconds: t.durationSeconds ?? null,
+        redmine: receipts[i],
       })),
     };
+  },
+
+  /**
+   * The caller's own total closed seconds on each of several tickets, of any
+   * source, for the Tickets list's rows: `{ totals: { [source:ticketId]: seconds } }`,
+   * with tickets that have none left out. The same time `getTicketTotal` counts
+   * for one ticket: a Redmine issue's includes time on TimeHuddle tickets while
+   * they were linked to it, and each of its days is rounded as a send rounds it.
+   * A source with no timers has nothing to add.
+   */
+  async 'timers.getTicketTotals'({ tickets } = {}) {
+    const { userId } = await requireIdentity(this);
+    if (!Array.isArray(tickets) || tickets.length > TICKET_TOTALS_LIMIT) {
+      throw new Meteor.Error('bad-request', `Up to ${TICKET_TOTALS_LIMIT} tickets are required`);
+    }
+    const idsBySource = new Map();
+    for (const ticket of tickets) {
+      const { source, ticketId } = ticket ?? {};
+      if (typeof ticketId !== 'string' || !ticketId || ![HUDDLE, REDMINE].includes(source)) continue;
+      idsBySource.set(source, [...(idsBySource.get(source) ?? []), ticketId]);
+    }
+    if (!idsBySource.size) return { totals: {} };
+
+    const items = await WorkItems.find(
+      {
+        userId,
+        $or: [...idsBySource].map(([source, ids]) => ({
+          ticketId: { $in: ids },
+          ...sourceSelector(source),
+        })),
+      },
+      { fields: { ticketId: 1, source: 1 } }
+    ).fetchAsync();
+    const keyByItem = new Map(
+      items.map((e) => [e._id.toHexString(), refKey(normalizeSource(e.source), e.ticketId)])
+    );
+    const totals = {};
+    const add = (key, seconds) => {
+      if (seconds > 0) totals[key] = (totals[key] ?? 0) + seconds;
+    };
+    const timers = rawDb().collection('timers');
+    if (keyByItem.size) {
+      const perItem = await timers.aggregate([
+        { $match: { userId, workItemId: { $in: [...keyByItem.keys()] }, endTime: { $ne: null } } },
+        { $group: { _id: '$workItemId', total: { $sum: '$durationSeconds' } } },
+      ]).toArray();
+      for (const { _id, total } of perItem) add(keyByItem.get(_id), total);
+    }
+
+    // As `callerSessionSelector`: a link names an issue on the default Redmine.
+    const issueIds = idsBySource.get(REDMINE) ?? [];
+    const account = issueIds.length ? await findRedmineAccount(userId) : null;
+    if (issueIds.length && (!account || onDefaultRedmine(account))) {
+      const issueItems = [...keyByItem].filter(([, key]) => key.startsWith(`${REDMINE}:`));
+      const linked = await timers.aggregate([
+        {
+          $match: {
+            userId,
+            redmineIssueId: { $in: issueIds },
+            workItemId: { $nin: issueItems.map(([id]) => id) },
+            endTime: { $ne: null },
+          },
+        },
+        { $group: { _id: '$redmineIssueId', total: { $sum: '$durationSeconds' } } },
+      ]).toArray();
+      for (const { _id, total } of linked) add(refKey(REDMINE, _id), total);
+    }
+    // Rounded as a send rounds each day, so the row shows what goes to Redmine.
+    for (const [issueId, seconds] of await roundedIssueSeconds(userId, issueIds)) {
+      totals[refKey(REDMINE, issueId)] = seconds;
+    }
+    const huddleIds = (idsBySource.get(HUDDLE) ?? []).filter((id) => totals[refKey(HUDDLE, id)]);
+    // Negative where time was marked "Never send", so applied as it is.
+    for (const [ticketId, seconds] of await linkedSendAdjustment(userId, huddleIds)) {
+      const key = refKey(HUDDLE, ticketId);
+      totals[key] = Math.max(0, totals[key] + seconds);
+    }
+
+    // Your own time in Redmine that this TimeHuddle didn't send, on each issue
+    // or on the issue a ticket is linked to, as the ticket page counts it.
+    const own = await ownRedmineOnlyByIssue(userId);
+    if (own.byIssue.size) {
+      for (const issueId of issueIds) add(refKey(REDMINE, issueId), own.byIssue.get(issueId) ?? 0);
+      const huddle = (idsBySource.get(HUDDLE) ?? []).filter(isValidId);
+      const linked = huddle.length
+        ? await Tickets.find(
+            {
+              _id: { $in: huddle.map((id) => new Mongo.ObjectID(id)) },
+              'linkedIssue.source': REDMINE,
+            },
+            { fields: { linkedIssue: 1 } }
+          ).fetchAsync()
+        : [];
+      for (const ticket of linked) {
+        const { id, host } = ticket.linkedIssue;
+        if (host && host !== own.host) continue;
+        add(refKey(HUDDLE, ticket._id.toHexString()), own.byIssue.get(String(id)) ?? 0);
+      }
+    }
+    // A ticket whose time was all kept from Redmine has none to show.
+    return { totals: Object.fromEntries(Object.entries(totals).filter(([, s]) => s > 0)) };
   },
 
   /**
@@ -634,15 +801,17 @@ Meteor.methods({
     if (startNow) {
       if (isPreviousDate(date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
       const clockEventId = await requireActiveShift(userId);
-      const previous = await closeRunningSession(userId, Date.now());
+      // One time for the session closed, the one started and their updates (#959).
+      const now = Date.now();
+      const previous = await closeRunningSession(userId, now);
       const sessionId = await Timers.insertAsync({
         workItemId: entry._id.toHexString(),
         userId,
         clockEventId,
         date,
-        startTime: Date.now(),
+        startTime: now,
         endTime: null,
-        createdAt: new Date(),
+        createdAt: new Date(now),
         ...(await redmineStampFor(entry)),
       });
       const started = await Timers.findOneAsync(sessionId);
@@ -659,8 +828,13 @@ Meteor.methods({
     return { entry: toPublicEntry(entry, display), session, update, unsentRedmine };
   },
 
-  /** Start a timer for a WorkItem. Closes any open timer first. */
-  async 'timers.startSession'({ entryId, now = Date.now(), tz, discardSessionId } = {}) {
+  /**
+   * Start a timer for a WorkItem. Closes any open timer first. The time is the
+   * server's (#959), one for the session closed, the one started and their
+   * updates; a `now` older apps still send is ignored.
+   */
+  async 'timers.startSession'({ entryId, tz, discardSessionId } = {}) {
+    const now = Date.now();
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(entryId)) throw new Meteor.Error('not-found', 'WorkItem not found');
@@ -678,7 +852,7 @@ Meteor.methods({
       date: entry.date,
       startTime: now,
       endTime: null,
-      createdAt: new Date(),
+      createdAt: new Date(now),
       ...(await redmineStampFor(entry)),
     });
     const session = await Timers.findOneAsync(sessionId);
@@ -695,9 +869,12 @@ Meteor.methods({
    * Stop a running timer session, and say so in Huddle. `discardUpdate` is for
    * a stint its owner chose not to keep: the session's own "Started" update is
    * removed instead, and nothing is posted. `unsentRedmine` is what the session
-   * left to send to Redmine, if anything (see `unsentRedmineFor`).
+   * left to send to Redmine, if anything (see `unsentRedmineFor`). The time is
+   * the server's (#959), shared with the update; a `now` older apps still send
+   * is ignored.
    */
-  async 'timers.stopSession'({ sessionId, now = Date.now(), discardUpdate = false } = {}) {
+  async 'timers.stopSession'({ sessionId, discardUpdate = false } = {}) {
+    const now = Date.now();
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(sessionId)) throw new Meteor.Error('not-found', 'Session not found');
@@ -715,7 +892,7 @@ Meteor.methods({
     const updated = await Timers.findOneAsync(session._id);
     let update = null;
     if (discardUpdate === true) await discardTimerUpdate(userId, session);
-    else update = await postTimerUpdate(TimerUpdate.STOPPED, session);
+    else update = await postTimerUpdate(TimerUpdate.STOPPED, session, { at: now });
     return {
       session: toPublicSession(updated),
       update,
@@ -811,7 +988,8 @@ Meteor.methods({
         kind: 'timer',
         action: 'delete',
         targetId: entryId,
-        payload: { notifyAdmins },
+        // The ticket is named so its label can be redacted after the entry is gone (#939).
+        payload: { notifyAdmins, ...(ticket ? { ticketId: entry.ticketId } : {}) },
         label: `${ticket?.title ?? `#${entry.ticketId}`} — ${entry.date}`,
         description,
         videoUrl,
@@ -908,10 +1086,15 @@ Meteor.methods({
     const tickets = await Tickets.find({
       _id: { $in: ticketIds.map((id) => new Mongo.ObjectID(id)) },
       deleted: { $ne: true },
-    }, { fields: { title: 1 } }).fetchAsync();
+    }, { fields: { title: 1, teamId: 1 } }).fetchAsync();
+
+    // Only tickets of teams the viewer can read, the person themselves
+    // included: sharing one team doesn't show another's titles, and a member
+    // removed from a team stops seeing its titles change (#939).
+    const readable = await readableTeamIds(requesterId, tickets.map((t) => t.teamId));
 
     return {
-      items: tickets.map((t) => ({
+      items: tickets.filter((t) => readable.has(t.teamId)).map((t) => ({
         id: t._id.toHexString(),
         title: t.title,
       })),

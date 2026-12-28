@@ -3,6 +3,8 @@ import './styles.css';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
+import { installIOSKeyboardAccessory } from './lib/iosKeyboardAccessory';
+
 // Confirms the OTA bundle booted — runs first, before any other bootstrap or
 // network/chunk fetch. If the native layer doesn't hear this within
 // appReadyTimeout it rolls back to the previous bundle.
@@ -36,6 +38,12 @@ if (Capacitor.isNativePlatform()) {
       console.error('[TimeHuddle] notifyAppReady failed:', err),
     );
   }
+}
+
+// Earlier native builds can load this bundle through an OTA update.
+if (Capacitor.getPlatform() === 'ios' && Capacitor.isPluginAvailable('Keyboard')) {
+  const uninstall = installIOSKeyboardAccessory();
+  import.meta.hot?.dispose(uninstall);
 }
 
 // ─── Eager theme + brand bootstrap ───────────────────────────────────────────
@@ -76,6 +84,7 @@ _log('main.tsx evaluated');
 
 import { App as CapApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
+import { isNativeAppUrl, nativeAppSchemeReady } from './lib/nativeAppScheme';
 import React, { lazy, Suspense } from 'react';
 import { Spinner } from '@mieweb/ui';
 import { createRoot } from 'react-dom/client';
@@ -155,9 +164,12 @@ let _deepLinkToken: string | null = null;
 let _pendingOAuthJoin: { join?: string; invite?: string; orgInvite?: string } | null = null;
 
 if (Capacitor.isNativePlatform()) {
-  void CapApp.addListener('appUrlOpen', ({ url }) => {
+  void CapApp.addListener('appUrlOpen', async ({ url }) => {
+    // A cold start by a link can fire this before the app knows its own scheme.
+    await nativeAppSchemeReady;
     try {
       const parsed = new URL(url);
+      if (!isNativeAppUrl(parsed)) return;
 
       // OAuth callback: timehuddle://auth?meteor_token=...&meteor_resume=...
       if (parsed.host === 'auth') {
@@ -309,7 +321,7 @@ const App: React.FC = () => {
         if (nData) {
           notif.onclick = () => {
             window.focus();
-            markTappedNotificationRead({ notificationId: n.id, type: nData.type });
+            markTappedNotificationRead({ notificationId: n.id });
             const url = nData.url as string | undefined;
             if (url?.startsWith('/app/')) {
               // Keep the query string — it carries the deep-link target

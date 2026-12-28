@@ -82,8 +82,8 @@ export function normalizeTarget(type: unknown, target: unknown): PulseUploadTarg
 /**
  * The key of `target` for `type`: Pulse's `context.key` and the server's
  * `targetKey`. Every id is lowercased; a plan is scoped by its day, so
- * yesterday's unsent plan is never offered today; a Huddle post groups by
- * team, not by the conversation it lands in. `userId` names the library.
+ * yesterday's unsent plan is never offered today. A Huddle draft belongs
+ * to the conversation it was started in. `userId` names the library.
  * Null for a target the type doesn't take.
  */
 export function targetKeyOf(type: unknown, target: unknown, userId?: string | null): string | null {
@@ -101,7 +101,7 @@ export function targetKeyOf(type: unknown, target: unknown, userId?: string | nu
       key = `clock-plan:${t.teamId.toLowerCase()}:${t.postDate}`;
       break;
     case 'huddle':
-      key = `huddle:${t.teamId.toLowerCase()}`;
+      key = `huddle:${huddleId(t).toLowerCase()}`;
       break;
     default:
       if (!isId(userId)) return null;
@@ -117,7 +117,7 @@ export type PulsePlaceInput = (
   /** The session's team and the post's day, for the clock-out call at Send. */
   | { type: 'clock.wrapup'; clockEventId: string; teamId: string; postDate: string }
   | { type: 'clock.plan'; teamId: string; postDate: string }
-  /** The conversation the composer is in, when the team has conversations (after #871). */
+  /** The conversation open in the composer, if selected. */
   | { type: 'huddle.post'; teamId: string; conversationId?: string | null }
   | { type: 'library.video'; userId: string }
 ) & {
@@ -158,6 +158,10 @@ function targetOf(input: PulsePlaceInput): unknown {
   }
 }
 
+function huddleId({ teamId, conversationId }: { teamId: string; conversationId?: string | null }) {
+  return conversationId ? `${teamId}:${conversationId}` : teamId;
+}
+
 /** The key's suffix as the host spells it (case kept): `PulseContext.id`. */
 function idOf(input: PulsePlaceInput): string {
   switch (input.type) {
@@ -169,7 +173,7 @@ function idOf(input: PulsePlaceInput): string {
     case 'clock.plan':
       return `${input.teamId}:${input.postDate}`;
     case 'huddle.post':
-      return input.teamId;
+      return huddleId(input);
     case 'library.video':
       return input.userId;
   }

@@ -168,10 +168,11 @@ function makeTeam(resolved: Partial<Team['resolvedSettings']> = {}): Team {
     isPersonal: false,
     ticketPrefix: 'TH',
     sourcePrefixes: [],
-    settings: { requirePlanForClock: true, autoAcceptJoins: false },
+    settings: { requirePlanForClock: true, autoAcceptJoins: false, autoStartFirstTicket: false },
     resolvedSettings: {
       requirePlanForClock: { value: true, source: 'system', locked: false },
       autoAcceptJoins: off(),
+      autoStartFirstTicket: off(),
       ...resolved,
     },
     createdAt: '2026-01-01T00:00:00Z',
@@ -246,7 +247,16 @@ describe('TeamSettingsRows, Pulse', () => {
   it('shows no Pulse rows when the team carries no Pulse settings (a server that predates them)', () => {
     render(<TeamSettingsRows team={makeTeam()} />);
     expect(screen.queryByText(SETTINGS_STRINGS.teamSettings.pulseGroup)).toBeNull();
-    expect(screen.getAllByRole('switch')).toHaveLength(2);
+    for (const key of PULSE_SETTING_KEYS) {
+      expect(
+        screen.queryByRole('switch', { name: SETTINGS_STRINGS.teamSettings[key].switchLabel }),
+      ).toBeNull();
+    }
+    expect(
+      screen.getByRole('switch', {
+        name: SETTINGS_STRINGS.teamSettings.autoStartFirstTicket.switchLabel,
+      }),
+    ).toBeTruthy();
   });
 });
 

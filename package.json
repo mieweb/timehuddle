@@ -1,6 +1,6 @@
 {
   "name": "timehuddle",
-  "version": "1.2.0",
+  "version": "1.4.9",
   "private": true,
   "workspaces": [
     "packages/*"
@@ -12,6 +12,7 @@
     "start": "vite",
     "serve:dist": "node scripts/serve-frontend.mjs",
     "dev": "vite",
+    "branch": "node scripts/branch-dev.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "prune:legacy": "bash ./scripts/prune-legacy.sh --yes",
@@ -28,6 +29,7 @@
     "test:headed": "playwright test -c tests/playwright.config.ts --headed",
     "test:ui": "playwright test -c tests/playwright.config.ts --ui",
     "test:unit": "vitest run",
+    "test:packages": "npm test --workspaces --if-present",
     "test:release-scripts": "scripts/tag-release.test.sh",
     "test:e2e": "playwright test -c tests/playwright.config.ts",
     "test:e2e:headed": "playwright test -c tests/playwright.config.ts --headed",
@@ -42,6 +44,7 @@
     "dev:ios": "bash scripts/dev-ios.sh",
     "local:ios": "bash scripts/local-ios.sh",
     "testflight:ios": "CAPACITOR=1 VITE_PUBLIC_APP_URL=https://timehuddledev.os.mieweb.org vite build --mode testflight && OTA_CHANNEL=testflight npx cap sync ios && python3 scripts/patch-ios-spm.py && npx cap open ios",
+    "testflight:ios:dev": "bash scripts/testflight-dev-ios.sh",
     "prod:ios": "CAPACITOR=1 VITE_PUBLIC_APP_URL=https://huddle.os.mieweb.org vite build --mode production && OTA_CHANNEL=production npx cap sync ios && python3 scripts/patch-ios-spm.py && npx cap open ios",
     "dev:android": "bash scripts/dev-android.sh",
     "testflight:android": "CAPACITOR=1 VITE_PUBLIC_APP_URL=https://timehuddledev.os.mieweb.org vite build --mode testflight && OTA_CHANNEL=testflight npx cap sync android && npx cap open android",
@@ -60,6 +63,7 @@
     "@capacitor/device": "^8.0.3",
     "@capacitor/filesystem": "^8.1.4",
     "@capacitor/haptics": "^8.0.2",
+    "@capacitor/keyboard": "^8.0.6",
     "@capacitor/push-notifications": "^8.0.3",
     "@capacitor/share": "^8.0.1",
     "@capgo/capacitor-updater": "^8.51.3",
@@ -174,7 +178,8 @@
     },
     "@tailwindcss/typography": {
       "postcss-selector-parser": "6.1.5"
-    }
+    },
+    "tar": "^8.1.7"
   },
   "lint-staged": {
     "*.{ts,tsx,js,jsx}": [

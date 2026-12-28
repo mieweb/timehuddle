@@ -16,8 +16,8 @@ definePageFlowTests({
 definePageFlowTests({
   name: 'profile',
   path: `/app/profile/${PROFILE}`,
-  // The username renders before the feed's own media request finishes.
-  dataCalls: [/\/api\/media_listForUser/],
+  // The username renders before the Activity tab's posts finish loading.
+  dataCalls: [/\/api\/huddle_getProfilePosts/],
   ready: (page) => page.locator('main').getByText(`@${PROFILE}`),
   budgetMs: 2500,
 });
@@ -33,7 +33,7 @@ definePageFlowTests({
 definePageFlowTests({
   name: 'profile-teammate',
   path: `/app/profile/${TEAMMATE}`,
-  dataCalls: [/\/api\/users_getByUsername/, /\/api\/media_listForUser/],
+  dataCalls: [/\/api\/users_getByUsername/, /\/api\/huddle_getProfilePosts/],
   ready: (page) => page.locator('main').getByText(`@${TEAMMATE}`),
   budgetMs: 2500,
 });

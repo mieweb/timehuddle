@@ -1,5 +1,5 @@
 // Huddle feature API helpers
-import { teamApi, ticketApi, mediaApi, MEDIA_PATH_PREFIXES } from '@lib/api';
+import { teamApi, mediaApi, MEDIA_PATH_PREFIXES } from '@lib/api';
 import type { ComposerAttachment } from '@mieweb/ui/components/SuperChat';
 import type { HuddlePost } from '@lib/api';
 import { artifactPath, pulseArtifactId } from '../pulse-upload/artifact';
@@ -73,16 +73,6 @@ export function uploadedMedia(attachment: ComposerAttachment): MediaItem {
 export async function fetchTeamMembers(teamId: string): Promise<TeamMember[]> {
   const members = await teamApi.getMembers(teamId);
   return members;
-}
-
-/**
- * Fetch tickets for ticket picker
- */
-export async function fetchTeamTickets(teamId: string) {
-  if (!teamId) {
-    throw new Error('Team ID is required to fetch tickets');
-  }
-  return ticketApi.getTickets(teamId);
 }
 
 /** Fraction (0–1) of an in-flight upload, reported as bytes go out. */

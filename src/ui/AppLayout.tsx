@@ -28,6 +28,7 @@ import { Spinner, ToastProvider } from '@mieweb/ui';
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 
+import { AppPrompt } from '../features/app-prompt/AppPrompt';
 import { MediaNavProvider } from '../features/media/MediaNavContext';
 import { MEDIA_TEXT } from '../features/media/mediaStrings';
 import { PulseEmbedProvider } from '../features/pulse-embed/PulseEmbedProvider';
@@ -41,8 +42,8 @@ import { useClockDocumentTitle } from '../lib/useClockDocumentTitle';
 import { useOwnPresence } from '../lib/usePresence';
 import { useSession } from '../lib/useSession';
 import { RefreshProvider } from '../lib/RefreshContext';
+import { NotificationInboxProvider } from '../features/notifications/NotificationInboxContext';
 import { ShiftReminderProvider } from '../features/notifications/ShiftReminderContext';
-import { AppPrompt } from '../features/app-prompt/AppPrompt';
 import { FeedbackModal } from '../features/feedback/FeedbackModal';
 import { ReportIssueModal } from '../features/feedback/ReportIssueModal';
 import { AppHeader } from './AppHeader';
@@ -81,6 +82,7 @@ const NotificationsPage = lazyNamed(
   () => import('../features/notifications/NotificationsPage'),
   'NotificationsPage',
 );
+const AboutPage = lazyNamed(() => import('../features/about/AboutPage'), 'AboutPage');
 const ProfilePage = lazyNamed(() => import('../features/profile/ProfilePage'), 'ProfilePage');
 const ReleaseNotesPage = lazyNamed(
   () => import('../features/release-notes/ReleaseNotesPage'),
@@ -126,6 +128,7 @@ interface RouteConfig {
 }
 
 const ROUTES: Record<string, RouteConfig> = {
+  '/app/about': { title: 'About', component: AboutPage },
   '/app/admin/organization': { title: 'Organization Admin', component: OrganizationOverviewPage },
 
   '/app/clock': { title: 'Clock In/Out', component: ClockPage },
@@ -437,7 +440,6 @@ const AppLayoutContent: React.FC = () => {
         <CommandPalette />
         <ReportIssueModal open={reportIssueOpen} onClose={() => setReportIssueOpen(false)} />
         <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
-        <AppPrompt />
         <TicketStartProvider>
           <ShiftReminderProvider>
             <AppFeedbackContext.Provider
@@ -447,7 +449,7 @@ const AppLayoutContent: React.FC = () => {
               }}
             >
               <SidebarContext.Provider value={{ isMobileOpen, openMobile, closeMobile }}>
-                <div className="flex h-dvh overflow-hidden bg-neutral-50 font-sans text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+                <div className="app-shell flex h-dvh overflow-hidden bg-neutral-50 font-sans text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
                   {/* Mobile backdrop */}
                   {isMobileOpen &&
                     createPortal(
@@ -492,10 +494,17 @@ const AppLayoutContent: React.FC = () => {
                   <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                     <AppHeader />
                     <TopNav />
+                    {/* The phone-app strip, on a usable dashboard only (#859):
+                        not while ?team=/?org= access is pending or denied, so a
+                        no-access page doesn't use up its once-per-tab showing. */}
+                    {pathname === '/app/dashboard' && teamAccess === 'ok' && orgAccess === 'ok' && (
+                      <AppPrompt focusAfterDismiss={mainRef} />
+                    )}
                     <WhatsNewBanner />
                     <main
                       ref={mainRef}
-                      className="flex flex-1 flex-col overflow-auto app-main-scroll md:pb-0"
+                      tabIndex={-1}
+                      className="flex flex-1 flex-col overflow-auto app-main-scroll md:pb-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                     >
                       <PullToRefresh>
                         {/* TicketsPage stays mounted to preserve its state, and
@@ -575,11 +584,13 @@ export const AppLayout: React.FC = () => {
       <ToastProvider>
         <AppToasts />
         <TeamProvider>
-          <PulseEmbedProvider>
-            <MediaNavProvider>
-              <AppLayoutContent />
-            </MediaNavProvider>
-          </PulseEmbedProvider>
+          <NotificationInboxProvider>
+            <PulseEmbedProvider>
+              <MediaNavProvider>
+                <AppLayoutContent />
+              </MediaNavProvider>
+            </PulseEmbedProvider>
+          </NotificationInboxProvider>
         </TeamProvider>
       </ToastProvider>
     </RouterProvider>

@@ -10,6 +10,7 @@ import type { ConversationEntry } from '@timehuddle/ticket-sources';
 
 import type { ActivityLogItem, TicketSession } from '../../../lib/api';
 import { formatDuration, formatTime } from '../../../lib/timeUtils';
+import { receiptLine, type ReceiptLine } from '../../timers/redmineReceipt';
 import { linkActivitySentence } from '../link/ticketLinkStrings';
 
 export interface ActivityEntry {
@@ -25,6 +26,8 @@ export interface ActivityEntry {
   kind: 'event' | 'session' | 'comment' | 'time';
   /** The viewer did this, for a "My activity" filter. */
   mine?: boolean;
+  /** A session's: what of its day's time reached Redmine. */
+  receipt?: ReceiptLine;
 }
 
 function huddleEventLabel(event: ActivityLogItem): string {
@@ -56,7 +59,8 @@ export function fromHuddleEvents(events: ActivityLogItem[]): ActivityEntry[] {
 
 /**
  * The viewer's own timer sessions. A finished session reads "logged 1h 20m"
- * with its clock times; a running one reads "started a timer".
+ * with its clock times, and, when its time goes to Redmine, what of its day was
+ * sent there; a running one reads "started a timer".
  */
 export function fromSessions(sessions: TicketSession[], actorName: string): ActivityEntry[] {
   return sessions.map((session) => {
@@ -74,6 +78,7 @@ export function fromSessions(sessions: TicketSession[], actorName: string): Acti
         : `${formatTime(start)} – ${formatTime(new Date(session.endTime as number))}`,
       kind: 'session',
       mine: true,
+      ...(!running && session.redmine ? { receipt: receiptLine(session.redmine) } : {}),
     };
   });
 }

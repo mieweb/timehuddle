@@ -37,6 +37,17 @@ function renderSection(drafts: DraftSummary[], over: Partial<UnsentVideosSection
 describe('UnsentVideosSection', () => {
   afterEach(cleanup);
 
+  it('falls back to a film icon when a draft poster is unavailable', () => {
+    renderSection([
+      draftAt(PLACES.ticket, 'draft', {
+        poster: { rel: 'p.jpg', path: '/p.jpg', webUrl: 'local://p.jpg' },
+      }),
+    ]);
+    fireEvent.error(screen.getByRole('img'));
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.getByText('Draft')).toBeTruthy();
+  });
+
   it('shows each §5.2 state as its chip, and counts what is unsent', () => {
     const t = PLACES.ticket;
     renderSection([

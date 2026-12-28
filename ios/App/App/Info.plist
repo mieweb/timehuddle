@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>TimeHuddle</string>
+	<string>$(TIMEHUDDLE_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -48,6 +48,28 @@
 	<string>TimeHuddle saves a video you recorded to your photo library when you choose Save to Photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>TimeHuddle opens your photo library so you can choose a profile photo or add videos to your tickets, clock sessions and messages.</string>
+	<!-- iOS 27 won't launch an app built with its SDK unless it uses scenes.
+	     SceneDelegate (AppDelegate.swift) takes the window from Main.storyboard
+	     and passes deep links on to Capacitor. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+					<key>UISceneStoryboardFile</key>
+					<string>Main</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<!-- audio: "Audio, AirPlay, and Picture in Picture". iOS lets a video in the
 	     app float in picture in picture (and play on in the background) only
 	     with it. -->
@@ -83,10 +105,10 @@
         <array>
                 <dict>
                         <key>CFBundleURLName</key>
-                        <string>com.mieweb.timehuddle</string>
+                        <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
                         <key>CFBundleURLSchemes</key>
                         <array>
-                                <string>timehuddle</string>
+                                <string>$(TIMEHUDDLE_URL_SCHEME)</string>
                         </array>
                 </dict>
         </array>

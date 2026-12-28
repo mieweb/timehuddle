@@ -4,7 +4,7 @@
  *
  * The page is back only under the rule (usePulseEmbed's `surfacesVisible`:
  * Pulse runs on this phone, and a team has "Pulse in the app" on or Pulse
- * holds unsent videos). Otherwise `/app/media` goes to the Dashboard exactly
+ * holds unsent videos). Otherwise `/app/media` goes to the media library in Settings exactly
  * as it did while it was retired: same place, same query, no history entry.
  */
 import { useEffect, useState } from 'react';
@@ -14,12 +14,12 @@ import { usePulseEmbed, type PulseEmbed } from '../pulse-embed/usePulseEmbed';
 export const MEDIA_PATH = '/app/media';
 
 /** Where `/app/media` went while it was retired, and where it goes when the rule is false. */
-export const MEDIA_FALLBACK_PATH = '/app/dashboard';
+export const MEDIA_FALLBACK_PATH = '/app/settings';
 
-/** What the page does now: show, go to the Dashboard, or wait for Pulse's answer. */
+/** What the page does now: show, go to the media library in Settings, or wait for Pulse's answer. */
 export type MediaGate = 'render' | 'redirect' | 'wait';
 
-/** How long the page waits for Pulse's answer before it goes to the Dashboard. */
+/** How long the page waits for Pulse's answer before it goes to the media library in Settings. */
 export const MEDIA_GATE_WAIT_MS = 5_000;
 
 /**
@@ -37,9 +37,11 @@ export function mediaGate(
   return 'wait';
 }
 
-/** The Dashboard with the query the link carried (as `resolveUrl` rewrote a retired route). */
+/** The media library in Settings with the query the link carried (as `resolveUrl` rewrote a retired route). */
 export function mediaRedirectTarget(search: string): string {
-  return `${MEDIA_FALLBACK_PATH}${search}`;
+  const params = new URLSearchParams(search);
+  params.set('section', 'media');
+  return `${MEDIA_FALLBACK_PATH}?${params}`;
 }
 
 /**

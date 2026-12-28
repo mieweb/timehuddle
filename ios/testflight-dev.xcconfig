@@ -1,0 +1,12 @@
+// The identity of the "TimeHuddle Dev" TestFlight app, which runs against timecore-dev.
+//
+// Not referenced by the project, which keeps building the production app (com.mieweb.timehuddle).
+// npm run testflight:ios:dev writes these values into project.pbxproj for one archive (the
+// Xcode 27 window ignores XCODE_XCCONFIG_FILE); the DEV job of .github/workflows/testflight.yml
+// passes this file to xcodebuild through XCODE_XCCONFIG_FILE.
+//
+// The scheme must match this bundle ID's entry in NATIVE_APP_SCHEMES
+// (packages/app-links): the app looks itself up there to name the app a sign-in returns to.
+PRODUCT_BUNDLE_IDENTIFIER = com.mieweb.timehuddledev
+TIMEHUDDLE_DISPLAY_NAME = TimeHuddle Dev
+TIMEHUDDLE_URL_SCHEME = timehuddledev

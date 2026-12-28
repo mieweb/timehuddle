@@ -3,22 +3,28 @@
  * page's header, the same pair a table row carries.
  *
  * Off the board the timer reads "Add & Start", because starting one puts the
- * ticket there.
+ * ticket there. With time already logged it reads "Resume · 2h 10m" (#916):
+ * starting adds a session to that same total.
  */
 import { ButtonGroup } from '@mieweb/ui';
 import React, { useState } from 'react';
 
 import type { TicketSourceId } from '../../../lib/api';
 import { useRunningTicket } from '../../../lib/useRunningTicket';
+import { formatLoggedTime } from '../../../lib/timeUtils';
 import { useSession } from '../../../lib/useSession';
+import { TimePill } from '../../../ui/TimePill';
 import { TimerToggleButton } from '../../../ui/TimerToggleButton';
+import { useSessionPlan } from '../../clock/useSessionPlan';
 import { useTicketStart } from '../../timers/TicketStartProvider';
 import { ticketTimerText, timerLabel } from '../../timers/ticketTimerStrings';
+import { timeLogText } from '../../timers/timeLogStrings';
 import { BoardToggleButton } from '../BoardToggleButton';
 import { boardText } from '../boardStrings';
 import { ticketKey } from '../sources';
 import { useBoardActions } from '../useBoardActions';
 import { useMyBoardKeys } from '../useMyBoardKeys';
+import { todayPlanRows } from '../todayPlanRows';
 
 export interface TicketQuickActionsProps {
   sourceId: TicketSourceId;
@@ -27,6 +33,8 @@ export interface TicketQuickActionsProps {
   title?: string | null;
   /** `${sourceId}:${id}` of the issue this ticket is linked to, which also puts it on the board. */
   linkedKey?: string | null;
+  /** The viewer's own time already on the ticket, in seconds. */
+  loggedSeconds?: number;
 }
 
 export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
@@ -34,6 +42,7 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
   id,
   title,
   linkedKey = null,
+  loggedSeconds = 0,
 }) => {
   const { user } = useSession();
   const runningTicket = useRunningTicket(true);
@@ -47,6 +56,11 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
   const entryKeys = [key, linkedKey].filter((k): k is string => !!k && boardKeys.has(k));
   const onBoard = entryKeys.length > 0;
   const isTiming = runningTicket?.key === key;
+  // Its time this session, as My Board and the Clock page count it.
+  const { plan } = useSessionPlan();
+  const runningSince = isTiming
+    ? (todayPlanRows(plan, runningTicket).running?.since ?? null)
+    : null;
   // Until a read of the board has succeeded, "not on it" is not known: say
   // nothing about adding, and offer no toggle.
   const addsToBoard = boardKnown && !onBoard && !isTiming;
@@ -57,6 +71,15 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
       setBoardBusy(false),
     );
   };
+
+  const logged = formatLoggedTime(loggedSeconds);
+  const [startText, startLabel] = logged
+    ? addsToBoard
+      ? [timeLogText.addAndResume(logged), timeLogText.addAndResumeLabel(label, logged)]
+      : [timeLogText.resume(logged), timeLogText.resumeLabel(label, logged)]
+    : addsToBoard
+      ? [ticketTimerText.addAndStart, ticketTimerText.addAndStartLabel(label)]
+      : [ticketTimerText.start, ticketTimerText.startLabel(label)];
 
   const toggleTimer = () => {
     if (isTiming && runningTicket) {
@@ -78,27 +101,27 @@ export const TicketQuickActions: React.FC<TicketQuickActionsProps> = ({
         showLabel
         ariaLabel={onBoard ? boardText.removeLabel(label) : boardText.addLabel(label)}
       />
-      <TimerToggleButton
-        isRunning={isTiming}
-        isLoading={busyKey === key}
-        disabled={boardBusy}
-        onClick={toggleTimer}
-        label={
-          isTiming
-            ? ticketTimerText.stop
-            : addsToBoard
-              ? ticketTimerText.addAndStart
-              : ticketTimerText.start
-        }
-        ariaLabel={
-          isTiming
-            ? ticketTimerText.stopLabel(label)
-            : addsToBoard
-              ? ticketTimerText.addAndStartLabel(label)
-              : ticketTimerText.startLabel(label)
-        }
-        className="ticket-quick-timer shrink-0"
-      />
+      {/* Running, it reads as a running row on the Tickets list does: a small
+          pause button, then the time ticking in a green pill. */}
+      <span className="ticket-quick-timer inline-flex shrink-0 items-center gap-1">
+        <TimerToggleButton
+          isRunning={isTiming}
+          isLoading={busyKey === key}
+          disabled={boardBusy}
+          onClick={toggleTimer}
+          label={isTiming ? undefined : startText}
+          ariaLabel={isTiming ? ticketTimerText.stopLabel(label) : startLabel}
+          className={isTiming ? 'h-8 w-8 shrink-0' : 'shrink-0'}
+        />
+        {isTiming && runningSince !== null && (
+          <TimePill
+            runningSince={runningSince}
+            label={boardText.timerRunning}
+            // As tall as the buttons beside it (the library's `sm` button).
+            className="h-8 px-3 text-sm"
+          />
+        )}
+      </span>
     </ButtonGroup>
   );
 };

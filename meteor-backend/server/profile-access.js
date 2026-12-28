@@ -1,15 +1,8 @@
 /**
- * profile-access — Who may look at whose profile.
- *
- * One rule, in one place, because the profile page is not a single request:
- * `users.get` answers the page itself, `media.listForUser` fills its Feed and
- * `activity.userLog` its Activity tab. When those disagreed, an org admin
- * opening a profile from the org chart got the page with a broken Feed and an
- * unavailable Activity tab.
- *
- * The rule: your own profile, a team-mate's, or someone in an organization you
- * run. Sharing an organization is deliberately not enough on its own — every
- * account is auto-joined to one default org, so that would mean everyone.
+ * Access checks for a user's Huddle posts, media library and work event log.
+ * The viewer can be the user, a teammate, or an owner or admin of the user's
+ * organization or enterprise. Huddle additionally checks which teams'
+ * conversations the viewer can read.
  */
 import { Meteor } from 'meteor/meteor';
 import { ObjectId } from 'mongodb';

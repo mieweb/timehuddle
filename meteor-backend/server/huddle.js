@@ -1,7 +1,9 @@
 import { Meteor } from 'meteor/meteor';
 import { rawDb, isValidId } from './collections';
 import { requireIdentity } from './auth-bridge';
+import { requireProfileAccess } from './profile-access';
 import { resolveSince } from './huddle-window-core';
+import { priorSeconds } from './timer-updates-core';
 import { optionalRedmineBaseUrl } from './redmine-client';
 import { hostOf, ticketIdsForTeams } from './ticket-ids';
 import { huddleTicketLabel, ticketName } from './ticket-label';
@@ -14,7 +16,16 @@ import {
   removeMediaFile,
 } from './uploads';
 import { removeVideoArtifacts } from './pulsevault';
+import { uploadUrlsIn } from './media-library-core';
 import { discardUnreferencedInlineImages, externalizeInlineImages } from './inline-images';
+import {
+  editUpdate,
+  parseReviewedEdits,
+  postVersion,
+  reconfirmUpdate,
+  reconfirmationOut,
+  revisionsOut,
+} from './post-revisions-core';
 import { createNotification } from './notify-core';
 import { GROUP_MENTIONS, deliverScheduledPost, huddlePostUrl, notifyPostRecipients } from './huddle-delivery';
 import {
@@ -36,21 +47,15 @@ import {
   keepForPost,
   sweepDiscardedUploads,
 } from './post-attachments-core.js';
-import { ObjectId } from 'mongodb';
+import { BSON, ObjectId } from 'mongodb';
+import { conversationExists, resolvePostConversation } from './conversations';
+import { audienceFilter, audienceOf, isOpen, isOutsideAudience } from './conversations-core';
 
-/**
- * A session can hold several posts (the plan plus replies sent from the Huddle
- * inbox). Its plan/wrap-up post is the one carrying the wrap-up, else the
- * earliest — never simply the newest, which may be an inbox reply.
- */
-export const SESSION_POST_SORT = { wrapUpAt: -1, createdAt: 1 };
-
-/**
- * Narrows a session's posts to its plan/wrap-up candidates: an update posted
- * from Huddle while clocked in joins the session (so it shows in that shift)
- * but is never its plan, nor where the wrap-up goes.
- */
-export const SESSION_POST_FILTER = { sessionUpdate: { $ne: true } };
+// Where a clock session's post is found lives with the clock (clock-core), so
+// the Agenda jobs can use it without importing this module.
+import { SESSION_POST_FILTER, SESSION_POST_SORT } from './clock-core';
+import { pendingPostTime } from './clock-time-core.js';
+import { settleSessionPost } from './session-post-settle';
 
 const METEOR_BASE_URL = process.env.ROOT_URL?.replace(/\/$/, '') ?? 'http://localhost:3100';
 
@@ -72,12 +77,21 @@ Meteor.startup(async () => {
   try {
     const posts = rawDb().collection('huddlePosts');
     await posts.createIndex({ teamId: 1, createdAt: -1 });
-    await posts.createIndex({ userId: 1, createdAt: -1 });
+    await posts.createIndex({ userId: 1, createdAt: -1, _id: -1 });
+    await posts.createIndex(
+      { clockEventId: 1, createdAt: 1, _id: 1 },
+      { partialFilterExpression: { clockEventId: { $exists: true } } },
+    );
+    await rawDb().collection('teams').createIndex({ members: 1 });
     // agenda.js's overdue-delivery sweep: undelivered posts by due time.
     await posts.createIndex(
       { deliveredAt: 1, deliverAt: 1 },
       { partialFilterExpression: { deliverAt: { $exists: true } } }
     );
+    // A "Working on …" update's timer, looked up by the post (postTimer).
+    await rawDb()
+      .collection('timers')
+      .createIndex({ huddlePostId: 1 }, { partialFilterExpression: { huddlePostId: { $exists: true } } });
   } catch (error) {
     console.error('[huddle] failed to create feed indexes:', error);
   }
@@ -86,6 +100,12 @@ Meteor.startup(async () => {
     await rawDb().collection('mediaitems').createIndex({ discardAt: 1 }, { sparse: true });
   } catch (error) {
     console.error('[huddle] failed to create the upload discard index:', error);
+  }
+  try {
+    // media.list's gallery cursor: one owner's uploads, newest id first.
+    await rawDb().collection('mediaitems').createIndex({ userId: 1, _id: -1 });
+  } catch (error) {
+    console.error('[huddle] failed to create the media library index:', error);
   }
   Meteor.setInterval(() => {
     sweepUnusedUploads().catch((err) => console.error('[huddle] failed to sweep unused uploads:', err));
@@ -181,6 +201,46 @@ function requireSince(since) {
   return sinceDate;
 }
 
+// Older replies can lack sessionUpdate. A session's plan is its first eligible
+// post among the ones `visible` allows, wherever that post sits in the feed.
+async function sessionPlanPostIds(visible, sessions) {
+  if (!sessions.length) return new Set();
+  const plans = await rawDb().collection('huddlePosts').aggregate([
+    { $match: { ...visible, ...SESSION_POST_FILTER, clockEventId: { $in: sessions } } },
+    { $sort: { clockEventId: 1, createdAt: 1, _id: 1 } },
+    {
+      $group: {
+        _id: { team: { $toString: '$teamId' }, session: '$clockEventId' },
+        postId: { $first: '$_id' },
+      },
+    },
+  ]).toArray();
+  return new Set(plans.map((plan) => String(plan.postId)));
+}
+
+// A profile can span several teams and years. Page by creation time with the
+// post id breaking ties, preserving BSON types across the REST boundary.
+function profileCursorFilter(cursor) {
+  if (cursor === undefined) return {};
+  if (typeof cursor === 'string' && cursor.length <= 512) {
+    try {
+      const { createdAt, _id } = BSON.EJSON.parse(cursor);
+      if (createdAt instanceof Date && Number.isFinite(createdAt.getTime()) &&
+          (_id instanceof ObjectId || typeof _id === 'string')) {
+        // An expression compares string and ObjectId keys in BSON sort order,
+        // including when older posts used a different id type on the same date.
+        return { $or: [
+          { createdAt: { $lt: createdAt } },
+          { createdAt, $expr: { $lt: ['$_id', { $literal: _id }] } },
+        ] };
+      }
+    } catch {
+      // A malformed cursor gets the same client error over REST and DDP.
+    }
+  }
+  throw new Meteor.Error('bad-request', 'Invalid profile posts cursor');
+}
+
 /** Whether `filter` matches any post created before the window — i.e. there is more to load. */
 async function hasPostsBefore(filter, sinceDate) {
   const older = await rawDb()
@@ -270,6 +330,9 @@ async function enrichPost(post) {
   // (attachEnrichment); a single post looks up its own, none without a video.
   const videoNames = post.videoNames ?? (await videoFactsFor(postVideoIds(post)));
 
+  // The timer a "Working on …" update started (attachTimers).
+  const timer = post.timer !== undefined ? post.timer : (await attachTimers([post]))[0].timer;
+
   return {
     id,
     teamId: post.teamId,
@@ -307,6 +370,7 @@ async function enrichPost(post) {
     commentCount: post.commentCount ?? 0,
     status: post.status ?? undefined,
     postDate: post.postDate ?? undefined,
+    conversationId: post.conversationId ?? undefined,
     clockEventId: post.clockEventId ?? undefined,
     // Always a boolean: a live `changed` that left it out would keep a promoted
     // plan's stale `true` in the client cache, which merges fields.
@@ -315,12 +379,18 @@ async function enrichPost(post) {
     pendingVideos: publicVideoMarks(post.pendingVideos),
     missingVideos: publicVideoMarks(post.missingVideos),
     session,
+    // Always present: a live `changed` that left it out would keep a stale
+    // running timer in the client cache, which merges fields.
+    timer,
     wrapUpAt: post.wrapUpAt instanceof Date
       ? post.wrapUpAt.toISOString()
       : (post.wrapUpAt ? String(post.wrapUpAt) : null),
     deliverAt: post.deliverAt ? new Date(post.deliverAt).toISOString() : undefined,
     deliveredAt: post.deliveredAt ? new Date(post.deliveredAt).toISOString() : undefined,
     scheduleVersion: post.scheduleVersion ?? 0,
+    // Earlier wording and the author's confirmations after others' edits.
+    revisions: revisionsOut(post),
+    reconfirmation: reconfirmationOut(post),
     createdAt: post.createdAt instanceof Date ? post.createdAt.toISOString() : String(post.createdAt),
     updatedAt: post.updatedAt instanceof Date ? post.updatedAt.toISOString() : String(post.updatedAt ?? post.createdAt),
   };
@@ -371,6 +441,83 @@ async function attachSessions(posts) {
   return posts;
 }
 
+/** How long a timer change waits for its post to be published to a feed. */
+const PENDING_TIMER_MS = 30_000;
+
+/**
+ * A timer session as a post shows it: when it started, when it stopped (null
+ * while it runs), its logged time once stopped (which a correction may have
+ * changed), and the time its ticket already had this clock session.
+ */
+function toPostTimer(timer, prior = 0) {
+  const endTime = timer.endTime ?? null;
+  return {
+    startTime: timer.startTime,
+    endTime,
+    durationSeconds: endTime === null ? null : (timer.durationSeconds ?? null),
+    priorSeconds: prior,
+  };
+}
+
+/**
+ * For each of `timers`, its ticket's time this clock session before it began
+ * (`priorSeconds`), so a "Working on …" update for a ticket come back to
+ * continues its time. Its ticket is its work item's; a timer outside a clock
+ * session has none before it.
+ * @returns {Promise<Map<string, number>>} by timer id
+ */
+async function priorTimes(timers) {
+  const inSession = timers.filter((t) => t.clockEventId);
+  if (!inSession.length) return new Map();
+  const sessions = await rawDb()
+    .collection('timers')
+    .find(
+      { $or: inSession.map((t) => ({ userId: t.userId, clockEventId: t.clockEventId })) },
+      { projection: { userId: 1, clockEventId: 1, workItemId: 1, startTime: 1, endTime: 1, durationSeconds: 1 } },
+    )
+    .toArray();
+  const itemIds = [...new Set(sessions.map((t) => t.workItemId))].filter(isValidId);
+  const items = itemIds.length
+    ? await rawDb()
+        .collection('workitems')
+        .find({ _id: { $in: itemIds.map((id) => new ObjectId(id)) } }, { projection: { source: 1, ticketId: 1 } })
+        .toArray()
+    : [];
+  const ticketOf = new Map(items.map((item) => [item._id.toHexString(), `${item.source ?? 'huddle'}:${item.ticketId}`]));
+  const ticketKey = (t) => `${t.userId}|${t.clockEventId}|${ticketOf.get(t.workItemId) ?? t.workItemId}`;
+  const byTicket = new Map();
+  for (const t of sessions) byTicket.set(ticketKey(t), [...(byTicket.get(ticketKey(t)) ?? []), t]);
+  return new Map(
+    inSession.map((t) => [String(t._id), priorSeconds(t, byTicket.get(ticketKey(t)) ?? [])]),
+  );
+}
+
+/**
+ * The timer each "Working on …" update started, read off the timer session
+ * (`huddlePostId`, timer-updates.js) rather than copied onto the post, so the
+ * session stays the one source of its time. Scoped to the post's author.
+ * Mutates each post with a `timer`, null for a post that started none.
+ */
+async function attachTimers(posts) {
+  if (!posts.length) return posts;
+  const ids = posts.map((p) => (p._id?.toHexString ? p._id.toHexString() : String(p._id)));
+  const timers = await rawDb()
+    .collection('timers')
+    .find(
+      { huddlePostId: { $in: ids } },
+      { projection: { huddlePostId: 1, userId: 1, clockEventId: 1, workItemId: 1, startTime: 1, endTime: 1, durationSeconds: 1 } },
+    )
+    .toArray();
+  const byPost = new Map(timers.map((t) => [t.huddlePostId, t]));
+  const prior = await priorTimes(timers);
+  posts.forEach((post, i) => {
+    const timer = byPost.get(ids[i]);
+    post.timer =
+      timer && timer.userId === post.userId ? toPostTimer(timer, prior.get(String(timer._id))) : null;
+  });
+  return posts;
+}
+
 /** The ids of a post's PulseVault videos. */
 function postVideoIds(post) {
   return (post.attachments ?? []).map((att) => (att.type === 'video' ? videoIdOf(att.url) : null));
@@ -418,6 +565,7 @@ async function attachEnrichment(posts) {
     fetchPostTickets(ticketIds),
     videoFactsFor(posts.flatMap(postVideoIds)),
     attachSessions(posts),
+    attachTimers(posts),
   ]);
   const usersById = new Map(users.map((u) => [String(u._id), u]));
   for (const post of posts) {
@@ -483,9 +631,33 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
   changeStream.on('error', (err) => {
     console.error('[huddle] change stream error:', err);
   });
+  // A "Working on …" update's timer is the timer session's (attachTimers): it
+  // learns its post just after the post is written, and stops later. Either
+  // change is sent as the post's `timer`, so its time stops live.
+  const timerStream = db.collection('timers').watch(
+    [
+      {
+        $match: {
+          operationType: 'update',
+          $or: [
+            { 'updateDescription.updatedFields.huddlePostId': { $exists: true } },
+            { 'updateDescription.updatedFields.endTime': { $exists: true } },
+            { 'updateDescription.updatedFields.durationSeconds': { $exists: true } },
+          ],
+        },
+      },
+    ],
+    { fullDocument: 'updateLookup', ...(operationTime ? { startAtOperationTime: operationTime } : {}) },
+  );
+  timerStream.on('error', (err) => {
+    console.error('[huddle] timer change stream error:', err);
+  });
   this.onStop(() => {
     changeStream.close().catch(err => {
       console.error('[huddle] failed to close change stream:', err);
+    });
+    timerStream.close().catch((err) => {
+      console.error('[huddle] failed to close timer change stream:', err);
     });
   });
 
@@ -494,7 +666,9 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
   // scheduled post, from when it was actually delivered — and the caller's
   // own still-waiting post regardless of age). A hidden scheduled post is
   // the author's alone until it is delivered.
-  const inWindow = { $and: [visibleTo(this.userId), inWindowOrPending(this.userId, sinceDate)] };
+  const inWindow = {
+    $and: [visibleTo(this.userId), inWindowOrPending(this.userId, sinceDate), audienceFilter(this.userId)],
+  };
   let posts = await collection
     .find({ teamId, ...PUBLISHED, ...inWindow })
     .sort({ createdAt: -1 })
@@ -517,6 +691,10 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
   // Track which ids this subscription has sent, so a draft being published
   // (an update) is delivered as `added` rather than a no-op `changed`.
   const sentIds = new Set();
+  // A timer change for a post still being published: applied once it's sent.
+  const pendingTimers = new Map();
+  /** A stopped timer is never undone by an open snapshot of the same stint. */
+  const isNewer = (next, prev) => !prev || next.endTime !== null || prev.endTime === null;
   await attachEnrichment(posts);
   for (const post of posts) {
     const enriched = await enrichPost(post);
@@ -543,8 +721,24 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
         // Older than the window: not this subscription's to send — unless it's a
         // scheduled post delivered within it, or the caller's own still-waiting post.
         if (isOutsideWindow(change.fullDocument, sinceDate, self.userId)) return;
-        // Drafts never reach the feed; nor does someone else's undelivered hidden post.
-        if (change.fullDocument.status === 'draft' || isHiddenFrom(change.fullDocument, self.userId)) {
+        // A private post's audience is fixed when it is written, so a reader who
+        // has since left the team is still on it: membership is read again for
+        // each one, as this subscription only checked it when it started (#866).
+        let leftTeam = false;
+        if (Array.isArray(change.fullDocument.audienceIds)) {
+          const current = await getTeam(teamId);
+          leftTeam =
+            !current ||
+            !((current.members ?? []).includes(self.userId) || (current.admins ?? []).includes(self.userId));
+        }
+        // Drafts never reach the feed; nor does someone else's undelivered hidden
+        // post, nor a post in a conversation this reader isn't in (#866 R21).
+        if (
+          leftTeam ||
+          change.fullDocument.status === 'draft' ||
+          isHiddenFrom(change.fullDocument, self.userId) ||
+          isOutsideAudience(change.fullDocument, self.userId)
+        ) {
           if (sentIds.has(docId)) {
             sentIds.delete(docId);
             self.removed('huddlePosts', docId);
@@ -558,6 +752,9 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
           // Covers both fresh inserts and drafts being published.
           sentIds.add(docId);
           self.added('huddlePosts', enriched.id, enriched);
+          const timer = pendingTimers.get(docId);
+          pendingTimers.delete(docId);
+          if (timer && isNewer(timer, enriched.timer)) self.changed('huddlePosts', docId, { timer });
         }
       } else if (change.operationType === 'delete') {
         const deletedId = change.documentKey._id.toHexString();
@@ -568,6 +765,34 @@ Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
       }
     } catch (err) {
       console.error('[huddle] change stream error:', err);
+    }
+  }));
+
+  timerStream.on('change', Meteor.bindEnvironment(async (change) => {
+    try {
+      const timer = change.fullDocument;
+      const postId = timer?.huddlePostId;
+      if (!postId) return;
+      // Most changes are other teams': skip them before reading their times.
+      if (!sentIds.has(postId)) {
+        if (!isValidId(postId)) return;
+        const post = await rawDb()
+          .collection('huddlePosts')
+          .findOne({ _id: new ObjectId(postId) }, { projection: { teamId: 1 } });
+        if (!post || String(post.teamId) !== teamId) return;
+      }
+      const prior = await priorTimes([timer]);
+      const postTimer = toPostTimer(timer, prior.get(String(timer._id)));
+      if (sentIds.has(postId)) self.changed('huddlePosts', postId, { timer: postTimer });
+      else if (isNewer(postTimer, pendingTimers.get(postId))) {
+        // The stream sees every team's timers: hold one only while its post could still arrive.
+        pendingTimers.set(postId, postTimer);
+        Meteor.setTimeout(() => {
+          if (pendingTimers.get(postId) === postTimer) pendingTimers.delete(postId);
+        }, PENDING_TIMER_MS);
+      }
+    } catch (err) {
+      console.error('[huddle] timer change stream error:', err);
     }
   }));
 });
@@ -613,6 +838,27 @@ async function discardUnusedUploads(attachments, authorId) {
     await discardUnusedMedia(items);
   } catch (err) {
     console.error('[huddle] failed to clean up a post\'s unused uploads:', err);
+  }
+}
+
+/**
+ * The author's uploads a deleted post's earlier versions still showed, pasted
+ * or uploaded: an edit that took one off kept it for the history
+ * (uploadUseQueries reads `revisions.text`), so the post's delete is when it
+ * goes. Same rules as discardUnusedUploads: only the author's, only when
+ * nothing else uses them, and best-effort.
+ */
+async function discardRevisionUploads(post) {
+  try {
+    const urls = [...new Set((post.revisions ?? []).flatMap((revision) => uploadUrlsIn(revision.text)))];
+    if (urls.length === 0) return;
+    const items = await rawDb()
+      .collection('mediaitems')
+      .find({ url: { $in: urls }, userId: post.userId }, { projection: { url: 1 } })
+      .toArray();
+    await discardUnusedMedia(items);
+  } catch (err) {
+    console.error("[huddle] failed to clean up a deleted post's earlier uploads:", err);
   }
 }
 
@@ -707,6 +953,8 @@ export async function createHuddlePost(
     clockEventId,
     wrapUp,
     deliverAt,
+    conversationId: requestedConversationId,
+    onClosed = 'redirect',
     joinOpenSession = false,
     pendingVideos,
   },
@@ -742,26 +990,56 @@ export async function createHuddlePost(
   // Validate clockEventId if provided — must be the caller's own session in
   // this team, so a spoofed id can't later surface someone else's clock-in/
   // out times through the feed (enrichPost scopes its lookup the same way).
+  let session = null;
   if (clockEventId) {
     if (typeof clockEventId !== 'string' || !isValidId(clockEventId)) {
       throw new Meteor.Error('bad-request', 'Invalid clockEventId');
     }
-    const event = await rawDb()
+    session = await rawDb()
       .collection('clockevents')
       .findOne(
         { _id: toId(clockEventId), userId, teamId },
-        { projection: { _id: 1 } },
+        { projection: { startTime: 1, endTime: 1, planPending: 1, wrapUpPending: 1 } },
       );
-    if (!event) {
+    if (!session) {
       throw new Meteor.Error('forbidden', 'Clock event does not belong to you in this team');
     }
   }
+  // One server time for the whole post (#959). The plan or wrap-up a session
+  // waits for takes its clock action's time: the two are one press.
+  const now = Date.now();
+  const at = new Date(pendingPostTime(session, { wrapUp: wrapUp === true }, now) ?? now);
+  // The shift this post belongs to, if any: the one it names, or (for a post
+  // typed in Huddle) the author's open one. Its posts go to the standup open
+  // when they are posted, like every post (#957).
+  const shiftId = clockEventId || (joinOpenSession && !schedule ? await openSessionId(userId, teamId) : null);
+
+  // #866: every visible post belongs to a checked conversation. A scheduled
+  // post bound for a workday gets one when it is delivered
+  // (deliverScheduledPost), since the open workday may have changed by then.
+  let conversationId = null;
+  let audienceIds = null;
+  let conversation = null;
+  if (!schedule || requestedConversationId) {
+    conversation = await resolvePostConversation(userId, team, {
+      conversationId: requestedConversationId,
+      postDate,
+      onClosed,
+    });
+    if (!schedule || conversation.kind !== 'workday') conversationId = conversation._id.toHexString();
+    // Private to the conversation's members (R21); a workday post has none.
+    audienceIds = audienceOf(conversation);
+  }
+
   // A post written in Huddle while clocked in to this team belongs to that
   // shift, so the Session view shows it there — as an update, never its plan
-  // (SESSION_POST_FILTER). A scheduled post appears later, when the shift may
-  // be over, so it stays unlinked.
+  // (SESSION_POST_FILTER). Only in the open standup: a post aimed at a closed
+  // one, a team conversation or a direct message isn't part of the shift's day
+  // (#866, #957). A scheduled post appears later, when the shift may be over,
+  // so it stays unlinked.
+  const inOpenStandup = conversation?.kind === 'workday' && isOpen(conversation);
   const updateSessionId =
-    !clockEventId && joinOpenSession && !schedule ? await openSessionId(userId, teamId) : null;
+    !clockEventId && joinOpenSession && !schedule && inOpenStandup ? shiftId : null;
   const sessionId = clockEventId || updateSessionId;
 
   const { text, media } = await externalizeInlineImages(content.text, userId);
@@ -781,12 +1059,14 @@ export async function createHuddlePost(
     likes: [],
     commentCount: 0,
     ...(postDate ? { postDate } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(audienceIds ? { audienceIds } : {}),
     // Optionally link to a clock session (per-session gate) and/or stamp a
     // wrap-up at creation — used by the clock-out recovery path when a
     // session somehow has no plan post.
     ...(sessionId ? { clockEventId: sessionId } : {}),
     ...(updateSessionId ? { sessionUpdate: true } : {}),
-    ...(wrapUp === true ? { wrapUpAt: new Date() } : {}),
+    ...(wrapUp === true ? { wrapUpAt: at } : {}),
     // Pulse clock videos on their way to this post (pulse-clock.js).
     ...(pendingVideos?.length ? { pendingVideos } : {}),
     ...(schedule ?? {}),
@@ -795,8 +1075,9 @@ export async function createHuddlePost(
     // which is actually newer — unlike updatedAt, which delivery and
     // reschedule deliberately leave alone (neither reads as an edit).
     ...(schedule ? { scheduleVersion: 1 } : {}),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    // The same instant, so a new post never reads as edited.
+    createdAt: at,
+    updatedAt: at,
   };
   
   try {
@@ -804,6 +1085,14 @@ export async function createHuddlePost(
   } catch (err) {
     await discardMedia(media);
     throw err;
+  }
+
+  // An undo of the conversation's start (#967) may have removed it while this
+  // post was being made: withdraw the post rather than leave it in nothing.
+  if (conversationId && !(await conversationExists(conversationId))) {
+    await rawDb().collection('huddlePosts').deleteOne({ _id: doc._id });
+    await discardMedia(media);
+    throw new Meteor.Error('forbidden', 'You cannot post to that conversation');
   }
 
   if (schedule) {
@@ -826,64 +1115,38 @@ export async function createHuddlePost(
         }
       })
       .catch((err) => console.error('[huddle] post notifications failed:', err));
+    if (session) {
+      await settleSessionPost({ sessionId: session._id, userId, teamId, postId: doc._id.toHexString(), wrapUp });
+    }
   }
 
-  return { id: doc._id.toHexString(), ...(sessionId ? { clockEventId: sessionId } : {}) };
+  return {
+    id: doc._id.toHexString(),
+    ...(sessionId ? { clockEventId: sessionId } : {}),
+    // Where it went (#866), so the composer can open it: the open workday may
+    // have been made just now for this post.
+    ...(conversationId ? { conversationId } : {}),
+  };
 }
 
 /**
- * Add a wrap-up to `userId`'s post for a clock session: `line` goes under the
- * plan text and `attachment`, if any, joins its attachments. A session with no
- * post yet gets one, stamped as the wrap-up. Shared with server-side callers —
- * a Pulse wrap-up video that lands on its own, or one on its way
- * (`pendingVideo`, pulse-clock.js). Returns the post's id.
+ * Post a wrap-up for `userId`'s clock session as its own post: `line` and
+ * `attachment`, stamped as the session's wrap-up. A text wrap-up from the Clock
+ * page updates the plan post instead; a video is its own post. Shared with
+ * server-side callers — a Pulse wrap-up video that lands on its own, which
+ * checks first that it isn't posted already.
  */
 export async function appendWrapUp(userId, { teamId, clockEventId, postDate, line, attachment, pendingVideo }) {
-  await requireTeamMember(userId, teamId);
-  const posts = rawDb().collection('huddlePosts');
-  // Legacy posts carry the team id as an ObjectId; the feed matches both forms, so this does too.
-  const sessionPost = await posts.findOne(
-    {
-      teamId: { $in: [teamId, toId(teamId)] },
-      userId,
-      clockEventId,
-      ...PUBLISHED,
-      ...SESSION_POST_FILTER,
-    },
-    { sort: SESSION_POST_SORT },
-  );
-  if (!sessionPost) {
-    const created = await createHuddlePost(userId, {
-      teamId,
-      content: { text: line, mentions: [] },
-      attachments: attachment ? [attachment] : [],
-      postDate,
-      clockEventId,
-      wrapUp: true,
-      pendingVideos: pendingVideo ? [pendingVideo] : undefined,
-    });
-    return created.id;
-  }
-  // Appended to the post as stored at write time (an update pipeline), so an
-  // edit to the plan made meanwhile isn't overwritten. `$literal`: text
-  // starting with `$` would otherwise read as a field path.
-  const text = { $ifNull: ['$content.text', ''] };
-  await posts.updateOne({ _id: sessionPost._id }, [
-    {
-      $set: {
-        'content.text': {
-          $cond: [{ $eq: [text, ''] }, { $literal: line }, { $concat: [text, '\n\n', { $literal: line }] }],
-        },
-        attachments: { $concatArrays: [{ $ifNull: ['$attachments', []] }, { $literal: attachment ? [attachment] : [] }] },
-        ...(pendingVideo
-          ? { pendingVideos: { $concatArrays: [{ $ifNull: ['$pendingVideos', []] }, [{ $literal: pendingVideo }]] } }
-          : {}),
-        wrapUpAt: '$$NOW',
-        updatedAt: '$$NOW',
-      },
-    },
-  ]);
-  return sessionPost._id.toHexString?.() ?? String(sessionPost._id);
+  const created = await createHuddlePost(userId, {
+    teamId,
+    content: { text: line, mentions: [] },
+    attachments: attachment ? [attachment] : [],
+    pendingVideos: pendingVideo ? [pendingVideo] : undefined,
+    postDate,
+    clockEventId,
+    wrapUp: true,
+  });
+  return created.id;
 }
 
 /**
@@ -908,6 +1171,37 @@ async function requireOwnScheduledPost(userId, postId) {
 }
 
 Meteor.methods({
+  async 'huddle.getLinkedPost'({ teamId, postId } = {}) {
+    const { userId } = await requireIdentity(this);
+    if (typeof teamId !== 'string' || !teamId || typeof postId !== 'string' || !postId) {
+      return { post: null };
+    }
+    const team = await getTeam(teamId);
+    if (!team?.members?.includes(userId)) return { post: null };
+    const teamIds = { $in: [teamId, toId(teamId)] };
+    const visible = {
+      teamId: teamIds,
+      ...PUBLISHED,
+      ...(team.isPersonal ? { userId } : {}),
+      $and: [visibleTo(userId), audienceFilter(userId)],
+    };
+    const post = await rawDb().collection('huddlePosts').findOne({
+      _id: { $in: [postId, toId(postId)] },
+      ...visible,
+    });
+    if (!post) return { post: null };
+    // Huddle labels a session's earliest eligible post the plan; this post may
+    // be shown without the rest of its session.
+    const eligible = post.clockEventId && !post.sessionUpdate;
+    const planIds = await sessionPlanPostIds(visible, eligible ? [post.clockEventId] : []);
+    return {
+      post: {
+        ...(await enrichPost({ ...post, teamId })),
+        isSessionPlan: planIds.has(String(post._id)),
+      },
+    };
+  },
+
   async 'huddle.getPosts'({ teamId, since, withPosts = true }) {
     // requireIdentity, not this.userId: this is the REST feed refresh the
     // composer runs right after creating a post (huddle.createPost is REST for
@@ -935,7 +1229,7 @@ Meteor.methods({
     const filter = {
       teamId: { $in: [teamId, toId(teamId)] },
       ...PUBLISHED,
-      ...visibleTo(identity.userId),
+      $and: [visibleTo(identity.userId), audienceFilter(identity.userId)],
     };
     // `withPosts: false` answers only `hasMore` — for a client already receiving
     // the window's posts from the huddlePosts.byTeam subscription.
@@ -946,7 +1240,11 @@ Meteor.methods({
       .find({
         teamId: { $in: [teamId, toId(teamId)] },
         ...PUBLISHED,
-        $and: [visibleTo(identity.userId), inWindowOrPending(identity.userId, sinceDate)],
+        $and: [
+          visibleTo(identity.userId),
+          inWindowOrPending(identity.userId, sinceDate),
+          audienceFilter(identity.userId),
+        ],
       })
       .sort({ createdAt: -1 })
       .toArray();
@@ -992,7 +1290,80 @@ Meteor.methods({
     return { posts: enriched, hasMore };
   },
 
-  async 'huddle.createPost'({ teamId, content, ticketIds, ticketId, attachments, postDate, clockEventId, wrapUp, draft, deliverAt }) {
+  async 'huddle.getProfilePosts'({ userId, cursor } = {}) {
+    const { userId: viewerId } = await requireIdentity(this);
+    if (typeof userId !== 'string' || !userId) {
+      throw new Meteor.Error('bad-request', 'userId is required');
+    }
+    const before = profileCursorFilter(cursor);
+    await requireProfileAccess(viewerId, userId);
+
+    // The Huddle page opens a team only after the viewer has joined it.
+    const teamScope = { members: viewerId };
+    if (userId !== viewerId) teamScope.isPersonal = { $ne: true };
+    const teams = await rawDb().collection('teams')
+      .find(teamScope, { projection: { name: 1, isPersonal: 1 } }).toArray();
+    const teamsById = new Map(teams.map((team) => [String(team._id), team]));
+    // Team references on legacy posts can be ObjectIds instead of strings.
+    const teamIds = [...teamsById.keys()].flatMap((id) =>
+      /^[a-f0-9]{24}$/i.test(id) ? [id, toId(id)] : [id],
+    );
+    const limit = 20;
+    const collection = rawDb().collection('huddlePosts');
+    const visiblePosts = {
+      userId,
+      teamId: { $in: teamIds },
+      ...PUBLISHED,
+      $and: [visibleTo(viewerId), audienceFilter(viewerId)],
+    };
+    const docs = await collection
+      .find(
+        { ...visiblePosts, ...before },
+        { projection: {
+          teamId: 1, userId: 1, content: 1, ticketIds: 1, ticketId: 1, createdAt: 1,
+          'attachments.mediaId': 1, 'attachments.url': 1, 'attachments.type': 1, 'attachments.filename': 1,
+          clockEventId: 1, sessionUpdate: 1, wrapUpAt: 1, deliverAt: 1, deliveredAt: 1,
+        } },
+      )
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .toArray();
+    const page = docs.slice(0, limit);
+    const last = page.at(-1);
+    const nextCursor = docs.length > limit
+      ? BSON.EJSON.stringify({ createdAt: last.createdAt, _id: last._id })
+      : null;
+    // Including when the plan is on another page.
+    const candidates = page.filter((post) => post.clockEventId && !post.sessionUpdate);
+    const planIds = await sessionPlanPostIds(
+      visiblePosts,
+      [...new Set(candidates.map((post) => post.clockEventId))],
+    );
+    const posts = page.map((post) => {
+      const teamId = String(post.teamId);
+      const team = teamsById.get(teamId);
+      return {
+        id: String(post._id),
+        userId: post.userId,
+        teamId,
+        teamName: team.name,
+        isPersonal: team.isPersonal === true,
+        content: post.content ?? { text: '', mentions: [] },
+        attachments: post.attachments ?? [],
+        ticketCount: post.ticketIds?.length ?? (post.ticketId ? 1 : 0),
+        createdAt: new Date(post.createdAt).toISOString(),
+        clockEventId: post.clockEventId,
+        sessionUpdate: post.sessionUpdate === true,
+        isSessionPlan: planIds.has(String(post._id)),
+        wrapUpAt: post.wrapUpAt ? new Date(post.wrapUpAt).toISOString() : undefined,
+        deliverAt: post.deliverAt ? new Date(post.deliverAt).toISOString() : undefined,
+        deliveredAt: post.deliveredAt ? new Date(post.deliveredAt).toISOString() : undefined,
+      };
+    });
+    return { posts, nextCursor };
+  },
+
+  async 'huddle.createPost'({ teamId, content, ticketIds, ticketId, attachments, postDate, clockEventId, wrapUp, draft, deliverAt, conversationId }) {
     // requireIdentity: reachable via wormhole REST (bearer) and DDP alike.
     // REST matters on mobile — WKWebView tears down the DDP socket whenever the
     // app is backgrounded (e.g. to record a Pulse video), so a DDP-only write
@@ -1014,6 +1385,10 @@ Meteor.methods({
       clockEventId,
       wrapUp,
       deliverAt,
+      conversationId,
+      // The composer keeps its draft and says why when the workday it showed
+      // has closed meanwhile (#866 R5), rather than posting somewhere else.
+      onClosed: 'refuse',
       joinOpenSession: true,
     });
   },
@@ -1094,7 +1469,7 @@ Meteor.methods({
     return { id: postId };
   },
   
-  async 'huddle.updatePost'({ postId, content, wrapUp, attachments, ticketIds, ticketId }) {
+  async 'huddle.updatePost'({ postId, content, wrapUp, attachments, ticketIds, ticketId, reconfirmEdits }) {
     // requireIdentity: reachable via wormhole REST (bearer) and DDP alike.
     const identity = await requireIdentity(this);
     if (!postId || !isValidId(postId)) {
@@ -1131,6 +1506,15 @@ Meteor.methods({
 
     const groupMentions = validGroupMentions(content.groupMentions);
 
+    // Versions of earlier posts the author had in view when they began this
+    // edit: saving the reply confirms it against them. Only the author can
+    // confirm their own reply; an admin's edit just clears a stale one.
+    const reviewedEdits =
+      reconfirmEdits === undefined ? [] : parseReviewedEdits(reconfirmEdits, isValidId);
+    if (!reviewedEdits) {
+      throw new Meteor.Error('bad-request', 'Invalid reconfirmEdits');
+    }
+
     // Omitted keeps the post's tickets; `[]` (or a legacy `ticketId: null`) clears them.
     const postTicketIds = resolveTicketIds({ ticketIds, ticketId });
     await requireTeamTickets(postTicketIds, post.teamId);
@@ -1145,11 +1529,15 @@ Meteor.methods({
     // An upload or image a post dropped, waiting to be deleted, stays for this text.
     await keepReferencedUploads([text]);
     let replacedPost;
+    // One server time for the edit (#959).
+    const editedAt = new Date();
     try {
       replacedPost = await rawDb().collection('huddlePosts').findOneAndUpdate(
         { _id: toId(postId) },
-        {
-          $set: {
+        // The outgoing text joins the post's revisions in this same write.
+        editUpdate({
+          text,
+          set: {
             content: {
               text,
               mentions: content.mentions ?? [],
@@ -1159,10 +1547,16 @@ Meteor.methods({
             // plan-first clock flow (which omits them) leaves them untouched.
             ...(postAttachments !== undefined ? { attachments: postAttachments } : {}),
             ...(postTicketIds !== undefined ? { ticketIds: postTicketIds } : {}),
-            ...(wrapUp === true ? { wrapUpAt: new Date() } : {}),
-            updatedAt: new Date(),
+            ...(wrapUp === true ? { wrapUpAt: editedAt } : {}),
           },
-        },
+          editedAt,
+          // The editor sends attachments and tickets only when they change.
+          metadataChanged:
+            postAttachments !== undefined || postTicketIds !== undefined || wrapUp === true,
+          // Only the author can confirm their own post; an admin's edit just
+          // clears a confirmation it made stale.
+          reconfirmEdits: post.userId === identity.userId ? reviewedEdits : [],
+        }),
         { returnDocument: 'before' },
       );
     } catch (err) {
@@ -1183,6 +1577,62 @@ Meteor.methods({
       );
     }
 
+    return { id: postId };
+  },
+
+  /**
+   * The author confirms their post still stands after earlier posts in its
+   * conversation were edited. `replyVersion` is the version they confirm (the
+   * post's edit time, or its send time if unedited); `edits` are the versions
+   * of the earlier posts they reviewed. Doesn't touch `updatedAt`: the post's
+   * wording is unchanged, so it must not read as edited.
+   */
+  async 'huddle.reconfirmPost'({ postId, replyVersion, edits }) {
+    const identity = await requireIdentity(this);
+    if (!postId || !isValidId(postId)) {
+      throw new Meteor.Error('bad-request', 'Invalid postId');
+    }
+    const version = typeof replyVersion === 'string' ? new Date(replyVersion) : null;
+    const reviewed = parseReviewedEdits(edits, isValidId);
+    if (!version || Number.isNaN(version.getTime()) || !reviewed?.length) {
+      throw new Meteor.Error('bad-request', 'replyVersion and edits are required');
+    }
+
+    const posts = rawDb().collection('huddlePosts');
+    const post = await posts.findOne(
+      { _id: toId(postId) },
+      { projection: { userId: 1, teamId: 1, createdAt: 1, updatedAt: 1, wrapUpAt: 1, deliverAt: 1, deliveredAt: 1 } },
+    );
+    if (!post) {
+      throw new Meteor.Error('not-found', 'Post not found');
+    }
+    if (post.userId !== identity.userId) {
+      throw new Meteor.Error('forbidden', 'Only the author can reconfirm a post');
+    }
+    // A request for a version the post has since moved past (an edit from
+    // another tab) must not replace that version's own confirmation.
+    const stale = () =>
+      new Meteor.Error('conflict', 'This post changed since you reviewed it. Review it again.');
+    if (postVersion(post).getTime() !== version.getTime()) throw stale();
+    // Only posts of the reply's own team can be the ones it was reviewed
+    // against. Legacy posts store teamId as an ObjectId: match both forms.
+    const teamId = String(post.teamId);
+    const reviewedIds = [...new Set(reviewed.map((edit) => edit.messageId))];
+    const sameTeam = await posts.countDocuments({
+      _id: { $in: reviewedIds.map(toId) },
+      teamId: { $in: [teamId, toId(teamId)] },
+    });
+    if (sameTeam !== reviewedIds.length) {
+      throw new Meteor.Error('bad-request', 'Reviewed posts must be in the same team');
+    }
+
+    // Written only if the post is still at the version just checked, merged
+    // with any confirmation of the same version (reconfirmUpdate).
+    const { matchedCount } = await posts.updateOne(
+      { _id: post._id, updatedAt: post.updatedAt ?? null, deliveredAt: post.deliveredAt ?? null },
+      reconfirmUpdate({ replyVersion: version, time: new Date(), edits: reviewed }),
+    );
+    if (matchedCount === 0) throw stale();
     return { id: postId };
   },
 
@@ -1265,8 +1715,14 @@ Meteor.methods({
       .findOneAndDelete({ _id: toId(postId) });
     if (deletedPost) {
       await rawDb().collection('inlineImageBackups').deleteOne({ _id: deletedPost._id });
-      await discardUnreferencedInlineImages(deletedPost.content?.text);
+      // Pasted images in any version, whoever pasted them (an admin's edit
+      // stores its pastes as the admin's), then the author's other uploads
+      // only its earlier versions still showed.
+      await discardUnreferencedInlineImages(
+        [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
+      );
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
+      await discardRevisionUploads(deletedPost);
       if (isAwaitingDelivery(deletedPost)) {
         // Best-effort: the post is already gone either way — a stale job
         // will simply find no post to publish and no-op.
@@ -1307,16 +1763,18 @@ Meteor.methods({
     const likes = post.likes ?? [];
     const hasLiked = likes.includes(this.userId);
     
+    // Not updatedAt: it is the post's edit version (post-revisions-core), and a
+    // like changes no wording.
     let result;
     if (hasLiked) {
       result = await rawDb().collection('huddlePosts').updateOne(
         { _id: toId(postId) },
-        { $pull: { likes: this.userId }, $set: { updatedAt: new Date() } }
+        { $pull: { likes: this.userId } }
       );
     } else {
       result = await rawDb().collection('huddlePosts').updateOne(
         { _id: toId(postId) },
-        { $addToSet: { likes: this.userId }, $set: { updatedAt: new Date() } }
+        { $addToSet: { likes: this.userId } }
       );
     }
     
@@ -1363,22 +1821,25 @@ Meteor.methods({
       throw new Meteor.Error('forbidden', 'This post is still scheduled and cannot be commented on yet');
     }
 
+    // One server time for the comment (#959), so it never reads as edited.
+    const commentedAt = new Date();
     const commentDoc = {
       _id: new ObjectId(),
       postId,
       userId: this.userId,
       content: text,
       mentions: mentions ?? [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: commentedAt,
+      updatedAt: commentedAt,
     };
     
     await rawDb().collection('huddleComments').insertOne(commentDoc);
     
-    // Increment comment count on post
+    // Increment comment count on post. Not updatedAt: it is the post's edit
+    // version (post-revisions-core), and a comment changes no wording.
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(postId) },
-      { $inc: { commentCount: 1 }, $set: { updatedAt: new Date() } }
+      { $inc: { commentCount: 1 } }
     );
     
     // Send notifications
@@ -1492,10 +1953,10 @@ Meteor.methods({
     // Delete the comment
     await rawDb().collection('huddleComments').deleteOne({ _id: toId(commentId) });
     
-    // Decrement comment count on post
+    // Decrement comment count on post (not updatedAt, as in addComment).
     await rawDb().collection('huddlePosts').updateOne(
       { _id: toId(comment.postId) },
-      { $inc: { commentCount: -1 }, $set: { updatedAt: new Date() } }
+      { $inc: { commentCount: -1 } }
     );
     
     return 'ok';
@@ -1504,9 +1965,21 @@ Meteor.methods({
   async 'huddle.getPostsByTicket'({ ticketId } = {}) {
     const identity = await requireIdentity(this);
     if (!ticketId) throw new Meteor.Error('bad-request', 'ticketId is required');
+    // Only teams the caller is on now: a post's audience is fixed when it is
+    // written, so someone who has left a team must not read its private posts.
+    const teams = await rawDb()
+      .collection('teams')
+      .find({ $or: [{ members: identity.userId }, { admins: identity.userId }] }, { projection: { _id: 1 } })
+      .toArray();
+    const teamIds = teams.flatMap((t) => [String(t._id), toId(String(t._id))]);
     const posts = await rawDb()
       .collection('huddlePosts')
-      .find({ ticketIds: ticketId, ...PUBLISHED, ...visibleTo(identity.userId) })
+      .find({
+        ticketIds: ticketId,
+        teamId: { $in: teamIds },
+        ...PUBLISHED,
+        $and: [visibleTo(identity.userId), audienceFilter(identity.userId)],
+      })
       .sort({ createdAt: -1 })
       .toArray();
     const enriched = await Promise.all(posts.map(enrichPost));

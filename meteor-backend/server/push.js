@@ -21,6 +21,7 @@ import apn from '@parse/node-apn';
 import { initializeApp, getApps, cert } from 'firebase-admin';
 import { getMessaging } from 'firebase-admin/lib/messaging';
 import { rawDb } from './collections';
+import { createKeyedQueue } from './keyed-queue-core';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -31,12 +32,19 @@ function deviceTokens() {
   return rawDb().collection('devicetokens');
 }
 
+/** What the app icon badge shows: the user's unread notifications. */
+export function unreadTotal(userId) {
+  return rawDb().collection('notifications').countDocuments({ userId, read: { $ne: true } });
+}
+
 // ─── APNs init ────────────────────────────────────────────────────────────────
 
-let apnsProvider = null;
+// One provider per Apple environment: TestFlight and App Store builds hold production tokens,
+// builds run from Xcode sandbox ones, and one server (timecore-dev) gets both.
+const apnsProviders = new Map();
 
-function ensureApns() {
-  if (apnsProvider) return apnsProvider;
+function apnsProvider(production) {
+  if (apnsProviders.has(production)) return apnsProviders.get(production);
   const key = process.env.APNS_KEY;
   const keyId = process.env.APNS_KEY_ID;
   const teamId = process.env.APNS_TEAM_ID;
@@ -45,17 +53,22 @@ function ensureApns() {
     return null;
   }
   try {
-    const isProduction = process.env.APNS_PRODUCTION === 'true';
-    apnsProvider = new apn.Provider({
+    const provider = new apn.Provider({
       token: { key: Buffer.from(key, 'base64').toString('utf8'), keyId, teamId },
-      production: isProduction,
+      production,
     });
-    console.log(`[push] APNs provider initialized ok (environment: ${isProduction ? 'PRODUCTION' : 'SANDBOX'}, APNS_PRODUCTION=${process.env.APNS_PRODUCTION})`);
-    return apnsProvider;
+    apnsProviders.set(production, provider);
+    console.log(`[push] APNs provider initialized ok (environment: ${production ? 'PRODUCTION' : 'SANDBOX'})`);
+    return provider;
   } catch (err) {
     console.warn('[push] APNs init failed:', err.message);
     return null;
   }
+}
+
+/** The environment tried first: the one APNS_PRODUCTION names. */
+function prefersProduction() {
+  return process.env.APNS_PRODUCTION === 'true';
 }
 
 // ─── FCM init ────────────────────────────────────────────────────────────────
@@ -118,7 +131,13 @@ async function sendFcm(userId, token, payload) {
     await getMessaging().send({
       token,
       notification: { title: payload.title, body: payload.body },
-      android: { notification: { sound: 'default', ...(payload.tag ? { tag: payload.tag } : {}) } },
+      android: {
+        notification: {
+          sound: 'default',
+          notificationCount: payload.badge,
+          ...(payload.tag ? { tag: payload.tag } : {}),
+        },
+      },
       data: payload.data
         ? Object.fromEntries(Object.entries(payload.data).map(([k, v]) => [k, String(v)]))
         : undefined,
@@ -137,41 +156,92 @@ async function sendFcm(userId, token, payload) {
   }
 }
 
-async function sendApns(provider, userId, token, payload) {
-  if (!provider) {
-    console.warn('[push] APNs provider not available — skipping');
-    return;
-  }
-  const bundleId = process.env.APNS_BUNDLE_ID;
-  if (!bundleId) {
+/**
+ * Sends `note` to one iOS token, to the app the token belongs to (tokens from builds that don't
+ * say go to APNS_BUNDLE_ID). Tries the environment APNS_PRODUCTION names, then the other when
+ * Apple answers that the token isn't from there; a token both refuse is dropped.
+ */
+async function sendApnsNote(userId, entry, note) {
+  const topic = entry.appId || process.env.APNS_BUNDLE_ID;
+  if (!topic) {
     console.warn('[push] APNS_BUNDLE_ID not set — skipping');
     return;
   }
+  note.topic = topic;
+  const first = prefersProduction();
+  let reason = 'unknown';
+  for (const production of [first, !first]) {
+    const provider = apnsProvider(production);
+    if (!provider) return;
+    const result = await provider.send(note, entry.token);
+    if (result.failed.length === 0) {
+      console.log(`[push] APNs sent ok to ${topic} (${production ? 'production' : 'sandbox'})`);
+      return;
+    }
+    reason = result.failed[0]?.response?.reason ?? result.failed[0]?.error?.message ?? 'unknown';
+    if (reason !== 'BadDeviceToken') break;
+  }
+  console.error(`[push] APNs failed reason=${reason} topic=${topic} token=${entry.token.slice(0, 16)}…`);
+  if (reason === 'BadDeviceToken' || reason === 'Unregistered') {
+    await removeDeviceToken(userId, entry.token);
+    console.log('[push] removed stale APNs token');
+  }
+}
+
+async function sendApns(userId, entry, payload) {
   const note = new apn.Notification();
-  note.topic = bundleId;
   note.alert = { title: payload.title, body: payload.body };
   note.sound = 'default';
-  note.badge = 1;
+  note.badge = payload.badge;
   if (payload.tag) note.collapseId = payload.tag.slice(0, 64);
   if (payload.data) note.payload = payload.data;
-
   try {
-    console.log(`[push] sending APNs to token ${token.slice(0, 16)}…`);
-    const result = await provider.send(note, token);
-    if (result.failed.length > 0) {
-      const failure = result.failed[0];
-      const reason = failure?.response?.reason ?? 'unknown';
-      console.error(`[push] APNs failed reason=${reason} token=${token.slice(0, 16)}…`);
-      if (reason === 'BadDeviceToken' || reason === 'Unregistered') {
-        await removeDeviceToken(userId, token);
-        console.log('[push] removed stale APNs token');
-      }
-    } else {
-      console.log('[push] APNs sent ok');
-    }
+    console.log(`[push] sending APNs to token ${entry.token.slice(0, 16)}…`);
+    await sendApnsNote(userId, entry, note);
   } catch (err) {
     console.error('[push] APNs send error:', err.message);
   }
+}
+
+// Badge sends of one user run one after another, each counting only once the one before has
+// gone out. Two run together could count 1 then 0, and arrive 0 then 1: a badge left at 1.
+const inOrderForUser = createKeyedQueue();
+
+/**
+ * Set the app icon badge on the user's iPhones without showing anything: an
+ * APNs push with only a badge. Best-effort, never throws, and a no-op without
+ * APNs or an iOS device (Android keeps its count from the next push).
+ */
+export async function syncBadge(userId) {
+  try {
+    await inOrderForUser(userId, async () => {
+      const doc = await deviceTokens().findOne({ userId });
+      const iosTokens = (doc?.tokens ?? []).filter((t) => t.platform === 'ios');
+      if (iosTokens.length === 0 || !apnsProvider(prefersProduction())) return;
+      const badge = await unreadTotal(userId);
+      await Promise.allSettled(
+        iosTokens.map((entry) => {
+          const note = new apn.Notification();
+          note.badge = badge;
+          return sendApnsNote(userId, entry, note);
+        })
+      );
+    });
+  } catch (err) {
+    console.error('[push] syncBadge failed:', err.message);
+  }
+}
+
+/**
+ * Deletes notifications, then refreshes the app icon badge of everyone who lost an unread
+ * one — a deleted unread row leaves the count just as a read one does.
+ */
+export async function deleteNotifications(filter) {
+  const collection = rawDb().collection('notifications');
+  const affected = await collection.distinct('userId', { ...filter, read: { $ne: true } });
+  const result = await collection.deleteMany(filter);
+  affected.forEach((userId) => syncBadge(userId));
+  return result;
 }
 
 async function sendWebPush(sub, payloadStr) {
@@ -209,7 +279,6 @@ async function sendWebPush(sub, payloadStr) {
  */
 export async function sendToUser(userId, payload, devices = { desktop: true, phone: true }) {
   ensureVapid();
-  const provider = ensureApns();
 
   const [deviceDoc, webSubs] = await Promise.all([
     devices.phone ? deviceTokens().findOne({ userId }) : null,
@@ -223,13 +292,24 @@ export async function sendToUser(userId, payload, devices = { desktop: true, pho
   );
   if (totalTargets === 0) return;
 
+  // Counted after the notification was stored, so the badge includes it, and in order with the
+  // user's other badge sends so an older count cannot arrive last.
   const tasks = [];
-  for (const entry of tokens) {
-    if (entry.platform === 'ios') {
-      tasks.push(sendApns(provider, userId, entry.token, payload));
-    } else if (entry.platform === 'android') {
-      tasks.push(sendFcm(userId, entry.token, payload));
-    }
+  if (tokens.length > 0) {
+    tasks.push(
+      inOrderForUser(userId, async () => {
+        const nativePayload = { ...payload, badge: await unreadTotal(userId) };
+        await Promise.allSettled(
+          tokens.flatMap((entry) =>
+            entry.platform === 'ios'
+              ? [sendApns(userId, entry, nativePayload)]
+              : entry.platform === 'android'
+                ? [sendFcm(userId, entry.token, nativePayload)]
+                : []
+          )
+        );
+      })
+    );
   }
 
   const payloadStr = JSON.stringify({

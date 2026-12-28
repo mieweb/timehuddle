@@ -34,6 +34,7 @@ import {
   isRedmineBudgetExhausted,
   isRedmineTimeout,
   listIssuesByIds,
+  listOwnTimeEntries,
   customRedmineUrlAllowed,
   linkedRedmineBaseUrl,
   normalizeRedmineUrl,
@@ -53,8 +54,17 @@ import {
   getActivitiesForUser,
   pickDefaultActivity,
 } from './redmine-activities';
-import { billableByIssue, isBillableLookupIncomplete, sameBillable } from './redmine-billable';
-import { bustUserCaches } from './redmine-cache';
+import {
+  billableByIssue,
+  hasValue,
+  isAllowedBillable,
+  isBillableLookupIncomplete,
+  isBillableValue,
+  sameBillable,
+  withCopiedChoices,
+} from './redmine-billable';
+import { billableDefinition, forgetBillableReads } from './redmine-billable-field';
+import { bustUserCaches, createUserTtlCache } from './redmine-cache';
 import { createRateLimiter } from './rate-limit';
 import { removeUserIssuePrefs } from './redmine-prefs';
 import {
@@ -64,8 +74,15 @@ import {
   PUSH_COMMENT,
   sendableForTicketDay,
   unsentTotals,
+  owedDaySeconds,
 } from './redmine-time-entries';
-import { flagEntry, pushLedgerFor, recordDiscard, recordEntry } from './redmine-time-sync';
+import {
+  flagEntry,
+  pushedEntryIdsFor,
+  pushLedgerFor,
+  recordDiscard,
+  recordEntry,
+} from './redmine-time-sync';
 import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
 import { REDMINE, normalizeSource } from './ticket-refs';
@@ -291,7 +308,7 @@ const objectIds = (ids) => [...new Set(ids.filter(isObjectIdHex))].map((id) => n
  * latest session ran in. A day with no shift on record, or a server with no
  * rounding, is left out and goes exact.
  */
-async function roundingStepsFor(totals, account) {
+export async function roundingStepsFor(totals, account) {
   const host = hostOf(account.baseUrl);
   const shiftIds = objectIds(totals.map((total) => total.clockEventId));
   if (!host || !shiftIds.length) return new Map();
@@ -324,6 +341,163 @@ async function roundingStepsFor(totals, account) {
     if (step) steps.set(ticketDayKey(total.ticketId, total.date), step);
   }
   return steps;
+}
+
+/**
+ * Each Redmine issue's logged time as it goes to Redmine, in seconds by issue
+ * id: every day's total, linked time included, less what was marked "Never
+ * send", rounded up to the step its organization set for the user's server, as
+ * a send rounds it. A day with no rounding counts as it is. Only issues in
+ * `issueIds` are returned.
+ */
+export async function roundedIssueSeconds(userId, issueIds) {
+  const account = await findRedmineAccount(userId);
+  if (!account || !issueIds.length) return new Map();
+  const wanted = new Set(issueIds.map(String));
+  const totals = (
+    await redmineTicketDaysFor(userId, { includeLinked: onDefaultRedmine(account) })
+  ).filter((total) => wanted.has(String(total.ticketId)));
+  const [steps, ledger] = await Promise.all([
+    roundingStepsFor(totals, account),
+    pushLedgerFor(userId),
+  ]);
+  const byIssue = new Map();
+  for (const total of totals) {
+    const key = ticketDayKey(total.ticketId, total.date);
+    const discarded = ledger.get(key)?.discardedSeconds ?? 0;
+    const seconds = owedDaySeconds(total.seconds, discarded, steps.get(key));
+    byIssue.set(String(total.ticketId), (byIssue.get(String(total.ticketId)) ?? 0) + seconds);
+  }
+  return byIssue;
+}
+
+/**
+ * How much a send changes TimeHuddle tickets' logged time, in seconds by ticket
+ * id: the part of each day that went to a linked Redmine issue counts as that
+ * issue gets it, less what was marked "Never send" and rounded up to the step
+ * its organization set (#916). Added to the ticket's exact time, so it is
+ * negative when time was kept from Redmine. Nothing for a ticket with no
+ * linked time.
+ */
+export async function linkedSendAdjustment(userId, ticketIds) {
+  const account = await findRedmineAccount(userId);
+  // As the send: a link names an issue on the default Redmine only.
+  if (!account || !onDefaultRedmine(account) || !ticketIds.length) return new Map();
+  const items = await rawDb()
+    .collection('workitems')
+    .find(
+      { userId, ticketId: { $in: ticketIds }, source: { $in: ['huddle', null] } },
+      { projection: { ticketId: 1 } },
+    )
+    .toArray();
+  if (!items.length) return new Map();
+  const ticketByItem = new Map(items.map((item) => [item._id.toHexString(), item.ticketId]));
+  const days = await rawDb()
+    .collection('timers')
+    .aggregate([
+      {
+        $match: {
+          userId,
+          workItemId: { $in: [...ticketByItem.keys()] },
+          redmineIssueId: { $type: 'string' },
+          endTime: { $ne: null },
+        },
+      },
+      { $sort: { endTime: 1 } },
+      {
+        $group: {
+          _id: { workItemId: '$workItemId', date: '$date', issueId: '$redmineIssueId' },
+          seconds: { $sum: '$durationSeconds' },
+          clockEventId: { $last: '$clockEventId' },
+        },
+      },
+    ])
+    .toArray();
+  const totals = days.map((day) => ({
+    ticketId: ticketByItem.get(day._id.workItemId),
+    issueId: day._id.issueId,
+    date: day._id.date,
+    seconds: day.seconds,
+    clockEventId: day.clockEventId,
+  }));
+  const [steps, ledger] = await Promise.all([
+    roundingStepsFor(totals, account),
+    pushLedgerFor(userId),
+  ]);
+  // "Never send" is kept per issue-day; tickets sharing that issue-day share it.
+  const discardLeft = new Map();
+  const adjustment = new Map();
+  for (const total of totals) {
+    if (!(total.seconds > 0)) continue;
+    const issueDay = ticketDayKey(total.issueId, total.date);
+    if (!discardLeft.has(issueDay)) {
+      discardLeft.set(issueDay, ledger.get(issueDay)?.discardedSeconds ?? 0);
+    }
+    const discarded = Math.min(total.seconds, discardLeft.get(issueDay));
+    discardLeft.set(issueDay, discardLeft.get(issueDay) - discarded);
+    const step = steps.get(ticketDayKey(total.ticketId, total.date));
+    const added = owedDaySeconds(total.seconds, discarded, step) - total.seconds;
+    if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
+  }
+  return adjustment;
+}
+
+// The caller's own newest entries read for "logged in Redmine only": 5 pages of
+// 100, kept five minutes (a send busts it, so its entry is not counted twice).
+const OWN_ENTRY_PAGES = 5;
+const OWN_ENTRY_PAGE_SIZE = 100;
+const ownEntriesCache = createUserTtlCache(5 * 60 * 1000);
+
+async function readOwnEntries(account) {
+  const entries = [];
+  for (let page = 0; page < OWN_ENTRY_PAGES; page += 1) {
+    const rows = await listOwnTimeEntries(account, {
+      limit: OWN_ENTRY_PAGE_SIZE,
+      offset: page * OWN_ENTRY_PAGE_SIZE,
+    });
+    entries.push(...rows);
+    if (rows.length < OWN_ENTRY_PAGE_SIZE) break;
+  }
+  return entries;
+}
+
+/**
+ * The caller's own time in Redmine that this TimeHuddle did not send (logged
+ * in Redmine itself, or sent by another TimeHuddle), in seconds by issue id,
+ * out of their newest 500 entries, and the server it is on. Empty without an
+ * account, or when Redmine cannot be read.
+ */
+export async function ownRedmineOnlyByIssue(userId) {
+  try {
+    const account = await findRedmineAccount(userId);
+    if (!account) return { host: null, byIssue: new Map() };
+    const [entries, pushed] = await Promise.all([
+      ownEntriesCache.get(userId, 'own-entries', () => readOwnEntries(account)),
+      pushedEntryIdsFor(userId),
+    ]);
+    const byIssue = new Map();
+    for (const entry of entries) {
+      if (!entry.issueId || pushed.has(entry.id)) continue;
+      // Redmine keeps whole minutes but reports them as two-decimal hours.
+      const seconds = Math.round(entry.hours * 60) * 60;
+      byIssue.set(entry.issueId, (byIssue.get(entry.issueId) ?? 0) + seconds);
+    }
+    return { host: hostOf(account.baseUrl), byIssue };
+  } catch {
+    return { host: null, byIssue: new Map() };
+  }
+}
+
+/**
+ * Seconds of the caller's own Redmine time on one issue that this TimeHuddle
+ * did not send; 0 for an issue on another server than their account's.
+ *
+ * @param {string|null} host the issue's server; null for the account's own
+ */
+export async function ownRedmineOnlySeconds(userId, issueId, host = null) {
+  const own = await ownRedmineOnlyByIssue(userId);
+  if (host && host !== own.host) return 0;
+  return own.byIssue.get(String(issueId)) ?? 0;
 }
 
 /** The Redmine issue a timer session's time belongs to, as a string id, or null. */
@@ -395,16 +569,24 @@ function requireComment(comment) {
 /**
  * The Billable field the user was shown before confirming: `null` for none,
  * `undefined` when the caller did not say (nothing is checked then). Only its
- * id and value are read; what is sent is always the server's own lookup.
+ * id and value are read; an explicit value edit is kept separate from this snapshot.
  */
 function requireShownBillable(shown) {
   if (shown == null) return shown;
-  const validValue = (value) =>
-    typeof value === 'string' || (Array.isArray(value) && value.every((v) => typeof v === 'string'));
-  if (!Number.isInteger(shown.id) || !validValue(shown.value)) {
+  if (!Number.isInteger(shown.id) || !isBillableValue(shown.value)) {
     throw new Meteor.Error('bad-request', 'The Billable value must be an id and a value.');
   }
   return { id: shown.id, value: shown.value };
+}
+
+function requireBillableValue(value) {
+  if (value !== undefined && !isBillableValue(value)) {
+    throw new Meteor.Error(
+      'bad-request',
+      'The Billable status must be text or a list of text values.',
+    );
+  }
+  return value;
 }
 
 /**
@@ -419,9 +601,39 @@ function hoursChanged(row, shownHours) {
   return Math.abs(row.hours - shownHours) > 0.001;
 }
 
-/** True when the row's Billable is no longer what the user was shown. */
-function billableChanged(row, shown) {
-  return shown !== undefined && !sameBillable(shown, row.billable);
+/**
+ * True when the row's Billable is no longer what the user was shown. Only a
+ * default left as it was is checked: a value the user picked is theirs.
+ */
+function billableChanged(row, shown, value) {
+  return value === undefined && shown !== undefined && !sameBillable(shown, row.billable);
+}
+
+/**
+ * The copied Billable value to start the dropdown on, or null. Only one of the
+ * definition's own choices on the same field: Redmine may hold an older field
+ * under a Billable name, whose value the current field would refuse.
+ */
+function defaultBillable(copied, definition) {
+  if (!copied || !definition) return copied;
+  return copied.id === definition.id && isAllowedBillable(definition, copied.value) ? copied : null;
+}
+
+/**
+ * The Billable custom field an entry goes with: the value picked, else the
+ * row's default. A `reason` instead when it cannot go: a value Redmine does not
+ * offer (`invalid-billable`), or none where Redmine requires one
+ * (`billable-required`), so nothing is sent only to be refused.
+ */
+function chosenBillable(row, value) {
+  const definition = row.billableField;
+  const id = definition?.id ?? row.billable?.id ?? null;
+  if (value !== undefined && (id == null || (definition && !isAllowedBillable(definition, value)))) {
+    return { reason: 'invalid-billable' };
+  }
+  const chosen = value ?? row.billable?.value ?? null;
+  if (definition?.required && !hasValue(chosen)) return { reason: 'billable-required' };
+  return { customFields: id != null && hasValue(chosen) ? [{ id, value: chosen }] : [] };
 }
 
 /**
@@ -448,6 +660,9 @@ async function buildPreviewRows(userId, account, { only } = {}) {
   const unsynced = await unsentTicketDays(userId, account, only);
   if (!unsynced.length) return [];
 
+  // Without a definition the row has no dropdown, and its copied value goes as before.
+  let billableField = await billableDefinition(userId, account).catch(() => null);
+
   const issueIds = [...new Set(unsynced.map((total) => total.ticketId))];
 
   // A Redmine outage must not blank the dialog: without issue detail every row
@@ -473,6 +688,7 @@ async function buildPreviewRows(userId, account, { only } = {}) {
         return null;
       }),
     );
+    billableField = withCopiedChoices(billableField, [...billable.values()]);
     issuesById = new Map(
       issues.map((issue) => [
         String(issue.id),
@@ -480,7 +696,8 @@ async function buildPreviewRows(userId, account, { only } = {}) {
           subject: issue.subject ?? '',
           trackerName: issue.tracker?.name ?? null,
           projectId: issue.project?.id ?? null,
-          billable: billable.get(String(issue.id)) ?? null,
+          billable: defaultBillable(billable.get(String(issue.id)) ?? null, billableField),
+          billableField,
         },
       ]),
     );
@@ -522,7 +739,7 @@ async function buildPreviewRows(userId, account, { only } = {}) {
  * comparison allows a minute of slack (`hoursAgree`), because Redmine keeps
  * time to the minute; a larger gap means it stored something else entirely.
  */
-async function pushOneEntry(userId, account, row, activityId, comment) {
+async function pushOneEntry(userId, account, row, activityId, comment, customFields) {
   const base = { ticketId: row.ticketId, date: row.date, hours: row.hours };
 
   let created;
@@ -533,7 +750,7 @@ async function pushOneEntry(userId, account, row, activityId, comment) {
       activityId,
       spentOn: row.date,
       comments: comment || PUSH_COMMENT,
-      customFields: row.billable ? [{ id: row.billable.id, value: row.billable.value }] : [],
+      customFields,
     });
   } catch (err) {
     // 403 here is the signature of a role without `log_time`, which is a
@@ -650,8 +867,9 @@ Meteor.methods({
     }
 
     // A new key, or a new instance, must not be served the previous one's
-    // activities, projects or members.
+    // activities, projects or members, nor what the old key could read of Billable.
     bustUserCaches(userId);
+    forgetBillableReads(userId);
 
     return statusFor(await RedmineLinks.findOneAsync({ userId }));
   },
@@ -667,6 +885,7 @@ Meteor.methods({
     // Re-linking with a key for a different Redmine account must not be served
     // the previous account's activities, projects or members.
     bustUserCaches(userId);
+    forgetBillableReads(userId);
     return statusFor(null);
   },
 
@@ -748,6 +967,7 @@ Meteor.methods({
     for (const entry of entries) {
       requireComment(entry?.comment);
       requireShownBillable(entry?.billable);
+      requireBillableValue(entry?.billableValue);
     }
 
     const account = await requireRedmineAccount(userId);
@@ -792,6 +1012,7 @@ Meteor.methods({
     comment,
     activityId,
     billable,
+    billableValue,
     hours,
   } = {}) {
     const { userId } = await requireIdentity(this);
@@ -802,6 +1023,7 @@ Meteor.methods({
       throw new Meteor.Error('bad-request', 'The activity must be an id.');
     }
     const shownBillable = requireShownBillable(billable);
+    requireBillableValue(billableValue);
     const account = await requireRedmineAccount(userId);
 
     return withPushLock(userId, async (stillHeld) => {
@@ -810,7 +1032,7 @@ Meteor.methods({
       if (row.blockedReason) return { ticketId, date, ok: false, reason: row.blockedReason };
       // Billable is read again here, and a sent entry is permanent: a value that
       // moved since the user confirmed it needs confirming again.
-      if (billableChanged(row, shownBillable)) {
+      if (billableChanged(row, shownBillable, billableValue)) {
         return { ticketId, date, ok: false, reason: 'billable-changed' };
       }
       // Likewise the hours, which the server's rounding can move.
@@ -818,13 +1040,22 @@ Meteor.methods({
 
       const activity = chosenActivity(row, activityId);
       if (!activity) return { ticketId, date, ok: false, reason: 'invalid-activity' };
+      const billableChoice = chosenBillable(row, billableValue);
+      if (billableChoice.reason) return { ticketId, date, ok: false, reason: billableChoice.reason };
 
       // Renewed right before the write, as `push` does per entry: reading the
       // issue from Redmine can take long enough for the lock to go stale, and
       // losing it means another send may be writing this same time.
       if (!(await stillHeld())) return { ticketId, date, ok: false, reason: 'push-interrupted' };
 
-      const outcome = await pushOneEntry(userId, account, row, activity.id, text);
+      const outcome = await pushOneEntry(
+        userId,
+        account,
+        row,
+        activity.id,
+        text,
+        billableChoice.customFields,
+      );
       // As in `push`: logged time is one of the relevant list's signals.
       bustUserCaches(userId);
       return { ...outcome, activityName: activity.name };
@@ -866,7 +1097,7 @@ async function pushRequestedEntries(userId, account, entries, stillHeld) {
     }
 
     // As in `sendTicketDay`: a Billable value that moved since it was shown.
-    if (billableChanged(row, requireShownBillable(requested.billable))) {
+    if (billableChanged(row, requireShownBillable(requested.billable), requested.billableValue)) {
       results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: 'billable-changed' });
       continue;
     }
@@ -881,6 +1112,11 @@ async function pushRequestedEntries(userId, account, entries, stillHeld) {
       results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: 'invalid-activity' });
       continue;
     }
+    const billableChoice = chosenBillable(row, requested.billableValue);
+    if (billableChoice.reason) {
+      results.push({ ticketId: row.ticketId, date: row.date, ok: false, reason: billableChoice.reason });
+      continue;
+    }
 
     // Renewed before every write, so the lock cannot go stale under a long
     // push. Losing it means another push took over: stop, rather than risk
@@ -891,7 +1127,14 @@ async function pushRequestedEntries(userId, account, entries, stillHeld) {
     }
 
     results.push(
-      await pushOneEntry(userId, account, row, activity.id, requireComment(requested.comment)),
+      await pushOneEntry(
+        userId,
+        account,
+        row,
+        activity.id,
+        requireComment(requested.comment),
+        billableChoice.customFields,
+      ),
     );
   }
 

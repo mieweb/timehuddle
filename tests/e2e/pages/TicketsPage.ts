@@ -44,7 +44,6 @@ export class TicketsPage extends BasePage {
   readonly removeFromBoardButton: Locator;
   readonly deselectAllButton: Locator;
   readonly bulkDeleteButton: Locator;
-  readonly archiveButton: Locator;
   readonly closeIssuesButton: Locator;
 
   constructor(page: Page) {
@@ -73,7 +72,6 @@ export class TicketsPage extends BasePage {
     this.removeFromBoardButton = this.page.getByRole('button', { name: 'Remove from My Board' });
     this.deselectAllButton = this.page.getByRole('button', { name: 'Deselect all' });
     this.bulkDeleteButton = this.page.getByRole('button', { name: 'Delete selected tickets' });
-    this.archiveButton = this.page.getByRole('button', { name: 'Archive' });
     this.closeIssuesButton = this.page.getByRole('button', { name: 'Close Issues' });
     // Specs here stop and switch timers within seconds; see the fixture.
     void keepShortStintUpdates(page);
@@ -206,14 +204,17 @@ export class TicketsPage extends BasePage {
 
   /**
    * Create a ticket with the given title, optionally with a link to `githubUrl`.
-   * `convert` clicks "Convert to …", so the ticket goes by the ID the link names.
+   * `convert` clicks "Convert to …" (a GitHub link: "Display as GitHub …"), so
+   * the ticket goes by the ID the link names.
    */
   async createTicket(title: string, githubUrl?: string, { convert = false } = {}) {
     await this.openCreateForm();
     await this.page.getByPlaceholder('Ticket title').fill(title);
     if (githubUrl) {
       await this.page.getByLabel('Link', { exact: true }).fill(githubUrl);
-      if (convert) await this.page.getByRole('button', { name: /^Convert to / }).click();
+      if (convert) {
+        await this.page.getByRole('button', { name: /^(Convert to|Display as GitHub) / }).click();
+      }
       // Wait for title fetch
       await this.page.waitForTimeout(1500);
     }

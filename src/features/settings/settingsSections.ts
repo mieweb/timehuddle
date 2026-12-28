@@ -5,6 +5,7 @@ import {
   BuildingIcon,
   ChartIcon,
   HistoryIcon,
+  ImageIcon,
   KeyIcon,
   LinkIcon,
   PaletteIcon,
@@ -14,11 +15,15 @@ import {
   UsersIcon,
   type LucideIcon,
 } from '@mieweb/ui';
+// @mieweb/ui has no ticket icon; Lucide's own, the same set it uses.
+import { Ticket as TicketIcon } from 'lucide-react';
 
 export type SettingsSectionId =
   | 'profile'
+  | 'media'
   | 'appearance'
   | 'notifications'
+  | 'tickets'
   | 'api'
   | 'integrations'
   | 'activity'
@@ -45,6 +50,12 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
     icon: UserIcon,
   },
   {
+    id: 'media',
+    label: 'Media library',
+    description: 'Your standalone image and video uploads.',
+    icon: ImageIcon,
+  },
+  {
     id: 'appearance',
     label: 'Appearance',
     description: 'Dark mode and brand theme on this device.',
@@ -55,6 +66,12 @@ export const PERSONAL_SECTIONS: readonly SettingsSection[] = [
     label: 'Notifications',
     description: 'Choose what notifies you, on desktop and on your phone.',
     icon: BellIcon,
+  },
+  {
+    id: 'tickets',
+    label: 'Ticket preferences',
+    description: 'How ticket timers start for you.',
+    icon: TicketIcon,
   },
   {
     id: 'api',

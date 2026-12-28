@@ -78,6 +78,8 @@ export interface TimecoreUser {
    * whether a browser asks them to install the app or offers to open it.
    */
   hasIosApp?: boolean;
+  /** Same as `hasIosApp`, for the Android app. */
+  hasAndroidApp?: boolean;
   organizationMembership?: {
     organizationId: string;
     organizationSlug: string;
@@ -1273,6 +1275,16 @@ export const ticketApi = {
     }).then(({ ticket, created }) => ({ ticket: toTicket(ticket), created })),
 
   /**
+   * `carryIssue` for the Redmine issue at `url` (#971). The server takes the
+   * number from it only when it's on the deployment's own Redmine.
+   */
+  carryIssueUrl: (teamId: string, url: string) =>
+    wormholeCall<{ ticket: Record<string, unknown>; created: boolean }>('tickets.carryIssue', {
+      teamId,
+      url,
+    }).then(({ ticket, created }) => ({ ticket: toTicket(ticket), created })),
+
+  /**
    * The tickets a search-bar query names, in any of the caller's teams
    * (#736c): an ID or ID prefix (`THX-12`, `TH-`, `RM0-233`, `pulse-2`, a bare
    * `223`), `@name`, a pasted issue link, or words in the title. Newest first
@@ -1325,12 +1337,6 @@ export const ticketApi = {
   /** The lock plus the caller's time figures, for a dialog about to change the link. */
   linkStatus: (id: string) =>
     wormholeCall<TicketLinkStatus>('tickets.linkStatus', { ticketId: id }),
-
-  /** Get total accumulated seconds for a ticket from Timers. */
-  getTotal: (ticketId: string) =>
-    wormholeCall<{ totalSeconds: number }>('timers.getTicketTotal', { ticketId }).then(
-      (r) => r.totalSeconds,
-    ),
 };
 
 // ─── Huddle API ───────────────────────────────────────────────────────────────
@@ -1356,10 +1362,48 @@ export interface HuddlePostAttachment {
   ownerId?: string | null;
   /**
    * A video's captions (WebVTT), path-only (`/pulsevault/artifacts/<id>`);
-   * null or absent: none. Videos only. Not sent yet: the server's post
-   * attachments don't carry it.
+   * null or absent: none. Videos only.
    */
   captionsUrl?: string | null;
+}
+
+/**
+ * A Huddle conversation topic (#866): a workday (huddle start to the next),
+ * a named team conversation, or a direct conversation between two people.
+ */
+export interface HuddleConversation {
+  id: string;
+  teamId: string;
+  kind: 'workday' | 'group' | 'direct';
+  /** The name I see: my own name for it, else its shared name or the other person's. Null for a workday. */
+  displayLabel: string | null;
+  /** My own name for it, if I set one. */
+  myLabel: string | null;
+  /** Team conversation only: its shared name. */
+  label?: string | null;
+  memberIds?: string[];
+  createdBy?: string | null;
+  /** Workday only: the date its huddle started (YYYY-MM-DD). */
+  dateKey?: string;
+  startedAt?: string | null;
+  startedBy?: string | null;
+  /** Workday only: when the next huddle closed it; null while open. */
+  closedAt?: string | null;
+  /** Only on a conversation I just started by hand: how long (ms) I can undo it (#967). */
+  undoWindowMs?: number;
+}
+
+/** A version of an earlier post, as a reply's author reviewed it. */
+export interface HuddleReviewedEdit {
+  messageId: string;
+  editedAt: string | Date;
+}
+
+/** The version of a post its author confirmed, and the edits they reviewed. */
+export interface HuddlePostReconfirmation {
+  replyVersion: string;
+  time: string;
+  edits: HuddleReviewedEdit[];
 }
 
 export interface HuddlePost {
@@ -1382,12 +1426,26 @@ export interface HuddlePost {
   commentCount: number;
   /** Client-local calendar date (YYYY-MM-DD) this post is the plan for. */
   postDate?: string;
+  /** The conversation topic this post belongs to (#866). Absent on a scheduled post until it is delivered. */
+  conversationId?: string;
   /** Clock session this post is the plan/wrap-up for (per-session gate). */
   clockEventId?: string;
   /** Joined its session because it was posted while clocked in: never the session's plan. */
   sessionUpdate?: boolean;
-  /** Resolved from `clockEventId` at read time; absent if the session is gone. */
+  /**
+   * Whether this is its session's plan, when the server worked it out from the
+   * whole visible session (a post read on its own by link). Absent in a feed,
+   * where the plan is the earliest eligible post among those loaded.
+   */
+  isSessionPlan?: boolean;
   session?: { startTime: number; endTime: number | null };
+  /** The timer a "Working on …" update started, read from it at read time; null for any other post. */
+  timer?: {
+    startTime: number;
+    endTime: number | null;
+    durationSeconds?: number | null;
+    priorSeconds?: number;
+  } | null;
   /** Set when the author saved a wrap-up edit (plan-first clock flow). */
   wrapUpAt?: string | null;
   /** Pulse videos sent at a clock action that are still on their way. */
@@ -1402,6 +1460,10 @@ export interface HuddlePost {
    *  merging a cached snapshot against a live one tell which is newer, since
    *  those writes deliberately don't touch updatedAt. */
   scheduleVersion?: number;
+  /** Earlier wording, oldest first, each with when it was written. */
+  revisions?: { text: string; time: string }[];
+  /** The author's word that this post still stands after earlier posts were edited. */
+  reconfirmation?: HuddlePostReconfirmation | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1410,6 +1472,28 @@ export interface HuddlePost {
 export interface HuddleFeedPage {
   posts: HuddlePost[];
   hasMore: boolean;
+}
+
+/** The published post fields used by a profile, with its destination team. */
+export interface ProfileHuddlePost extends Pick<
+  HuddlePost,
+  | 'id'
+  | 'userId'
+  | 'teamId'
+  | 'content'
+  | 'attachments'
+  | 'createdAt'
+  | 'clockEventId'
+  | 'sessionUpdate'
+  | 'wrapUpAt'
+  | 'deliverAt'
+  | 'deliveredAt'
+> {
+  teamName: string;
+  isPersonal: boolean;
+  ticketCount: number;
+  /** Earliest eligible post across the session, including posts on older pages. */
+  isSessionPlan: boolean;
 }
 
 export interface HuddleComment {
@@ -1441,6 +1525,11 @@ export const huddleApi = {
       (r) => r.posts,
     ),
 
+  getLinkedPost: (teamId: string, postId: string) =>
+    wormholeCall<{ post: HuddlePost | null }>('huddle.getLinkedPost', { teamId, postId }).then(
+      ({ post }) => post,
+    ),
+
   /**
    * Published huddle posts for a team over wormhole REST, from `since` (ISO
    * date; the last 30 days when omitted). Used to refresh the feed the moment
@@ -1462,6 +1551,13 @@ export const huddleApi = {
    *  view), from `since` (the last 30 days when omitted). */
   getMyPosts: (since?: string) =>
     wormholeCall<HuddleFeedPage>('huddle.getMyPosts', since ? { since } : {}),
+
+  /** One profile author's posts from the Huddles this viewer can open. */
+  getProfilePosts: (userId: string, cursor?: string) =>
+    wormholeCall<{ posts: ProfileHuddlePost[]; nextCursor: string | null }>(
+      'huddle.getProfilePosts',
+      { userId, cursor },
+    ),
 
   /** The caller's own post for a calendar date (YYYY-MM-DD) in a team, or null. */
   getMyPostForDate: (teamId: string, postDate: string) =>
@@ -1496,7 +1592,44 @@ export const huddleApi = {
     wrapUp?: boolean;
     /** ISO date to schedule the post for. */
     deliverAt?: string;
-  }) => wormholeCall<{ id: string; clockEventId?: string }>('huddle.createPost', { ...params }),
+    /** The conversation to post into (#866); omitted, the team's open workday. */
+    conversationId?: string;
+  }) =>
+    wormholeCall<{ id: string; clockEventId?: string; conversationId?: string }>(
+      'huddle.createPost',
+      { ...params },
+    ),
+
+  /** The conversations I can see on a team (#866), each with the name I see. */
+  listConversations: (teamId: string) =>
+    wormholeCall<{ conversations: HuddleConversation[]; canStartStandup?: boolean }>(
+      'huddle.conversations.list',
+      { teamId },
+    ),
+
+  /** Start a new standup on a team (#957); team admins only. `dateKey` is today's local date. */
+  startStandup: (teamId: string, dateKey: string) =>
+    wormholeCall<HuddleConversation>('huddle.startWorkday', { teamId, dateKey }),
+
+  /** Create a team conversation, or open (creating if needed) a direct one. */
+  createConversation: (params: {
+    teamId: string;
+    kind: 'group' | 'direct';
+    label?: string;
+    memberIds: string[];
+  }) => wormholeCall<HuddleConversation>('huddle.conversations.create', params),
+
+  /** Undo a standup or conversation I just started, while nobody has posted in it (#967). */
+  undoStart: (conversationId: string) =>
+    wormholeCall<{ id: string; undone: boolean }>('huddle.undoStart', { conversationId }),
+
+  /** Rename a team conversation for everyone. */
+  renameConversation: (conversationId: string, label: string) =>
+    wormholeCall<HuddleConversation>('huddle.conversations.rename', { conversationId, label }),
+
+  /** Set (or with an empty name, clear) the name only I see. */
+  setMyConversationLabel: (conversationId: string, label: string) =>
+    wormholeCall<HuddleConversation>('huddle.conversations.setMyLabel', { conversationId, label }),
 
   /** Deliver one of my scheduled posts now. */
   sendScheduledNow: (postId: string) =>
@@ -1515,8 +1648,24 @@ export const huddleApi = {
       wrapUp?: boolean;
       attachments?: HuddlePostAttachment[];
       ticketIds?: string[];
+      /** Earlier posts' versions the author reviewed: saving confirms the post against them. */
+      reconfirmEdits?: HuddleReviewedEdit[];
     },
   ) => wormholeCall<{ id: string }>('huddle.updatePost', { postId, content, ...options }),
+
+  /** Confirm my post still stands after the earlier posts in `edits` were edited. */
+  reconfirmPost: (
+    postId: string,
+    review: { replyVersion: string | Date; edits: HuddleReviewedEdit[] },
+  ) =>
+    wormholeCall<{ id: string }>('huddle.reconfirmPost', {
+      postId,
+      replyVersion: new Date(review.replyVersion).toISOString(),
+      edits: review.edits.map((edit) => ({
+        messageId: edit.messageId,
+        editedAt: new Date(edit.editedAt).toISOString(),
+      })),
+    }),
 
   /** Delete a huddle post. */
   deletePost: (postId: string) => getDdpClient().call('huddle.deletePost', { postId }),
@@ -1544,8 +1693,8 @@ export const huddleApi = {
 export type SettingSource = 'team' | 'parentTeam' | 'org' | 'enterprise' | 'system' | 'personal';
 
 /** A setting as the server resolved it: the client never applies its own default. */
-export interface ResolvedSetting {
-  value: boolean;
+export interface ResolvedSetting<T = boolean> {
+  value: T;
   source: SettingSource;
   locked: boolean;
   /** The team, org or enterprise the value comes from; absent for 'system' and 'personal'. */
@@ -1555,7 +1704,12 @@ export interface ResolvedSetting {
 /** Pulse in the iPhone app: off unless a team, org or enterprise turns it on. */
 export type PulseSettingKey = 'pulseInApp' | 'pulseClockInOut' | 'pulseSharedDevice';
 
-export type TeamSettingKey = 'requirePlanForClock' | 'autoAcceptJoins' | PulseSettingKey;
+export type TeamSettingKey =
+  'requirePlanForClock' | 'autoStartFirstTicket' | 'autoAcceptJoins' | PulseSettingKey;
+
+/** The hours a closed Huddle workday still takes new posts (#866); the choices a team has. */
+export const CLOSED_WORKDAY_HOURS = [48, 168, 336, 720] as const;
+export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 
 /** Settings an org or enterprise can hold; `allowAutoJoin` has no team-level value. */
 export type DefaultSettingKey =
@@ -1593,7 +1747,10 @@ export interface Team {
   settings: Record<Exclude<TeamSettingKey, PulseSettingKey>, boolean>;
   /** The Pulse keys are absent from a server that predates them. */
   resolvedSettings: Record<Exclude<TeamSettingKey, PulseSettingKey>, ResolvedSetting> &
-    Partial<Record<PulseSettingKey, ResolvedSetting>>;
+    Partial<Record<PulseSettingKey, ResolvedSetting>> & {
+      /** Absent from a server that predates it. */
+      huddleClosedWorkdayHours?: ResolvedSetting<ClosedWorkdayHours>;
+    };
   createdAt: string;
   updatedAt: string | null;
 }
@@ -1674,7 +1831,12 @@ export const teamApi = {
     wormholeCall<{ team: Team }>('teams.rename', { teamId: id, newName }).then((r) => r.team),
 
   /** `true`/`false` sets a setting on the team; `null` resets it to the inherited value. */
-  updateSettings: (id: string, settings: Partial<Record<TeamSettingKey, boolean | null>>) =>
+  updateSettings: (
+    id: string,
+    settings: Partial<Record<TeamSettingKey, boolean | null>> & {
+      huddleClosedWorkdayHours?: ClosedWorkdayHours | null;
+    },
+  ) =>
     wormholeCall<{ team: Team }>('teams.updateSettings', { teamId: id, ...settings }).then(
       (r) => r.team,
     ),
@@ -1732,6 +1894,22 @@ export const teamApi = {
  * `title`/`url` are resolved server-side at read time — a Huddle ticket links
  * in-app, a Redmine issue links out to the instance.
  */
+/**
+ * What of one day's time on a Redmine issue reached Redmine (#916): the
+ * entries TimeHuddle created for it, whether some was marked "Never send", and
+ * the seconds still waiting to be sent.
+ */
+export interface RedmineReceipt {
+  issueId: string;
+  /** `YYYY-MM-DD`, the entries' `spent_on`. */
+  date: string;
+  /** The day's spent time on the issue in Redmine, for this viewer. */
+  url: string;
+  entries: { id: number; hours: number }[];
+  discarded: boolean;
+  unsentSeconds: number;
+}
+
 export interface ShiftTicketSession {
   id: string;
   workItemId: string;
@@ -1742,6 +1920,10 @@ export interface ShiftTicketSession {
   startTime: number;
   endTime: number | null;
   durationSeconds: number | null;
+  /** The Redmine issue a Huddle ticket was linked to when this timer ran (its time goes there). */
+  redmineIssueId?: string | null;
+  /** On your own timesheet only; null when its time doesn't go to Redmine. */
+  redmine?: RedmineReceipt | null;
 }
 
 export interface ClockEvent {
@@ -1766,8 +1948,44 @@ export interface ClockEvent {
   /** @deprecated No longer set by the API — use breaks[].endTime === null to find active break. */
   pausedAt?: number | null;
   endTime: number | null;
+  /** The member's answer to the shift-end reminder; null until they answer it. */
+  shiftReminderResponse?: 'agreed' | 'disagreed' | null;
+  /** Clocked in with its plan to follow, which hasn't landed yet (#959). */
+  planPending?: boolean;
+  /** Clocked out with its wrap-up to follow, which hasn't landed yet (#959). */
+  wrapUpPending?: boolean;
+  /** Set by "Agree to Clock Out"; older sessions carry only this, not the response above. */
+  autoClockoutAgreed?: boolean | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
+  /**
+   * Today's plan's revision — null before one is set. Read the plan through
+   * `clockApi.getPlan`; this is here to say it changed.
+   */
+  planRev?: number | null;
+}
+
+/** An item of today's plan as shown: a ticket with its name and time this session, or a line of text. */
+export type SessionPlanItem =
+  | {
+      id: string;
+      ticketId: string;
+      /** `TH-12: Fix login` */
+      title: string;
+      checked: boolean;
+      /** Seconds of this ticket's closed stints this session; add the running one's from `runningSince`. */
+      seconds: number;
+      /** When its running stint started (epoch ms), or null when it isn't running. */
+      runningSince: number | null;
+    }
+  | { id: string; text: string; checked: boolean };
+
+/** Today's plan on the caller's open session (`clock.plan`). */
+export interface SessionPlan {
+  clockEventId: string;
+  /** False until the session has had a plan set. */
+  initialized: boolean;
+  items: SessionPlanItem[];
 }
 
 // ─── Timesheet change approvals ───────────────────────────────────────────────
@@ -1855,14 +2073,25 @@ export const timesheetApprovalApi = {
 
 export const clockApi = {
   /**
-   * Clock in to a team. Returns the new clock event. `at`: when Clock in was
-   * pressed (ms since the epoch), recorded when it's at most 30 minutes old.
+   * Clock in to a team. Returns the new clock event; its time is the server's
+   * (#959). `planComing`: the plan is posted right after (with this event's
+   * id) and takes its time. `dateKey`: the local date (YYYY-MM-DD), which
+   * dates the team's first standup when this clock-in opens it (#957).
    */
-  start: (teamId: string, planPostId?: string, at?: number) =>
-    wormholeCall<ClockEvent>('clock.start', { teamId, planPostId, at }),
+  start: (teamId: string, opts: { planComing?: boolean; dateKey?: string } = {}) =>
+    wormholeCall<ClockEvent>('clock.start', { teamId, ...opts }),
 
-  /** Clock out of a team. `at`: when Clock out was pressed, as for `start`. */
-  stop: (teamId: string, at?: number) => wormholeCall<ClockEvent>('clock.stop', { teamId, at }),
+  /**
+   * Clock out of a team; the time is the server's (#959). `wrapUpComing`: the
+   * wrap-up is posted right after and takes its time, so a team that requires
+   * one lets the clock-out go first.
+   */
+  stop: (teamId: string, opts: { wrapUpComing?: boolean } = {}) =>
+    wormholeCall<ClockEvent>('clock.stop', { teamId, ...opts }),
+
+  /** The caller's ended session in a team still waiting for its wrap-up, or null (#959). */
+  pendingWrapUp: (teamId: string) =>
+    wormholeCall<ClockEvent | null>('clock.pendingWrapUp', { teamId }),
 
   /** Pause an active clock session (break start). */
   pause: (teamId: string) => wormholeCall<ClockEvent>('clock.pause', { teamId }),
@@ -1880,6 +2109,22 @@ export const clockApi = {
 
   /** Get the current user's active clock event (any team), or null. */
   getActive: (_userId?: string) => wormholeCall<ClockEvent | null>('clock.activeForUser', {}),
+
+  /** Today's plan on the caller's open session in a team, or null when clocked out there. */
+  getPlan: (teamId: string) => wormholeCall<SessionPlan | null>('clock.plan', { teamId }),
+
+  /**
+   * Set today's plan from its items in order. New items, and checks the edit
+   * changes, are announced in Huddle.
+   */
+  setPlan: (
+    teamId: string,
+    items: Array<{ ticketId: string } | { text: string; checked?: boolean }>,
+  ) => wormholeCall<SessionPlan>('clock.setPlan', { teamId, items }),
+
+  /** Check an item of today's plan off by hand, or uncheck it; announced in Huddle. */
+  checkPlanItem: (teamId: string, itemId: string, checked: boolean) =>
+    wormholeCall<SessionPlan>('clock.checkPlanItem', { teamId, itemId, checked }),
 
   /** The caller's latest completed sessions on a team, newest first. */
   getRecentSessions: (teamId: string, limit: number) =>
@@ -1930,8 +2175,7 @@ export const clockApi = {
     wormholeCall<ClockEvent | PendingChange>('clock.createManual', { ...data, ...justification }),
 
   /**
-   * Clock out at a Pulse Send (`at`), with the wrap-up video still to come:
-   * the wrap-up line goes on the session's post and the session ends.
+   * Clock out at the server time of the wrap-up post. The video arrives later.
    * Idempotent per `draftKey`.
    */
   stopWithVideo: (args: {
@@ -1944,7 +2188,7 @@ export const clockApi = {
     name?: string | null;
   }) => wormholeCall<PulseClockSend>('clock.stopWithVideo', { ...args }),
 
-  /** Clock in at a Pulse Send (`at`) with a plan video still to come. Idempotent per `draftKey`. */
+  /** Clock in at the server time of the plan post. The video arrives later. Idempotent per `draftKey`. */
   startWithPlan: (args: {
     teamId: string;
     at: number;
@@ -2029,9 +2273,9 @@ export type TeamInvitePreview = {
 };
 
 export const notificationApi = {
-  /** Fetch the user's notification inbox. */
-  getInbox: () =>
-    wormholeCall<{ notifications: Notification[] }>('notifications.getInbox', {}).then(
+  /** Fetch the user's notification inbox: the newest 200, and with `withUnread` every older unread one too. */
+  getInbox: (options: { withUnread?: boolean } = {}) =>
+    wormholeCall<{ notifications: Notification[] }>('notifications.getInbox', options).then(
       (r) => r.notifications,
     ),
 
@@ -2043,6 +2287,23 @@ export const notificationApi = {
 
   /** Mark all notifications as read. */
   markAllRead: () => wormholeCall<{ ok: boolean; readAt: string }>('notifications.markAllRead', {}),
+
+  /**
+   * Mark up to 200 notifications as read (already-read ones keep their first read time).
+   * `readAts` holds the stored read time of each id; `readAt` is this call's time.
+   */
+  markManyRead: (ids: string[]) =>
+    wormholeCall<{ ok: boolean; readAt: string; readAts: Record<string, string> }>(
+      'notifications.markManyRead',
+      { ids },
+    ),
+
+  /** The unread total, exact past the 200 the inbox loads, and its split by team. */
+  unreadCount: () =>
+    wormholeCall<{ total: number; byTeam: Record<string, number> }>(
+      'notifications.unreadCount',
+      {},
+    ),
 
   /** Bulk-delete notifications by ID. */
   deleteMany: (ids: string[]) =>
@@ -2067,6 +2328,21 @@ export const notificationApi = {
   /** Consent to auto-clockout at 8h — called when user clicks "Agree to Clock Out" on the shift reminder. */
   agreeClockout: (clockEventId: string) =>
     wormholeCall<{ ok: boolean }>('clock.agreeAutoClockout', { clockEventId }),
+
+  /**
+   * Answer the shift-end reminder. The server deletes the reminder; 'disagree' also cancels the 8h
+   * auto clock-out. `clockEventId` lets the answer land even if the reminder row is already gone.
+   */
+  respondShiftReminder: (
+    notificationId: string,
+    action: 'agree' | 'disagree',
+    clockEventId?: string,
+  ) =>
+    wormholeCall<{ ok: boolean }>('clock.respondShiftReminder', {
+      notificationId,
+      action,
+      ...(clockEventId ? { clockEventId } : {}),
+    }),
 
   /** Send a test push notification to the requesting user's devices. */
   testPush: () => wormholeCall<{ ok: boolean }>('notifications.testPush', {}),
@@ -2119,6 +2395,17 @@ export const notificationPrefsApi = {
     wormholeCall<NotificationPrefs>('notificationPrefs.update', { ...patch }),
 };
 
+/** A person's own ticket preferences (#915); null follows their team's setting. */
+export interface TicketPrefs {
+  autoStartFirstTicket: boolean | null;
+}
+
+export const ticketPrefsApi = {
+  get: () => wormholeCall<TicketPrefs>('ticketPrefs.get', {}),
+  /** Resolves to the updated preferences. */
+  update: (patch: TicketPrefs) => wormholeCall<TicketPrefs>('ticketPrefs.update', { ...patch }),
+};
+
 /** Identity-only reference to a ticket, independent of source (Huddle, Redmine, …). */
 export interface MyBoardRef {
   sourceId: string;
@@ -2130,6 +2417,8 @@ export interface MyBoardEntry extends MyBoardRef {
   addedAt: string;
   /** A Huddle ticket the caller can no longer see (deleted, or a team they left). */
   unavailable?: boolean;
+  /** Set when the entry is pinned; pins list in ascending order (#884). */
+  pinOrder?: number;
 }
 
 export const myBoardApi = {
@@ -2141,6 +2430,15 @@ export const myBoardApi = {
 
   removeMany: (refs: MyBoardRef[]) =>
     wormholeCall<{ removedCount: number }>('myBoard.removeMany', { refs }),
+
+  /** Pin a board entry after the pins already there. Only a board entry can be pinned. */
+  pin: (ref: MyBoardRef) => wormholeCall<{ pinned: boolean }>('myBoard.pin', { ref }),
+
+  /** Unpin a board entry; it stays on the board. */
+  unpin: (ref: MyBoardRef) => wormholeCall<{ pinned: boolean }>('myBoard.unpin', { ref }),
+
+  /** Make these the pins, in this order; every other board entry is unpinned. */
+  setPins: (refs: MyBoardRef[]) => wormholeCall<{ pinned: number }>('myBoard.setPins', { refs }),
 };
 
 // ─── Attachments ──────────────────────────────────────────────────────────────
@@ -2163,8 +2461,7 @@ export interface Attachment {
   canRename?: boolean;
   /**
    * A video's captions (WebVTT), path-only (`/pulsevault/artifacts/<id>`);
-   * null or absent: none. Videos only. Not sent yet: `attachments.list`
-   * doesn't return it.
+   * null or absent: none. Videos only.
    */
   captionsUrl?: string | null;
 }
@@ -2245,6 +2542,8 @@ export interface TicketSession {
   startTime: number;
   endTime: number | null;
   durationSeconds: number | null;
+  /** Null when its time doesn't go to Redmine, or is still running. */
+  redmine?: RedmineReceipt | null;
 }
 
 /**
@@ -2294,8 +2593,11 @@ export const timerApi = {
       unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.createEntry', { ...data, tz: clientTz() }),
 
-  /** Start a timer for a WorkItem. Closes any open timer first. `discardSessionId` as in `createEntry`. */
-  startSession: (entryId: string, now?: number, discardSessionId?: string) =>
+  /**
+   * Start a timer for a WorkItem, at the server's time (#959). Closes any open
+   * timer first. `discardSessionId` as in `createEntry`.
+   */
+  startSession: (entryId: string, discardSessionId?: string) =>
     wormholeCall<{
       session: Timer;
       closedSessionId?: string | null;
@@ -2303,23 +2605,22 @@ export const timerApi = {
       unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.startSession', {
       entryId,
-      now: now ?? Date.now(),
       tz: clientTz(),
       discardSessionId,
     }),
 
   /**
-   * Stop a running timer, which posts an update to Huddle. `discardUpdate`
-   * removes the session's own "Started" update instead and posts nothing.
+   * Stop a running timer at the server's time (#959), which posts an update to
+   * Huddle. `discardUpdate` removes the session's own "Started" update instead
+   * and posts nothing.
    */
-  stopSession: (sessionId: string, now?: number, discardUpdate = false) =>
+  stopSession: (sessionId: string, discardUpdate = false) =>
     wormholeCall<{
       session: Timer;
       update?: TimerUpdateRef | null;
       unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.stopSession', {
       sessionId,
-      now: now ?? Date.now(),
       discardUpdate,
     }),
 
@@ -2391,6 +2692,15 @@ export const timerApi = {
     ),
 
   /**
+   * The caller's own closed seconds on each of several tickets of any source,
+   * keyed `source:ticketId`; tickets with none are left out.
+   */
+  getTicketTotals: (tickets: { source: string; ticketId: string }[]) =>
+    wormholeCall<{ totals: Record<string, number> }>('timers.getTicketTotals', { tickets }).then(
+      (r) => r.totals,
+    ),
+
+  /**
    * Copy entries from the most recent previous day into toDate.
    * Skips rows that already exist with the same ticket + note + sortOrder signature.
    */
@@ -2412,7 +2722,7 @@ export type PulseDestination =
   | { kind: 'post' }
   | { kind: 'walkthrough' }
   | { kind: AttachmentKind; id: string }
-  | { kind: 'huddle'; teamId: string }
+  | { kind: 'huddle'; teamId: string; conversationId?: string }
   | { kind: 'clock-plan'; teamId: string; postDate: string }
   | { kind: 'clock-wrapup'; clockEventId: string; postDate: string }
   | { kind: 'timesheet-request'; id: string };
@@ -2949,6 +3259,16 @@ export const mediaApi = {
       r.items.map(withAbsoluteMediaItem),
     ),
 
+  listGallery: (beforeId?: string) =>
+    wormholeCall<{ items: MediaItem[]; nextBeforeId: string | null }>('media.list', {
+      gallery: true,
+      limit: 20,
+      beforeId,
+    }).then(({ items, nextBeforeId }) => ({
+      items: items.map(withAbsoluteMediaItem),
+      nextBeforeId,
+    })),
+
   listForUser: (userId: string) =>
     wormholeCall<{ items: MediaItem[] }>('media.listForUser', { userId }).then((r) =>
       r.items.map(withAbsoluteMediaItem),
@@ -3080,10 +3400,16 @@ export interface RedmineTimeEntryRow {
   /** The activities this issue's project allows: the only ones the row may be sent under. */
   activityOptions: { id: number; name: string }[];
   /**
-   * The Billable custom field the entry is sent with, copied from the newest
+   * The default Billable custom field, copied from the newest
    * time entry that has one; null when Redmine has none to copy (#686).
    */
   billable: RedmineBillable | null;
+  /**
+   * The Billable field's choices, for the dropdown it is picked from (#786):
+   * Redmine's own once an administrator's key has let TimeHuddle read them,
+   * until then the statuses on recent entries the member can see; null when neither is known.
+   */
+  billableField?: RedmineBillableField | null;
   /** The minutes `hours` was rounded up to, and the exact hours; null when sent exact. */
   rounding?: { step: number; exactHours: number } | null;
   blockedReason: RedmineBlockedReason | null;
@@ -3094,6 +3420,15 @@ export interface RedmineBillable {
   id: number;
   name: string;
   value: string | string[];
+}
+
+/** The Billable field as Redmine defines it: whether it is required, and its choices. */
+export interface RedmineBillableField {
+  id: number;
+  name: string;
+  required: boolean;
+  multiple: boolean;
+  options: { value: string; label: string }[];
 }
 
 export interface RedmineTimeEntryPreview {
@@ -3112,10 +3447,12 @@ export interface RedmineTimeEntryPushRequest {
   /** The entry's comment. Without one the entry says it was logged by TimeHuddle. */
   comment?: string;
   /**
-   * The Billable value the user was shown, `null` for none. The server sends its
-   * own lookup, and refuses the entry if that no longer matches what was shown.
+   * The original Billable preview, `null` for none. The server refuses the entry
+   * if its lookup no longer matches; explicit edits travel in `billableValue`.
    */
   billable?: RedmineBillable | null;
+  /** An explicit edit to the discovered field's value, validated by Redmine. */
+  billableValue?: RedmineBillable['value'];
   /**
    * The hours the user was shown. The server works them out again, and refuses
    * the entry if its rounding has since changed them.
@@ -3368,6 +3705,80 @@ export interface SourceSearchAnswer {
   issues: SourceSearchIssue[];
 }
 
+/** A GitHub repository linked to one of the organization's teams (#939). */
+export interface RepoLink {
+  id: string;
+  teamId: string;
+  teamName: string | null;
+  /** `owner/repo` */
+  fullName: string;
+  /** Whether the repository is private on GitHub; null when not known yet. */
+  isPrivate: boolean | null;
+  /** Live tickets the link's sync made or took over. */
+  ticketCount: number;
+  lastSyncedAt: string | null;
+  /** Set when GitHub stopped giving TimeHuddle the repository: sync is paused. */
+  accessRemovedAt: string | null;
+  /** Set when the repository, linked as public, became private: held until an owner confirms. */
+  madePrivateAt: string | null;
+  /** Set when an unlink started and hasn't finished: sync stays off until it does. */
+  unlinkingSince: string | null;
+}
+
+export interface RepoLinksAnswer {
+  /** Whether this server has a GitHub App to link repositories with. */
+  configured: boolean;
+  /** Where a repo's owner installs the app on GitHub, if known. */
+  installUrl: string | null;
+  teams: { id: string; name: string }[];
+  links: RepoLink[];
+}
+
+/** A repository the caller may link: the app is on it and they can read it. */
+export interface LinkableRepo {
+  id: number;
+  fullName: string;
+  private: boolean;
+}
+
+export type RepoSyncResult =
+  | { created: number; updated: number }
+  | { paused: true }
+  | { madePrivate: true }
+  | { busy: true }
+  | { teamGone: true }
+  | { failed: true };
+
+/** Linking GitHub repositories to teams, for org owners (#939). */
+export const repoLinksApi = {
+  list: (orgId: string) => wormholeCall<RepoLinksAnswer>('repoLinks.list', { orgId }),
+  available: (orgId: string) => wormholeCall<LinkableRepo[]>('repoLinks.available', { orgId }),
+  /**
+   * Only after the owner confirmed the warning about who will see the issues;
+   * `warnedPrivate` says whether it was the private-repository wording.
+   */
+  create: (orgId: string, teamId: string, repoId: number, warnedPrivate: boolean) =>
+    wormholeCall<{ link: RepoLink; sync: RepoSyncResult }>('repoLinks.create', {
+      orgId,
+      teamId,
+      repoId,
+      confirmed: true,
+      warnedPrivate,
+    }),
+  /** Resume a link whose repository became private, after the owner confirmed the warning again. */
+  confirmPrivate: (orgId: string, linkId: string) =>
+    wormholeCall<RepoSyncResult>('repoLinks.confirmPrivate', { orgId, linkId, confirmed: true }),
+  /** Unlink; `removeDetails` leaves its tickets called only by their issue numbers. */
+  remove: (orgId: string, linkId: string, removeDetails: boolean) =>
+    wormholeCall<{ tickets: number } | { busy: true }>('repoLinks.remove', {
+      orgId,
+      linkId,
+      removeDetails,
+    }),
+  syncNow: (orgId: string, linkId: string) =>
+    wormholeCall<RepoSyncResult>('repoLinks.syncNow', { orgId, linkId }),
+};
+
 export const sourcesApi = {
   /** What `query` finds on the member's connected GitHub; what's assigned to them with none. */
   search: (query: string): Promise<{ servers: SourceSearchAnswer[] }> =>
@@ -3521,7 +3932,7 @@ export const redmineApi = {
      *
      * **Irreversible** — entries cannot be edited or deleted afterwards.
      * Hours are recomputed server-side; only the selection and any activity
-     * override travel from here.
+     * and Billable overrides travel from here.
      */
     push: (entries: RedmineTimeEntryPushRequest[]): Promise<RedmineTimeEntryPushResult> =>
       wormholeCall<RedmineTimeEntryPushResult>('redmine.timeEntries.push', { entries }),
@@ -3541,6 +3952,7 @@ export const redmineApi = {
         comment,
         activityId,
         billable,
+        billableValue,
         hours,
       }: Omit<RedmineTimeEntryPushRequest, 'ticketId' | 'date'> = {},
     ): Promise<RedmineTicketDaySendOutcome> =>
@@ -3550,6 +3962,7 @@ export const redmineApi = {
         comment,
         activityId,
         billable,
+        billableValue,
         hours,
       }),
 

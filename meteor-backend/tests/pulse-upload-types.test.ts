@@ -47,7 +47,7 @@ const KEY_VECTORS = [
   {
     type: 'huddle.post',
     target: { kind: 'huddle', teamId: TEAM, conversationId: CONVERSATION },
-    key: 'huddle:tm7xkq2zpr4sw9abc',
+    key: 'huddle:tm7xkq2zpr4sw9abc:cv3nrt8ywq2pl5kmz',
   },
   { type: 'library.video', target: { kind: 'library' }, key: 'library:us9df2gh4jk6lz8xc' },
 ] as const;
@@ -197,6 +197,8 @@ describe('isTargetKey', () => {
       'TICKET:abc',
       'ticket:',
       'ticket:a:b',
+      'huddle:a:',
+      'huddle:a:b:c',
       'post:abc',
       'clock-plan:team',
       'clock-plan:team:tomorrow',
@@ -223,6 +225,7 @@ describe('destinationRequestOf', () => {
     expect(destinationRequestOf('huddle.post', { kind: 'huddle', teamId: TEAM, conversationId: CONVERSATION })).toEqual({
       kind: 'huddle',
       teamId: TEAM,
+      conversationId: CONVERSATION,
     });
     expect(destinationRequestOf('library.video', { kind: 'clock-plan', teamId: TEAM, postDate: '2026-11-18' })).toEqual({
       kind: 'library',

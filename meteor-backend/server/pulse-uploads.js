@@ -23,6 +23,8 @@ import { Mongo, MongoInternals } from 'meteor/mongo';
 
 import { requireIdentity } from './auth-bridge.js';
 import { rawDb, isObjectIdHex } from './collections.js';
+import { canSee } from './conversations-core.js';
+import { conversationsCollection, currentWorkday } from './conversations.js';
 import { getOwnedOrgIds, isTeamAdminOrOrgOwner } from './org-helpers.js';
 import { requireTeamMembership } from './permissions.js';
 import { deliverPulseVideo, resolvePulseDestination } from './pulse-destinations.js';
@@ -167,7 +169,7 @@ export function findDraftRows(userId, draftKey) {
 /**
  * The row a clock call at Send makes (`intent`, §9; PR3-S9 decides first,
  * with intentDecision, that there should be one). Its video attaches to the
- * post the call made or appended to (`postId`), and the begin that follows
+ * post the call made (`postId`), and the begin that follows
  * adopts it by draftKey. Returns the row.
  */
 export async function insertIntent({
@@ -281,32 +283,31 @@ async function teamOfPlace(resolved) {
 }
 
 /**
- * The conversation a Huddle video was sent to (H4, §8.1). The base has no
- * conversations until #871 lands, so this is null and delivery posts as it
- * does today. PR3-R fills it in after the rebase: a group or direct
- * conversation the uploader can see (Q14), else the workday open at `sentAt`
- * (workdayAt).
+ * The composer names the conversation. For an older client with only a team,
+ * use the workday that spanned Send, even if the phone was offline. As for a
+ * typed post, a group, direct or already closed thread never joins a shift.
+ * resolvePlace checks membership before this, and delivery checks it again.
  */
-// eslint-disable-next-line no-unused-vars
-async function conversationAtSend(userId, target, sentAt) {
-  return null;
-}
-
-/**
- * The clock session a Huddle video was sent in (H4): found at begin, within
- * 5 minutes of Send the one open now, later the one open at `sentAt`
- * (sendContextRule). Only a post joins a session; other types have none.
- */
-async function sessionAtSend(userId, deliverAs, target, sentAt, now) {
-  if (pulseUploadType(deliverAs)?.destinationKind !== 'huddle') return null;
-  const rule = sendContextRule(sentAt, now);
+async function sendContext(userId, target, sentAt, now) {
+  if (target.kind !== 'huddle') return { conversationId: null, sessionId: null };
+  const { teamId, conversationId } = target;
+  const workday = await conversationsCollection().findOne({
+    teamId,
+    kind: 'workday',
+    ...(conversationId ? { _id: new ObjectId(conversationId) } : {}),
+    startedAt: { $lte: sentAt },
+    $or: [{ closedAt: null }, { closedAt: { $gt: sentAt } }],
+  });
+  if (!workday && conversationId) return { conversationId, sessionId: null };
+  const day = workday ?? (await currentWorkday(teamId));
+  const rule = sendContextRule(sentAt.getTime(), now);
   const session = await rawDb()
     .collection('clockevents')
-    .findOne(sessionAtSendQuery(userId, target.teamId, sentAt, rule), {
+    .findOne(sessionAtSendQuery(userId, teamId, sentAt.getTime(), rule), {
       sort: { startTime: -1 },
       projection: { _id: 1 },
     });
-  return session ? idOf(session._id) : null;
+  return { conversationId: idOf(day._id), sessionId: session ? idOf(session._id) : null };
 }
 
 // ─── begin ───────────────────────────────────────────────────────────────────
@@ -375,10 +376,8 @@ async function begin({ userId }, args, retry = 0) {
       label = labelOf(userId, value.type, place);
       Object.assign(fields, { destination: place.resolved, label, teamId: await teamOfPlace(place.resolved) });
     }
-    if (decision.resolveSendContext) {
-      // H4: decided once, here, from the Send; delivery never looks again.
-      fields.sessionId = await sessionAtSend(userId, decision.deliverAs, value.target, sentAt.getTime(), now);
-      fields.conversationId = await conversationAtSend(userId, value.target, sentAt.getTime());
+    if (decision.resolveSendContext || decision.resolveTarget) {
+      Object.assign(fields, await sendContext(userId, value.target, sentAt, now));
     }
 
     if (!row) {
@@ -572,7 +571,8 @@ async function retarget({ userId }, args) {
     throw new Meteor.Error('conflict', 'Only a video kept in your library can be sent somewhere else');
   }
   const place = await resolvePlace(userId, value.type, value.target);
-  const outcome = await deliverPulseVideo(userId, place.resolved, await keptVideo(row));
+  const destination = { ...place.resolved, pulseUploadId: row._id, uploadType: value.type };
+  const outcome = await deliverPulseVideo(userId, destination, await keptVideo(row));
   if (outcome.state !== 'done') throw new Meteor.Error('not-found', outcome.reason);
   const now = new Date();
   const { matchedCount } = await pulseUploadsCollection().updateOne(
@@ -583,6 +583,8 @@ async function retarget({ userId }, args) {
         target: value.target,
         targetKey: value.targetKey,
         destination: place.resolved,
+        conversationId: place.resolved.conversationId ?? null,
+        sessionId: null,
         label: labelOf(userId, value.type, place),
         teamId: await teamOfPlace(place.resolved),
         clockEventId: value.target.kind === 'clock' ? value.target.id : null,
@@ -607,13 +609,23 @@ async function adminList({ userId }, args) {
   const ownedOrgIds = await getOwnedOrgIds(userId);
   const adminTeams = await rawDb()
     .collection('teams')
-    .find({ $or: [{ admins: userId }, ...(ownedOrgIds.length ? [{ orgId: { $in: ownedOrgIds } }] : [])] }, { projection: { _id: 1 } })
+    .find({ $or: [{ admins: userId }, ...(ownedOrgIds.length ? [{ orgId: { $in: ownedOrgIds } }] : [])] }, { projection: { _id: 1, members: 1, admins: 1 } })
     .toArray();
-  const rows = await pulseUploadsCollection()
+  const page = await pulseUploadsCollection()
     .find({ $and: [query, adminScopeQuery(userId, adminTeams.map((team) => idOf(team._id)))] })
     .sort({ updatedAt: -1 })
     .limit(limit)
     .toArray();
+  // A support role by itself doesn't entitle someone to a private video's
+  // name or artifact id. Check conversation membership in one batch.
+  const ids = [...new Set(page.map((row) => row.target?.conversationId).filter(Boolean))];
+  const conversations = ids.length
+    ? await conversationsCollection().find({ _id: { $in: ids.map((id) => new ObjectId(id)) } }).toArray()
+    : [];
+  const byId = new Map(conversations.map((item) => [idOf(item._id), item]));
+  const byTeam = new Map(adminTeams.map((team) => [idOf(team._id), team]));
+  const rows = page.filter((row) => row.userId === userId || !row.target?.conversationId ||
+    canSee(byId.get(row.target.conversationId), userId, byTeam.get(row.teamId)));
   const userIds = [...new Set(rows.map((row) => row.userId))];
   const users = await rawDb()
     .collection('users')

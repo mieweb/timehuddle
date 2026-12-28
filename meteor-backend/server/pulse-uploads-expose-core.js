@@ -414,8 +414,8 @@ export function mineQuery(userId, now) {
  * caller's access is checked: `{ check: 'ticket', id }` (the ticket's team
  * sees everyone's), `{ check: 'clock', id }` (the session's owner and its
  * team's admins see it), or `{ check: 'own' }` (only the caller's own rows).
- * A Huddle key is own-only: one key holds every conversation of the team,
- * and a direct conversation's pending video must not reach the whole team
+ * Huddle uploads are own-only: a direct conversation's pending video
+ * must never reach the whole team
  * (#871 R21). Null for a key that isn't one.
  */
 export function forTargetScope(targetKey) {

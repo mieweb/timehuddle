@@ -285,6 +285,7 @@ describe('publications', () => {
 
   it("forTarget: a Huddle team's key shows only the caller's own rows (#871 R21)", () => {
     expect(forTargetScope(`huddle:${TEAM.toLowerCase()}`)).toEqual({ check: 'own' });
+    expect(forTargetScope(`huddle:${TEAM.toLowerCase()}:conversation`)).toEqual({ check: 'own' });
     expect(forTargetScope(`clock-plan:${TEAM.toLowerCase()}:2026-11-18`)).toEqual({ check: 'own' });
     expect(forTargetScope(`library:${USER.toLowerCase()}`)).toEqual({ check: 'own' });
     expect(forTargetScope(`ticket:${TICKET}`)).toEqual({ check: 'ticket', id: TICKET });

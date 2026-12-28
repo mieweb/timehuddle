@@ -12,6 +12,13 @@
  * Only this one field is ever kept. A time entry's other custom fields and its
  * comment are free text on an enterprise instance, so they are dropped the
  * moment an entry is read.
+ *
+ * The member picks the value from a dropdown (#786). Its choices are Redmine's
+ * own definition of the field, which only an administrator's key may read; see
+ * redmine-billable-field.js for how it reaches everyone else, and for the
+ * statuses seen on recent entries offered until it has. The value copied
+ * from recent entries is the dropdown's default. A field with no list of choices
+ * (free text) has no dropdown, and is copied as before.
  */
 
 import { mapInChunks } from './redmine-client';
@@ -22,8 +29,113 @@ const BILLABLE_NAME = /^billable( status)?$/i;
 // Issues looked up at once, so a long preview is not one burst at Redmine.
 const LOOKUPS_AT_ONCE = 5;
 
-function hasValue(value) {
+export function isBillableValue(value) {
+  return (
+    typeof value === 'string' ||
+    (Array.isArray(value) && value.every((each) => typeof each === 'string'))
+  );
+}
+
+export function hasValue(value) {
   return Array.isArray(value) ? value.length > 0 : typeof value === 'string' && value !== '';
+}
+
+// A yes/no field from a Redmine that lists no choices for it.
+const YES_NO = [
+  { value: '1', label: 'Yes' },
+  { value: '0', label: 'No' },
+];
+
+/**
+ * The Billable field as Redmine defines it, out of a `/custom_fields.json`
+ * answer: `{ id, name, required, multiple, options: [{ value, label }] }`, or
+ * null when the server has no Billable field on time entries, or one without a
+ * list of choices.
+ */
+export function billableDefinitionOf(customFields) {
+  const field = (Array.isArray(customFields) ? customFields : []).find(
+    (each) =>
+      each?.customized_type === 'time_entry' &&
+      Number.isInteger(each.id) &&
+      typeof each.name === 'string' &&
+      BILLABLE_NAME.test(each.name),
+  );
+  // A field members may not set has nothing to pick; its copied value goes as before.
+  if (!field || field.editable === false) return null;
+  const listed = (Array.isArray(field.possible_values) ? field.possible_values : [])
+    .filter((each) => typeof each?.value === 'string' && each.value !== '')
+    .map((each) => ({ value: each.value, label: each.label || each.value }));
+  const options = listed.length === 0 && field.field_format === 'bool' ? YES_NO : listed;
+  if (options.length === 0) return null;
+  return {
+    id: field.id,
+    name: field.name,
+    // Shown only to some roles, Redmine asks it only of them; Send is never held for the rest.
+    required: field.is_required === true && field.visible !== false,
+    multiple: field.multiple === true,
+    options,
+  };
+}
+
+/**
+ * The statuses seen on recent entries, `{ id, name, multiple, values }`, out of
+ * their Billable fields, newest first; null when none has one. The newest
+ * entry's field is the one in use: values of an older field under a Billable
+ * name are left out, as Redmine would refuse them.
+ */
+export function seenBillablesOf(fields) {
+  const current = fields.find(Boolean);
+  if (!current) return null;
+  const values = new Set();
+  let multiple = false;
+  for (const field of fields) {
+    if (field?.id !== current.id) continue;
+    if (Array.isArray(field.value)) multiple = true;
+    for (const value of [field.value].flat()) if (value) values.add(value);
+  }
+  return { id: current.id, name: current.name, multiple, values: [...values].sort() };
+}
+
+/**
+ * The dropdown built from statuses seen on recent entries, for a server whose
+ * definition no administrator's key has read. It offers only statuses someone
+ * has used, and is taken as required: a field that turns up on entries is the
+ * enterprise one, and Send waits for a status rather than be refused for none.
+ */
+export function seenDefinitionOf(seen) {
+  if (!seen?.values?.length) return null;
+  const yesNo = seen.values.every((value) => value === '0' || value === '1');
+  return {
+    id: seen.id,
+    name: seen.name,
+    required: true,
+    multiple: seen.multiple,
+    options: yesNo ? YES_NO : seen.values.map((value) => ({ value, label: value })),
+    seen: true,
+  };
+}
+
+/**
+ * A dropdown of seen statuses with the values copied for this preview's issues
+ * added, so a default is always one of its choices. Redmine's own definition is
+ * returned as it is: a copied value it does not offer is dropped instead.
+ */
+export function withCopiedChoices(definition, copiedFields) {
+  if (!definition?.seen) return definition;
+  const values = copiedFields.filter((field) => field?.id === definition.id).map((f) => f.value);
+  const known = new Set(definition.options.map((option) => option.value));
+  const added = [...new Set(values.flat())].filter((value) => value && !known.has(value));
+  if (!added.length) return definition;
+  const options = [...definition.options, ...added.map((value) => ({ value, label: value }))];
+  return { ...definition, options: options.sort((a, b) => a.label.localeCompare(b.label)) };
+}
+
+/** Whether every value chosen is one of the definition's choices. */
+export function isAllowedBillable(definition, value) {
+  const allowed = new Set(definition.options.map((option) => option.value));
+  const values = [value].flat();
+  if (!definition.multiple && values.length > 1) return false;
+  return values.every((each) => allowed.has(each));
 }
 
 /** The Billable field of one raw time entry, as `{ id, name, value }`, or null. */

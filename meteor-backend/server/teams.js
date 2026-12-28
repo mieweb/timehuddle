@@ -645,7 +645,9 @@ Meteor.methods({
   async 'teams.updateSettings'({
     teamId,
     requirePlanForClock,
+    autoStartFirstTicket,
     autoAcceptJoins,
+    huddleClosedWorkdayHours,
     pulseInApp,
     pulseClockInOut,
     pulseSharedDevice,
@@ -656,7 +658,9 @@ Meteor.methods({
     const settings = Object.fromEntries(
       Object.entries({
         requirePlanForClock,
+        autoStartFirstTicket,
         autoAcceptJoins,
+        huddleClosedWorkdayHours,
         pulseInApp,
         pulseClockInOut,
         pulseSharedDevice,

@@ -22,18 +22,19 @@ describe('markTappedNotificationRead', () => {
     const readAt = '2026-11-02T15:20:00.000Z';
     markOneRead.mockResolvedValue({ ok: true, readAt });
     const details = readEvents();
-    markTappedNotificationRead({ notificationId: 'n1', type: 'test' });
+    markTappedNotificationRead({ notificationId: 'n1' });
     await vi.waitFor(() => expect(details).toContainEqual({ id: 'n1', readAt }));
     expect(markOneRead).toHaveBeenCalledWith('n1');
   });
 
-  it('leaves a shift-end reminder unread for its prompt', () => {
-    markTappedNotificationRead({ notificationId: 'n2', type: 'shift-end-reminder' });
-    expect(markOneRead).not.toHaveBeenCalled();
+  it('marks a shift-end reminder read like any other; its prompt follows the shift, not read', () => {
+    markOneRead.mockResolvedValue({ ok: true, readAt: null });
+    markTappedNotificationRead({ notificationId: 'n2' });
+    expect(markOneRead).toHaveBeenCalledWith('n2');
   });
 
   it('does nothing without an id', () => {
-    markTappedNotificationRead({ type: 'test' });
+    markTappedNotificationRead({});
     expect(markOneRead).not.toHaveBeenCalled();
   });
 });

@@ -52,7 +52,9 @@ export type SignOutDialogStep =
   | 'sending'
   /** Delete is removing them. */
   | 'deleting'
-  /** Send now while offline: the videos are kept, and the person signs out or stays. */
+  /** On a shared phone, signing out must wait for delivery or explicit deletion. */
+  | 'waiting'
+  /** Send now while offline. Only personal phones can keep videos and sign out. */
   | 'offline';
 
 export interface SignOutPulseDialogProps {
@@ -95,7 +97,7 @@ export function SignOutPulseDialog({
       isLoading={step === 'sending'}
       loadingText={SIGN_OUT_TEXT.sending}
     >
-      {SIGN_OUT_TEXT.sendNow}
+      {step === 'waiting' ? SIGN_OUT_TEXT.checkAgain : SIGN_OUT_TEXT.sendNow}
     </Button>
   );
   const remove = (
@@ -117,7 +119,7 @@ export function SignOutPulseDialog({
   );
 
   let actions: React.ReactNode;
-  if (step === 'offline') {
+  if (step === 'offline' && !shared) {
     actions = (
       <>
         {cancel}
@@ -168,9 +170,12 @@ export function SignOutPulseDialog({
         <div role="status" aria-live="polite" className="sign-out-pulse-status">
           {step === 'offline' && (
             <Alert variant="warning" role="none">
-              <AlertDescription>{SIGN_OUT_TEXT.offline}</AlertDescription>
+              <AlertDescription>
+                {shared ? SIGN_OUT_TEXT.sharedOffline : SIGN_OUT_TEXT.offline}
+              </AlertDescription>
             </Alert>
           )}
+          {step === 'waiting' && SIGN_OUT_TEXT.sharedPending}
         </div>
         {error && (
           <Alert variant="danger" role="alert">
@@ -301,13 +306,27 @@ export function usePulseSignOut({
   const onSendNow = useCallback(async () => {
     const c = live.current.client;
     if (!c) return finish();
-    if (sendNowMode(live.current.online()) === 'offline') {
+    const checkOnly = asking?.step === 'waiting';
+    if (!checkOnly && sendNowMode(live.current.online()) === 'offline') {
       setAsking((prev) => prev && { ...prev, step: 'offline', error: null });
       return;
     }
     setAsking((prev) => prev && { ...prev, step: 'sending', error: null });
-    const { notSent } = await sendUnsent(c);
-    if (notSent === 0) return finish();
+    const { notSent } = checkOnly ? { notSent: 0 } : await sendUnsent(c);
+    if (notSent === 0) {
+      // PulseKit resolves upload() once queued. Signing out now would pause
+      // the upload and leave the video on a shared phone.
+      if (live.current.shared) {
+        const remaining = await freshUnsent(c, null, live.current.usageWaitMs);
+        if (remaining !== 0) {
+          setAsking(
+            (prev) => prev && { ...prev, unsent: remaining ?? prev.unsent, step: 'waiting' },
+          );
+          return;
+        }
+      }
+      return finish();
+    }
     setAsking(
       (prev) =>
         prev && {
@@ -316,7 +335,7 @@ export function usePulseSignOut({
           error: notSent === null ? SIGN_OUT_TEXT.sendFailed : SIGN_OUT_TEXT.notSent(notSent),
         },
     );
-  }, [finish]);
+  }, [asking?.step, finish]);
 
   const onDelete = useCallback(async () => {
     const c = live.current.client;

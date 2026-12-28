@@ -72,8 +72,7 @@ const TARGETS = {
         : null,
     key: (t) => `clock-plan:${t.teamId.toLowerCase()}:${t.postDate}`,
   },
-  // The conversation is where the post lands (decided at Send), not what the
-  // drafts group by: one composer per team (O9).
+  // A draft for a private conversation must never open in another audience's composer.
   huddle: {
     normalize: (t) => {
       if (!isId(t.teamId)) return null;
@@ -81,7 +80,7 @@ const TARGETS = {
       if (!isId(t.conversationId)) return null;
       return { kind: 'huddle', teamId: asStored(t.teamId), conversationId: asStored(t.conversationId) };
     },
-    key: (t) => `huddle:${t.teamId.toLowerCase()}`,
+    key: (t) => `huddle:${t.teamId.toLowerCase()}${t.conversationId ? ':' + t.conversationId.toLowerCase() : ''}`,
   },
   library: {
     normalize: () => ({ kind: 'library' }),
@@ -234,6 +233,7 @@ export function isTargetKey(key) {
   if (typeof key !== 'string' || key.length > MAX_TARGET_KEY_LENGTH || !TARGET_KEY_RE.test(key)) return false;
   const [kind, ...parts] = key.split(':');
   const isPart = (part) => /^[a-z0-9_-]{1,64}$/.test(part);
+  if (kind === 'huddle' && parts.length === 2) return parts.every(isPart);
   if (kind === 'clock-plan') return parts.length === 2 && isPart(parts[0]) && POST_DATE_RE.test(parts[1]);
   return Object.hasOwn(TARGETS, kind) && parts.length === 1 && isPart(parts[0]);
 }
@@ -252,7 +252,7 @@ export function destinationRequestOf(deliverAs, target) {
     case 'clock':
       return { kind: type.destinationKind, id: target.id };
     case 'huddle':
-      return { kind: 'huddle', teamId: target.teamId };
+      return { kind: 'huddle', teamId: target.teamId, ...(target.conversationId ? { conversationId: target.conversationId } : {}) };
     default:
       return { kind: 'library' };
   }

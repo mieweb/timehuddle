@@ -2,7 +2,7 @@
  * The Media page (`/app/media`, PLAN §5.1 F2, TH-8): Unsent videos at the
  * top, "Your library" below. Back from retirement only under the §7.2
  * visibility rule (mediaVisibility.ts); otherwise the route goes to the
- * Dashboard exactly as it did while retired.
+ * media library in Settings exactly as it did while retired.
  *
  * Unsent videos are this phone's drafts (Pulse's `listDrafts`, receipts of
  * the last 7 days included), joined with the server's record of their uploads
@@ -133,7 +133,7 @@ function useLibrary(enabled: boolean) {
 
 // ─── The page ─────────────────────────────────────────────────────────────────
 
-/** The route: the page under the visibility rule, else the Dashboard as before. */
+/** The route: the page under the visibility rule, else the media library in Settings as before. */
 export function MediaPage() {
   const embed = usePulseEmbed();
   const { search, replace } = useRouter();

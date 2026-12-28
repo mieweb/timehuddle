@@ -68,7 +68,7 @@ describe('startPulse', () => {
     ],
     ['the device is an iPad', { isIPad: true }, link('ipad')],
     [
-      'Android, before its plugin ships (PR4)',
+      'Android, even when the plugin reports support',
       { info: { supported: true, contract: { major: 1, minor: 1 }, platform: 'android' } },
       link('platform'),
     ],

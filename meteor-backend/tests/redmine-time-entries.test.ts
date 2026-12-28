@@ -14,6 +14,7 @@ import {
   isPushable,
   buildPushRows,
   roundUpMinutes,
+  owedDaySeconds,
   sendableForTicketDay,
   unsentTotals,
 } from '../server/redmine-time-entries';
@@ -23,7 +24,8 @@ import {
  * 2026-09-22: it keeps whole minutes and reports them back to two decimals.
  * `toHours` has to produce a value that survives this unchanged.
  */
-const asRedmineWouldStore = (hours: number) => Math.round((Math.round(hours * 60) / 60) * 100) / 100;
+const asRedmineWouldStore = (hours: number) =>
+  Math.round((Math.round(hours * 60) / 60) * 100) / 100;
 
 const DEVELOPMENT = { id: 9, name: 'Development' };
 
@@ -218,7 +220,9 @@ describe('unsentTotals (D5 — pushing a ticket-day more than once)', () => {
   });
 
   it('lists only the runs not yet sent', () => {
-    const totals = [{ ticketId: '15', date: '2026-09-21', seconds: 300, runSeconds: [60, 60, 180] }];
+    const totals = [
+      { ticketId: '15', date: '2026-09-21', seconds: 300, runSeconds: [60, 60, 180] },
+    ];
     const unsentRuns = (held: number) =>
       unsentTotals(totals, sent('15|2026-09-21', held))[0].runSeconds;
     expect(unsentTotals(totals, new Map())[0].runSeconds).toEqual([60, 60, 180]);
@@ -345,6 +349,16 @@ describe("rounding up (the Redmine server's setting)", () => {
   it('rounds whole minutes up to the step, or leaves them without one', () => {
     expect([5, 10, 15].map((each) => roundUpMinutes(282, each))).toEqual([285, 290, 285]);
     expect(roundUpMinutes(282, undefined)).toBe(282);
+  });
+
+  it('shows a day as Redmine gets it: less what was marked "Never send", then rounded (#916)', () => {
+    // 7m rounds to 15m; all of it kept from Redmine shows nothing.
+    expect(owedDaySeconds(7 * 60, 0, 15)).toBe(15 * 60);
+    expect(owedDaySeconds(7 * 60, 7 * 60, 15)).toBe(0);
+    // 3m tracked after 7m was kept back still rounds up on its own.
+    expect(owedDaySeconds(10 * 60, 7 * 60, 15)).toBe(15 * 60);
+    // Without a step, the time kept to send counts exactly.
+    expect(owedDaySeconds(10 * 60 + 30, 7 * 60, undefined)).toBe(3 * 60 + 30);
   });
 
   it('sends exact minutes, with no rounding detail, for a server that does not round', () => {

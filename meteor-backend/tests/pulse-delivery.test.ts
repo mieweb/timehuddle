@@ -161,6 +161,7 @@ afterAll(async () => {
   await db.collection('attachments').deleteMany({ addedBy: { $in: users } });
   await db.collection('mediaitems').deleteMany({ userId: { $in: users } });
   await db.collection('huddlePosts').deleteMany({ userId: { $in: users } });
+  await db.collection('huddleConversations').deleteMany({ teamId });
   await db.collection('notifications').deleteMany({ userId: { $in: users } });
   await db.collection('clockevents').deleteMany({ userId: { $in: users } });
   await db.collection('tickets').deleteMany({ teamId });
@@ -282,6 +283,61 @@ describe('delivered videos', () => {
     } finally {
       await db.collection('clockevents').updateOne({ _id: session }, { $set: { endTime: new Date() } });
     }
+  });
+
+  it('delivers to the selected private conversation without linking the shift or exposing a support row', async () => {
+    const db = await getDb();
+    const direct = new ObjectId();
+    const conversationId = direct.toHexString();
+    const memberIds = [leaverId, 'another-member'];
+    await db.collection('huddleConversations').insertOne({
+      _id: direct, kind: 'direct', teamId, memberIds, directKey: `${teamId}:${memberIds.join(':')}`,
+    });
+    const target = { kind: 'huddle', teamId, conversationId };
+    const refused = await begin({ type: 'huddle.post', target }, ownerJwt);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toMatch(/cannot post/i);
+    const session = new ObjectId();
+    await db.collection('clockevents').insertOne({
+      _id: session, teamId, userId: leaverId, startTime: Date.now() - 10_000, endTime: null,
+    });
+    const grant = await begin({ type: 'huddle.post', target }, leaverJwt);
+    expect(grant.ok, grant.error).toBe(true);
+    expect(await rowOf(grant.result.uploadId)).toMatchObject({
+      conversationId, sessionId: null, targetKey: `huddle:${teamId}:${conversationId}`,
+    });
+    const support = await wormhole<{ uploads: { id: string }[] }>('pulseUploads.adminList', { teamId }, ownerJwt);
+    expect(support.ok, support.error).toBe(true);
+    expect(support.result.uploads.map((row) => row.id)).not.toContain(grant.result.uploadId);
+    await uploadVideo(grant.result);
+    const row = await landed(grant.result.uploadId);
+    expect(row!.state).toBe('delivered');
+    const post = await db.collection('huddlePosts').findOne({
+      'attachments.url': `/pulsevault/artifacts/${grant.result.artifactId}`,
+    });
+    expect(post).toMatchObject({ conversationId, audienceIds: memberIds, userId: leaverId });
+    expect(post!.clockEventId).toBeUndefined();
+  });
+
+  it('keeps an expired workday video in the uploader’s library instead of redirecting to a new standup', async () => {
+    const db = await getDb();
+    const day = new ObjectId();
+    const conversationId = day.toHexString();
+    await db.collection('huddleConversations').insertOne({
+      _id: day, kind: 'workday', teamId, startedAt: new Date(Date.now() - 86_400_000),
+    });
+    const grant = await begin({ type: 'huddle.post', target: { kind: 'huddle', teamId, conversationId } });
+    expect(grant.ok, grant.error).toBe(true);
+    // Simulate delivery beyond the team's closed-workday window.
+    await db.collection('huddleConversations').updateOne(
+      { _id: day }, { $set: { closedAt: new Date(Date.now() - 40 * 86_400_000) } },
+    );
+    await uploadVideo(grant.result);
+    expect(await landed(grant.result.uploadId)).toMatchObject({ state: 'kept', postId: null });
+    expect(await db.collection('huddlePosts').countDocuments({ 'attachments.url': `/pulsevault/artifacts/${grant.result.artifactId}` })).toBe(0);
+    const profile = await wormhole<{ items: { videoid: string }[] }>('media.listForUser', { userId: ownerId }, leaverJwt);
+    expect(profile.ok, profile.error).toBe(true);
+    expect(profile.result.items.map((item) => item.videoid)).not.toContain(grant.result.artifactId);
   });
 
   it("attachments.list gives a captioned video its captionsUrl, and the row what it became", async () => {

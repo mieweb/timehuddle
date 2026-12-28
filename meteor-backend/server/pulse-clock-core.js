@@ -9,11 +9,11 @@
  * `clock.startWithPlan` with `at` = the Send. One call, three steps:
  *  1. `intent`: the draft's `pulseUploads` row (pulse-uploads.js's
  *     insertIntent), so its uploadId exists before anything names it;
- *  2. `post`: the wrap-up line appended to the session's post, or the plan
+ *  2. `post`: the session's video wrap-up post or the plan
  *     post made, each carrying `pendingVideos: [{uploadId, role, at}]`. The
  *     wrap-up sets `wrapUpAt`, so the plan-first gate in clockStop passes
  *     with no change to it;
- *  3. `clock`: clockStop or clockStart at `at`.
+ *  3. `clock`: clockStop or clockStart shares the post’s server time (#959).
  * A retry (the call timed out, or failed after a step) finds what the last
  * one left, and runs only the steps it didn't finish (clockCallSteps). The
  * call is idempotent per (userId, draftKey) (PLAN AD32): a second Send of
@@ -24,7 +24,6 @@
  * deleted, or sending is cancelled), the post is marked missing it instead
  * (missingVideoWrite), and the clock record stays as it is (Q1).
  */
-import { clientTimeOrNow } from './client-time-core.js';
 import { isClockType, normalizeTarget, pulseUploadType, targetKeyOf } from './pulse-upload-types.js';
 import { isDraftKey, uploadSizeRefusal } from './pulse-uploads-core.js';
 import { cleanVideoName } from './video-names-core.js';
@@ -47,7 +46,7 @@ export const PULSE_CLOCK_LIMIT = Object.freeze({ limit: 30, windowMs: MINUTE_MS 
 const ARGS = {
   teamId: { type: 'string', maxLength: 64 },
   postDate: { type: 'string', description: "YYYY-MM-DD: the poster's calendar day" },
-  at: { type: 'number', description: 'ms epoch of Send (device time); older than 30 minutes reads as now' },
+  at: { type: 'number', description: 'ms epoch of Send on the phone. The server sets the session time.' },
   draftKey: { type: 'string', maxLength: 200, description: '<installationId>:<draftId>; the call is idempotent per draftKey' },
   bytes: { type: 'number', description: 'The merged video, so a too-large one is refused before any clock change' },
   name: { type: ['string', 'null'], description: "The draft's name" },
@@ -75,7 +74,7 @@ export const PULSE_CLOCK_METHODS = Object.freeze({
   'clock.stopWithVideo': Object.freeze({
     rateLimit: PULSE_CLOCK_LIMIT,
     description:
-      'Clock out at Send with a Pulse wrap-up video on its way: appends the wrap-up line to the session post (which passes the plan-first gate), records the video as expected there, and ends the session at `at`. Idempotent per draftKey; a too-large video changes nothing. ' +
+      'Clock out at Send with a Pulse wrap-up video on its way: creates a wrap-up post for the session (which passes the plan-first gate), records the video as expected there, and ends the session at the server time of the post. Idempotent per draftKey; a too-large video changes nothing. ' +
       limitText(PULSE_CLOCK_LIMIT),
     inputSchema: {
       type: 'object',
@@ -90,7 +89,7 @@ export const PULSE_CLOCK_METHODS = Object.freeze({
   'clock.startWithPlan': Object.freeze({
     rateLimit: PULSE_CLOCK_LIMIT,
     description:
-      'Clock in at Send with a Pulse plan video on its way: makes the plan post, records the video as expected there, and starts a session at `at` with that plan. Idempotent per draftKey; a too-large video changes nothing. ' +
+      'Clock in at Send with a Pulse plan video on its way: makes the plan post, records the video as expected there, and starts a session with the server time of that plan. Idempotent per draftKey; a too-large video changes nothing. ' +
       limitText(PULSE_CLOCK_LIMIT),
     inputSchema: {
       type: 'object',
@@ -162,24 +161,10 @@ export function checkClockCallArgs(name, userId, args) {
   };
 }
 
-// ─── Time ────────────────────────────────────────────────────────────────────
-
-/**
- * When the clock action of a Send at `at` (ms) is recorded: `at`, as
- * clock.js's clientTimeOrNow takes a press time, so older than 30 minutes
- * (or ahead of the server) reads as `now`. The row keeps it as `sentAt`, and
- * a retry clocks at it again (O13). clockStop/clockStart still hold it to the
- * session (never before it started); the clockEvent they return is what the
- * person is told.
- */
-export function clockActionTime(at, now) {
-  return clientTimeOrNow(at, now);
-}
-
 // ─── What the call writes ────────────────────────────────────────────────────
 
 /**
- * The line a wrap-up adds under the session post's plan: today's words, as
+ * The line a video wrap-up posts for the session: today's words, as
  * the link flow's wrap-up writes them (pulse-destinations.js). The one place
  * they are built for a Pulse wrap-up, so a change on main (#857) is a change
  * here.
@@ -197,8 +182,7 @@ export function videoMark(uploadId, role, at) {
 /**
  * huddle.js's appendWrapUp options for a wrap-up sent at `at`: the line, no
  * attachment (the video attaches when it lands), and the video expected.
- * appendWrapUp finds the session's post with SESSION_POST_FILTER, so an
- * update post never takes it, and makes one when the session has none.
+ * appendWrapUp creates a separate post, leaving the plan and updates alone.
  */
 export function wrapUpOptions(value, uploadId, at) {
   return {
@@ -268,8 +252,8 @@ export function markedPostOf(row, posts) {
  * exists: `row` (the draft's clock row, null for none), `posts` (posts that
  * may be the call's) and, for a stop, `session` (the session it ends; a
  * plan is clocked in once its post is linked to one). Returns `{ steps, postId }`:
- * `steps` in order, of `intent` (insert the row), `post` (append the wrap-up
- * or make the plan post) and `clock` (clockStop or clockStart); `postId` is
+ * `steps` in order, of `intent` (insert the row), `post` (make the wrap-up
+ * or plan post) and `clock` (clockStop or clockStart); `postId` is
  * the call's post when it exists. Nothing left is a repeat: it answers as
  * the first call did.
  *
