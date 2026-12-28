@@ -10,6 +10,7 @@ import {
   type TeamSettingKey,
 } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
+import { usePulseEmbed } from '../pulse-embed/usePulseEmbed';
 import { TeamChoiceSettingRow } from './TeamChoiceSettingRow';
 import { TeamSettingRow } from './TeamSettingRow';
 import { PULSE_SETTING_KEYS, SETTINGS_STRINGS } from './settingsCopy';
@@ -35,6 +36,7 @@ const PULSE_ROW_CLASS = {
  */
 export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
   const { refetchTeams } = useTeam();
+  const { refresh: refreshPulse } = usePulseEmbed();
   // The switch shows the value being saved until the server confirms it.
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Partial<Record<TeamSettingKey, boolean>>>({});
@@ -56,6 +58,8 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
       try {
         await teamApi.updateSettings(team.id, { [key]: value });
         refetchTeams();
+        // The recorder reads its own resolved settings from pulseUploadTypes.list.
+        if (key in PULSE_ROW_CLASS) refreshPulse();
       } catch (e: any) {
         setError({ key, message: e.message || SETTINGS_STRINGS.failedToSave });
       } finally {
@@ -63,7 +67,7 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
         setPending({});
       }
     },
-    [team.id, refetchTeams],
+    [team.id, refetchTeams, refreshPulse],
   );
 
   // `hours` null resets the setting to the inherited one.

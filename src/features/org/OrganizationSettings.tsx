@@ -17,8 +17,9 @@ import {
 import { useRefresh } from '../../lib/RefreshContext';
 import { useTeam } from '../../lib/TeamContext';
 import { NOTIFICATION_DEFAULT_ROWS } from '../notifications/notificationCopy';
+import { usePulseEmbed } from '../pulse-embed/usePulseEmbed';
 import { DefaultsCard, type DefaultSettingRow } from '../settings/DefaultsCard';
-import { SETTINGS_STRINGS, pulseDefaultRows } from '../settings/settingsCopy';
+import { SETTINGS_STRINGS, changesPulseDefaults, pulseDefaultRows } from '../settings/settingsCopy';
 import { TicketIdsCard } from './TicketIdsCard';
 import { RepoLinksCard } from './RepoLinksCard';
 
@@ -70,6 +71,7 @@ interface Loaded {
 }
 
 export const OrganizationSettings: React.FC = () => {
+  const { refresh: refreshPulse } = usePulseEmbed();
   const { selectedOrgId, organizations, enterprises, refreshTeamSettings, refetchOrganizations } =
     useTeam();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -116,6 +118,7 @@ export const OrganizationSettings: React.FC = () => {
         loadSeq.current++;
         setLoaded((prev) => (prev?.orgId === selectedOrgId ? { ...prev, view } : prev));
         refreshTeamSettings();
+        if (changesPulseDefaults(patch)) refreshPulse();
         refetchOrganizations();
       } catch (err) {
         setSaveError(err instanceof ApiError ? err.message : STRINGS.failedToSave);
@@ -123,7 +126,7 @@ export const OrganizationSettings: React.FC = () => {
         setSaving(false);
       }
     },
-    [selectedOrgId, refreshTeamSettings, refetchOrganizations],
+    [selectedOrgId, refreshTeamSettings, refetchOrganizations, refreshPulse],
   );
 
   // Names for "Locked by …" / "Inherited from …"; the enterprise's is absent for non-members.

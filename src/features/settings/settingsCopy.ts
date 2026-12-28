@@ -1,5 +1,5 @@
 // Every user-facing string for the settings UI, in one place until the app has i18n.
-import type { PulseSettingKey, ResolvedSetting } from '../../lib/api';
+import type { PulseSettingKey, ResolvedSetting, SettingsPatch } from '../../lib/api';
 import type { DefaultSettingRow } from './DefaultsCard';
 
 export type SettingsLevel = 'team' | 'org' | 'enterprise';
@@ -121,6 +121,18 @@ export const PULSE_SETTING_KEYS: readonly PulseSettingKey[] = [
   'pulseClockInOut',
   'pulseSharedDevice',
 ];
+
+export function changesPulseDefaults({
+  settings,
+  locks,
+}: {
+  settings?: SettingsPatch;
+  locks?: SettingsPatch;
+}) {
+  return PULSE_SETTING_KEYS.some(
+    (key) => settings?.[key] !== undefined || locks?.[key] !== undefined,
+  );
+}
 
 /** The Pulse rows of an organization's or enterprise's defaults, each lockable. */
 export function pulseDefaultRows(level: Exclude<SettingsLevel, 'team'>): DefaultSettingRow[] {

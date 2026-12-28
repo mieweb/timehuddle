@@ -10,10 +10,16 @@ import {
 } from '../../lib/api';
 import { ENTERPRISE_DEFAULT_ROWS } from '../enterprise/EnterpriseSettings';
 import { TEAM_DEFAULT_ROWS } from '../org/OrganizationSettings';
+import { PulseEmbedContext, PULSE_EMBED_OFF } from '../pulse-embed/usePulseEmbed';
 import { DefaultsCard } from './DefaultsCard';
 import { TeamSettingRow } from './TeamSettingRow';
 import { TeamSettingsRows } from './TeamSettingsRows';
-import { PULSE_SETTING_KEYS, SETTINGS_STRINGS, describeSetting } from './settingsCopy';
+import {
+  PULSE_SETTING_KEYS,
+  SETTINGS_STRINGS,
+  changesPulseDefaults,
+  describeSetting,
+} from './settingsCopy';
 
 const teamContext = vi.hoisted(() => ({ refetchTeams: vi.fn() }));
 vi.mock('../../lib/TeamContext', () => ({
@@ -211,18 +217,32 @@ describe('TeamSettingsRows, Pulse', () => {
     }
   });
 
-  it.each(PULSE_SETTING_KEYS)('saves %s on the team when toggled', async (key) => {
-    render(
-      <TeamSettingsRows
-        team={makeTeam({ pulseInApp: off(), pulseClockInOut: off(), pulseSharedDevice: off() })}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole('switch', { name: SETTINGS_STRINGS.teamSettings[key].switchLabel }),
-    );
-    expect(teamApi.updateSettings).toHaveBeenCalledWith('team-1', { [key]: true });
-    await waitFor(() => expect(teamContext.refetchTeams).toHaveBeenCalledOnce());
+  it('detects changes to inherited recording settings, including resets and locks', () => {
+    expect(changesPulseDefaults({ settings: { pulseInApp: false } })).toBe(true);
+    expect(changesPulseDefaults({ settings: { pulseClockInOut: null } })).toBe(true);
+    expect(changesPulseDefaults({ locks: { pulseSharedDevice: true } })).toBe(true);
+    expect(changesPulseDefaults({ settings: { autoAcceptJoins: true } })).toBe(false);
   });
+
+  it.each(PULSE_SETTING_KEYS)(
+    'saves %s and refreshes the recorder without relaunching',
+    async (key) => {
+      const refresh = vi.fn();
+      render(
+        <PulseEmbedContext.Provider value={{ ...PULSE_EMBED_OFF, refresh }}>
+          <TeamSettingsRows
+            team={makeTeam({ pulseInApp: off(), pulseClockInOut: off(), pulseSharedDevice: off() })}
+          />
+        </PulseEmbedContext.Provider>,
+      );
+      fireEvent.click(
+        screen.getByRole('switch', { name: SETTINGS_STRINGS.teamSettings[key].switchLabel }),
+      );
+      expect(teamApi.updateSettings).toHaveBeenCalledWith('team-1', { [key]: true });
+      await waitFor(() => expect(teamContext.refetchTeams).toHaveBeenCalledOnce());
+      expect(refresh).toHaveBeenCalledOnce();
+    },
+  );
 
   it('shows a failed save under the row that failed, not under the Clock group', async () => {
     vi.mocked(teamApi.updateSettings).mockRejectedValue(new Error('Not allowed'));
