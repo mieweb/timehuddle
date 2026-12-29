@@ -1727,9 +1727,9 @@ Meteor.methods({
       // stores its pastes as the admin's), then the author's other uploads
       // only its earlier versions still showed.
       await discardUnreferencedInlineImages(
-    console.log('[DEBUG-881] deletePost', postId, 'await discardUnreferencedInlineImages(', Date.now() - __t);
         [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
       );
+    console.log('[DEBUG-881] deletePost', postId, 'inline images', Date.now() - __t);
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
     console.log('[DEBUG-881] deletePost', postId, 'await discardUnusedUploads(deletedPost.a', Date.now() - __t);
       await discardRevisionUploads(deletedPost);
