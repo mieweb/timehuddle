@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { isNewer } from '@timehuddle/ota-version';
 
 import {
+  bundleFileName,
   NO_FLOOR,
   checkAnswer,
   compatibleManifest,
@@ -14,6 +15,7 @@ import {
   isValidFloor,
   latestAnswer,
   publishPlan,
+  unreferencedBundles,
 } from '../server/ota-floors-core';
 
 type Manifest = {
@@ -363,5 +365,27 @@ describe('floor names', () => {
     expect(floorFromFileName('1.2.0.json.ab12.tmp')).toBeNull();
     expect(floorFromFileName('latest.json')).toBeNull();
     expect(floorFromFileName('.DS_Store')).toBeNull();
+  });
+});
+
+describe('bundle archives', () => {
+  it('gives the same version with different bytes its own archive', () => {
+    const before = bundleFileName('1.5.0', 'a'.repeat(64));
+    const after = bundleFileName('1.5.0', 'b'.repeat(64));
+    expect(before).not.toBe(after);
+    expect(before).toMatch(/^1\.5\.0-a{16}\.zip$/);
+  });
+
+  it('a 1.5.0 republished at a new floor keeps the archive the old floor still names', () => {
+    const floorFree = bundle('1.5.0', { file: bundleFileName('1.5.0', 'a'.repeat(64)) });
+    const plan = publishPlan({
+      previous: floorFree,
+      manifest: bundle('1.5.0', { file: bundleFileName('1.5.0', 'b'.repeat(64)) }),
+      requestedFloor: '1.5.0',
+    });
+    expect(plan.error).toBeUndefined();
+    const manifests = [plan.latest, ...plan.floorWrites!.map((write) => write.manifest)];
+    const files = [floorFree.file, plan.latest!.file, '1.4.9.zip', 'notes.txt'];
+    expect(unreferencedBundles(files, manifests)).toEqual(['1.4.9.zip']);
   });
 });

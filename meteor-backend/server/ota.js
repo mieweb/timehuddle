@@ -6,7 +6,7 @@
  *                                              → metadata of the newest bundle that shell can
  *                                                run (latest.json until a floor is published;
  *                                                without nativeBuild, the newest floor-free one)
- *   GET  /ota/bundles/<channel>/<version>.zip  → bundle download
+ *   GET  /ota/bundles/<channel>/<file>.zip     → bundle download
  *   POST /ota/publish?channel=&version=[&minVersion=][&nativeFloor=]
  *                                              → publish a bundle (Bearer token)
  *   POST /ota/min-version?channel=&version=    → gate stale clients (Bearer token)
@@ -33,7 +33,8 @@
  * Layout on disk (OTA_DIR, default data/ota):
  *   <channel>/latest.json            { version, file, checksum, size, publishedAt, minVersion, nativeFloor }
  *   <channel>/floors/<floor>.json    the newest bundle published at that floor (same shape)
- *   <channel>/<version>.zip
+ *   <channel>/<version>-<checksum prefix>.zip  one per distinct bundle a manifest names;
+ *                                    the rest are deleted at each publish
  *
  * Protocol: https://capgo.app/docs/plugin/self-hosted/auto-update/
  */
@@ -44,11 +45,13 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import {
+  bundleFileName,
   checkAnswer,
   floorFileName,
   floorFromFileName,
   latestAnswer,
   publishPlan,
+  unreferencedBundles,
 } from './ota-floors-core';
 import { persistentDir } from './storage-paths';
 
@@ -148,6 +151,22 @@ async function writeLatest(channel, manifest) {
 
 async function writeFloor(channel, floor, manifest) {
   await writeManifest(path.join(OTA_DIR, channel, 'floors'), floorFileName(floor), manifest);
+}
+
+/** Delete the channel's archives no manifest names any more (best-effort). */
+async function pruneBundles(channel) {
+  try {
+    const dir = path.join(OTA_DIR, channel);
+    const latest = await readLatest(channel);
+    // Unreadable, it names nothing: delete nothing rather than the live bundle.
+    if (!latest?.file) return;
+    const manifests = [latest, ...(await readFloors(channel))];
+    for (const file of unreferencedBundles(await fsp.readdir(dir), manifests)) {
+      await fsp.unlink(path.join(dir, file)).catch(() => {});
+    }
+  } catch (err) {
+    console.warn(`[ota] pruning ${channel} bundles failed:`, err);
+  }
 }
 
 function bundleUrl(channel, file) {
@@ -349,7 +368,7 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
   const minVersion = requestedMin ?? previous?.minVersion;
 
   const checksum = createHash('sha256').update(zip).digest('hex');
-  const file = `${version}.zip`;
+  const file = bundleFileName(version, checksum);
   const manifest = {
     version,
     file,
@@ -380,6 +399,7 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
     await writeFloor(channel, floor, floorManifest);
   }
   await writeLatest(channel, plan.latest);
+  await pruneBundles(channel);
 
   const floorNote = plan.latest.nativeFloor ? `, native floor ${plan.latest.nativeFloor}` : '';
   console.log(`[ota] published ${channel} ${version} (${zip.length} bytes${floorNote})`);

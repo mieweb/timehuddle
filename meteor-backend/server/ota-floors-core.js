@@ -167,3 +167,22 @@ export function publishPlan({ previous, manifest, requestedFloor }) {
 
   return { latest, floorWrites };
 }
+
+/**
+ * The archive a bundle is stored as: its version and the start of its
+ * checksum. A version republished with different bytes (every push to main
+ * republishes the current one) gets a file of its own, so a floor that still
+ * serves the earlier bytes keeps an archive matching its manifest.
+ */
+export function bundleFileName(version, checksum) {
+  return `${version}-${String(checksum).slice(0, 16)}.zip`;
+}
+
+/**
+ * The archives in a channel's folder (`files`, file names) that no manifest
+ * (`manifests`: latest.json and each floor's) names any more: safe to delete.
+ */
+export function unreferencedBundles(files, manifests) {
+  const named = new Set(manifests.map((manifest) => manifest?.file).filter(Boolean));
+  return files.filter((file) => file.endsWith('.zip') && !named.has(file));
+}
