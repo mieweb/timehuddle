@@ -303,8 +303,27 @@ export function useSessionLog(ref: LogRef | null) {
     if (!rows.some((row) => row.manual) && defaults.reduce((a, b) => a + b, 0) === budget) {
       return setShares(defaults);
     }
-    const each = Math.floor(budget / rows.length);
-    setShares(rows.map((_, i) => each + (i < budget % rows.length ? 1 : 0)));
+    // Match the server's evenTicketSplit. A ticket gets one share even
+    // when it has separate editor rows for several recorded destinations.
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = row.baseKey ?? row.key;
+      const group = groups.get(key) ?? [];
+      group.push(row);
+      groups.set(key, group);
+    }
+    const even = distribute(budget, Array(groups.size).fill(1));
+    const minutes = rows.map(() => 0);
+    [...groups.values()].forEach((group, i) => {
+      const weights = group.map(
+        (row) => row.destinationSeconds ?? row.redmine?.seconds ?? row.timerSeconds,
+      );
+      const shares = distribute(even[i], weights);
+      group.forEach((row, j) => {
+        minutes[row.index] = shares[j];
+      });
+    });
+    setShares(minutes);
   };
 
   /** Saves a period's split (the GitHub card); a day is only ever sent. */

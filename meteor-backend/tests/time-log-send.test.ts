@@ -926,6 +926,83 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect((await unsentDays()).map((each) => each.date)).not.toContain(workDate);
   });
 
+  it('keeps a running timer on its original ticket after a mid-session send', async () => {
+    const db = await getDb();
+    const start = Date.now() - 30 * MIN;
+    const clockEventId = await session(start, start, [[HUDDLE_TICKET, start, start, date, '101']]);
+    const shift = { _id: new ObjectId(clockEventId) };
+    await db.collection('clockevents').updateOne(shift, { $set: { endTime: null } });
+    const run = await db
+      .collection('timers')
+      .findOneAndUpdate({ clockEventId }, { $set: { endTime: null, durationSeconds: null } });
+    const { insertedId } = await db.collection('tickets').insertOne({
+      title: 'Move destination',
+      linkedIssue: { source: 'redmine', id: '202' },
+    });
+    const move = (entryId: string) =>
+      wormhole('timers.updateEntry', { entryId, ticketId: insertedId.toHexString() }, jwt);
+    try {
+      const { cutAt } = (await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId }, jwt))
+        .result;
+      const entries = [{ key: HUDDLE_TICKET, minutes: 30 }];
+      const sent = await wormhole<Sent>('timeLog.send', { clockEventId, cutAt, entries }, jwt);
+      expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+      expect((await move(run!.workItemId)).error).toMatch(/already included in a time log/i);
+      expect(await db.collection('timers').findOne({ clockEventId })).toMatchObject({
+        redmineIssueId: '101',
+      });
+
+      const endTime = cutAt + 30 * MIN;
+      const durationSeconds = Math.floor((endTime - start) / 1000);
+      await db.collection('clockevents').updateOne(shift, { $set: { endTime } });
+      await db
+        .collection('timers')
+        .updateOne({ clockEventId }, { $set: { endTime, durationSeconds } });
+      expect((await send(clockEventId, entries)).result.sentToRedmineAt).toEqual(
+        expect.any(Number),
+      );
+      expect(created.map((row) => [row.issue_id, row.hours])).toEqual([
+        [101, 0.5],
+        [101, 0.5],
+      ]);
+      expect((await move(run!.workItemId)).error).toMatch(/already included in a time log/i);
+      await expectLogged(HUDDLE_TICKET, 60);
+      const preview = await wormhole<{ rows: unknown[] }>('redmine.timeEntries.preview', {}, jwt);
+      expect(preview.result.rows).toEqual([]);
+    } finally {
+      await db.collection('tickets').deleteOne({ _id: insertedId });
+    }
+  });
+
+  it('allows moving a new run that started exactly at a sent cut', async () => {
+    const db = await getDb();
+    const cutAt = at(9, 30);
+    const clockEventId = await session(at(9, 0), at(10, 0), [
+      [HUDDLE_TICKET, cutAt, at(10, 0), date, '101'],
+    ]);
+    const run = await db.collection('timers').findOne({ clockEventId });
+    await db
+      .collection('timelogs')
+      .insertOne({ userId, clockEventId, cutAt, sendStartedAt: cutAt });
+    const { insertedId } = await db.collection('tickets').insertOne({
+      title: 'Move destination',
+      linkedIssue: { source: 'redmine', id: '202' },
+    });
+    try {
+      const moved = await wormhole(
+        'timers.updateEntry',
+        { entryId: run!.workItemId, ticketId: insertedId.toHexString() },
+        jwt,
+      );
+      expect(moved.ok).toBe(true);
+      expect(await db.collection('timers').findOne({ clockEventId })).toMatchObject({
+        redmineIssueId: '202',
+      });
+    } finally {
+      await db.collection('tickets').deleteOne({ _id: insertedId });
+    }
+  });
+
   it('counts a mid-session send on the first open run and only the remainder when it stops', async () => {
     const db = await getDb();
     const start = Date.now() - 30 * MIN;

@@ -6,29 +6,12 @@
  */
 import { Text } from '@mieweb/ui';
 import { GithubWorkIcon } from '@ui/GithubWorkIcon';
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 
-import { ticketApi, type GithubWorkItem } from '../../../lib/api';
+import type { GithubWorkItem } from '../../../lib/api';
 import { ticketLinkText } from './ticketLinkStrings';
 
-export const LinkedGithubWorkList: React.FC<{ ticketId: string; issueId: string }> = ({
-  ticketId,
-  issueId,
-}) => {
-  const [items, setItems] = useState<GithubWorkItem[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    ticketApi
-      .githubWork(ticketId)
-      .then(({ items: found }) => !cancelled && setItems(found))
-      .catch(() => !cancelled && setItems([]));
-    return () => {
-      cancelled = true;
-    };
-    // Read again when the ticket is linked to another issue.
-  }, [ticketId, issueId]);
-
+export const LinkedGithubWorkList: React.FC<{ items: GithubWorkItem[] }> = ({ items }) => {
   if (!items.length) return null;
   return (
     <section

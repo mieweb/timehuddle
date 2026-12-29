@@ -3579,6 +3579,8 @@ export interface TimeLogPeriod {
     manual?: TimeLogEntry['manual'];
     baseKey?: string;
     redmineIssueId?: string | null;
+    /** Recorded seconds for this destination, including timer edits and partial sends. */
+    destinationSeconds?: number;
     evenMinutes: number;
     github: GithubWorkItem[];
     /** Its Redmine entry as the push dialog shows it; null for a ticket with no issue or no minutes. */

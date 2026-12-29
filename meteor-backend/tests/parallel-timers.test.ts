@@ -298,6 +298,42 @@ describe('parallel timers off', () => {
   });
 });
 
+describe('shifts on teams with legacy string IDs', () => {
+  it.each([false, true])('reads and applies parallelTimers=%s on timer starts', async (enabled) => {
+    await setParallel(enabled);
+    const db = await getDb();
+    const legacyId = 'legacy' + new ObjectId().toHexString();
+    const legacy = {
+      _id: legacyId,
+      orgId: orgId.toHexString(),
+      members: [userId],
+      code: CODE + 'L',
+    };
+    const teams = db.collection<typeof legacy>('teams');
+    const shift = {
+      _id: new ObjectId(),
+      userId,
+      teamId: legacyId,
+      startTime: Date.now(),
+      endTime: null,
+    };
+    await teams.insertOne(legacy);
+    try {
+      await db.collection('clockevents').insertOne(shift);
+      expect((await running()).parallel).toBe(enabled);
+      const a = await start(ticketIds[0]);
+      const b = await start(ticketIds[1]);
+      const now = await running();
+      expect(now.parallel).toBe(enabled);
+      expect(now.sessions.map((s) => s.id).sort()).toEqual(enabled ? [a.id, b.id].sort() : [b.id]);
+    } finally {
+      await db.collection('timers').deleteMany({ clockEventId: shift._id.toHexString() });
+      await db.collection('clockevents').deleteOne({ _id: shift._id });
+      await teams.deleteOne({ _id: legacyId });
+    }
+  });
+});
+
 describe('Work week totals', () => {
   it('splits overnight work in the requested zone before merging overlaps, even across weeks', async () => {
     const db = await getDb();

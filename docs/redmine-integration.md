@@ -40,6 +40,10 @@ By default, starting another ticket stops the previous timer. If your organizati
 
 You can review timer history on the Work page, under the shift in your Dashboard timesheet, and in **Activity** on the issue’s page.
 
+On a TimeHuddle ticket linked to Redmine, **Open linked GitHub work** lists open issues and pull requests mentioned in either description. When you edit a description and save, check that the list shows the updated link. Remove the link and save again to take it off the list, provided the other description doesn’t mention it.
+
+![The saved Redmine description and Open linked GitHub work both show acme/clock#351.](./pr-assets/983/review/links-after-desktop.png)
+
 ### 6. Send your time to Redmine
 
 **At clock-out**, review **Send time to Redmine**. It groups the day’s unsent sessions with Redmine work and combines repeated tickets. If your shift ended automatically while the app was closed, the review opens when you return to Clock and your latest session has time waiting. If several days are waiting, use **Day** to choose one. **Later** closes the prompt without sending. This browser remembers which sessions you’ve already reviewed. Reopen it from **Clock → Send work entries to Redmine**.

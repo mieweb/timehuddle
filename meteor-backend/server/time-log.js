@@ -1013,6 +1013,9 @@ async function logView(userId, { worked: live, budget, row, account, even: given
         key: ticket.key,
         ...destinationFields(ticket),
         timerSeconds: ticket.timerSeconds,
+        ...(ticket.baseKey && {
+          destinationSeconds: ticket.days.reduce((sum, day) => sum + day.seconds, 0),
+        }),
         ...(ticket.manual && { manual: ticket.manual }),
         evenMinutes: even[i],
         title: display.get(ticket.baseKey ?? ticket.key)?.title ?? null,

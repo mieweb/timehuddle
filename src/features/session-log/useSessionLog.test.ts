@@ -356,6 +356,39 @@ describe('missed tickets in a session log', () => {
     expect(result.current.entries[1].github).toEqual([]);
   });
 
+  it.each([
+    { budget: 120, seconds: [5400, 1800], expected: [45, 15, 60] },
+    { budget: 121, seconds: [1800, 1800], expected: [31, 30, 60] },
+    { budget: 122, seconds: [0, 0], expected: [61, 0, 61] },
+  ])(
+    'splits $budget minutes by ticket before dividing a relinked ticket among its destinations',
+    async ({ budget, seconds, expected }) => {
+      const ticket = period().tickets[0];
+      const tickets = ['101', '202'].map((redmineIssueId, i) => ({
+        ...ticket,
+        key: i ? ticket.key + '|redmine:202' : ticket.key,
+        baseKey: ticket.key,
+        redmineIssueId,
+        // Recorded seconds can differ from elapsed timer time after an edit.
+        destinationSeconds: seconds[i],
+        evenMinutes: i ? 30 : budget - 30,
+      }));
+      const entries = tickets.map(({ key }, i) => ({
+        key,
+        minutes: i ? 30 : budget - 30,
+        github: [],
+      }));
+      forPeriod.mockResolvedValue({ ...period(), budget, tickets, entries });
+      previewTicket.mockResolvedValue(missed);
+      const { result } = renderHook(() => useSessionLog(session));
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(() => result.current.addTicket(missed.key));
+      act(() => result.current.splitEvenly());
+      expect(result.current.entries.map((entry) => entry.minutes)).toEqual(expected);
+      expect(result.current.blocked).toBe(false);
+    },
+  );
+
   it('recalculates the whole split after removing a previously saved manual ticket', async () => {
     const initial = period();
     forPeriod.mockResolvedValue({

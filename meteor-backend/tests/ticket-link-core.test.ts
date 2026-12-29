@@ -198,7 +198,7 @@ describe('sessionIssuesAfterMove', () => {
     expect(issuesOf({ sessions, nextIssueId: '900', ledger: sent('700') })).toEqual(['700', '900']);
   });
 
-  it('always moves a session that is still running, since none of it can have been sent', () => {
+  it('moves an uncovered running session even if the push dialog handled a closed one', () => {
     const sessions = [
       { _id: 'a', redmineIssueId: '700', date: day, endTime: 2 },
       { _id: 'b', redmineIssueId: '700', date: day, endTime: null },

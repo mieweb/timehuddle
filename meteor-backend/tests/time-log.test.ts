@@ -237,6 +237,10 @@ describe('reporting reviewed local time', () => {
         .updateOne({ clockEventId, startTime }, { $set: { redmineIssueId } });
     }
 
+    // Edited timer time sets the destination weights even without a Redmine account.
+    await db
+      .collection('timers')
+      .updateOne({ clockEventId, redmineIssueId: '101' }, { $set: { durationSeconds: 300 } });
     const entries = [
       { key, baseKey: key, redmineIssueId: '101', minutes: 30 },
       { key: `${key}|redmine:202`, baseKey: key, redmineIssueId: '202', minutes: 30 },
@@ -244,6 +248,10 @@ describe('reporting reviewed local time', () => {
     expect((await wormhole('timeLog.save', { clockEventId, entries }, jwt)).ok).toBe(true);
     const saved = await wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
     expect(saved.result.entries).toMatchObject(entries);
+    expect(saved.result.tickets).toMatchObject([
+      { redmineIssueId: '101', timerSeconds: 600, destinationSeconds: 300, evenMinutes: 12 },
+      { redmineIssueId: '202', timerSeconds: 1200, destinationSeconds: 1200, evenMinutes: 48 },
+    ]);
 
     const ticket = { source: 'huddle', ticketId };
     const page = await wormhole('timers.getTicketTotal', ticket, jwt);

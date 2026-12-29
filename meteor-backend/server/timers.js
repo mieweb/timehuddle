@@ -31,6 +31,7 @@ import {
   ownRedmineOnlyByIssue,
   ownRedmineOnlySeconds,
   roundedIssueSeconds,
+  withPushLock,
 } from './redmine';
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
@@ -108,7 +109,9 @@ function isPreviousDate(date, tz) {
 /** Whether the organization of the shift's team lets timers run side by side (#981). */
 async function parallelTimersIn(shift) {
   if (!isValidId(shift.teamId)) return false;
-  const team = await Teams.findOneAsync(new Mongo.ObjectID(shift.teamId));
+  const team = await Teams.findOneAsync(
+    isObjectIdHex(shift.teamId) ? new Mongo.ObjectID(shift.teamId) : shift.teamId,
+  );
   return team ? (await resolveSettings(team)).parallelTimers.value : false;
 }
 
@@ -249,6 +252,39 @@ async function loggedSeconds(entryId) {
   return sessions.reduce((sum, s) => sum + (s.durationSeconds ?? 0), 0);
 }
 
+/** A frozen split owns the time up to its cut, even on a still-running timer.
+ * Moving the whole work item would change both its ticket and its coverage.
+ * A final or day send covers the rest of each shift in it. */
+async function assertMovableSessions(userId, sessions) {
+  const firstStart = new Map();
+  for (const { clockEventId, startTime } of sessions) {
+    if (!clockEventId) continue;
+    firstStart.set(clockEventId, Math.min(firstStart.get(clockEventId) ?? Infinity, startTime));
+  }
+  if (!firstStart.size) return;
+  const shifts = { $in: [...firstStart.keys()] };
+  const frozen = { userId, sendStartedAt: { $ne: null } };
+  const db = rawDb();
+  const [periods, day] = await Promise.all([
+    db
+      .collection('timelogs')
+      .find({ ...frozen, clockEventId: shifts }, { projection: { clockEventId: 1, cutAt: 1 } })
+      .toArray(),
+    db
+      .collection('timelogdays')
+      .findOne({ ...frozen, clockEventIds: shifts }, { projection: { _id: 1 } }),
+  ]);
+  if (
+    day ||
+    periods.some(({ clockEventId, cutAt }) => cutAt == null || firstStart.get(clockEventId) < cutAt)
+  ) {
+    throw new Meteor.Error(
+      'time-already-allocated',
+      'This time is already included in a time log. Start a new timer on the other ticket.',
+    );
+  }
+}
+
 /**
  * Moving an entry to another ticket says its time was spent on that ticket, so
  * its sessions now belong to whatever that ticket is linked to, if anything —
@@ -258,15 +294,16 @@ async function loggedSeconds(entryId) {
  * @returns {Promise<() => Promise<void>>} puts the stamps back, for a caller
  *   whose own write then fails
  */
-async function restampSessions(entry, newTicketId) {
+async function restampSessions(entry, newTicketId, onCommit) {
   const [sessions, stamp, ledger] = await Promise.all([
     Timers.find(
       { workItemId: entry._id.toHexString() },
-      { fields: { redmineIssueId: 1, date: 1, endTime: 1 } },
+      { fields: { redmineIssueId: 1, date: 1, clockEventId: 1, startTime: 1, endTime: 1 } },
     ).fetchAsync(),
     redmineStampFor({ source: HUDDLE, ticketId: newTicketId }),
     pushLedgerFor(entry.userId),
   ]);
+  await assertMovableSessions(entry.userId, sessions);
   const moved = sessionIssuesAfterMove({
     sessions,
     date: entry.date,
@@ -307,6 +344,7 @@ async function restampSessions(entry, newTicketId) {
       });
     }
   };
+  onCommit?.();
   try {
     await writeStamps(moved);
   } catch (err) {
@@ -347,15 +385,23 @@ export async function applyTimerUpdate(
   }
   const updateDoc = { $set };
   if (Object.keys($unset).length) updateDoc.$unset = $unset;
-  onCommit?.();
-  // Stamps before the entry: if the entry's write fails they are put back, so
-  // an entry is never left on the new ticket with time still stamped for the old.
-  const restoreStamps = $set.ticketId ? await restampSessions(entry, $set.ticketId) : null;
-  try {
-    await WorkItems.updateAsync(entry._id, updateDoc);
-  } catch (err) {
-    await restoreStamps?.();
-    throw err;
+  const updateEntry = () => WorkItems.updateAsync(entry._id, updateDoc);
+  if ($set.ticketId) {
+    // A send must not freeze the old ticket between the check and the move.
+    const move = async () => {
+      const restoreStamps = await restampSessions(entry, $set.ticketId, onCommit);
+      try {
+        await updateEntry();
+      } catch (err) {
+        await restoreStamps();
+        throw err;
+      }
+    };
+    if (await findRedmineAccount(entry.userId)) await withPushLock(entry.userId, move);
+    else await move();
+  } else {
+    onCommit?.();
+    await updateEntry();
   }
 
   if (durationSeconds !== undefined) {

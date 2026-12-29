@@ -25,7 +25,7 @@ import {
 } from '@mieweb/ui';
 import React, { useEffect, useState } from 'react';
 
-import type { Ticket } from '../../../lib/api';
+import { ticketApi, type GithubWorkItem, type Ticket } from '../../../lib/api';
 import { useRouter } from '../../../ui/router';
 import { settingsPath } from '../../settings/settingsSections';
 import type { OutsideState } from '../detail/useOutsideIssue';
@@ -174,6 +174,23 @@ export function LinkedIssueSection({
 
   const record = outside.kind === 'loaded' ? outside.issue.record : null;
   const { navigate } = useRouter();
+
+  // Both descriptions supply links. A saved edit or a background refresh
+  // may change either one without changing the IDs. Only send the ticket ID.
+  const issueDescription = record?.body?.text;
+  const [githubWork, setGithubWork] = useState<GithubWorkItem[]>([]);
+  useEffect(() => {
+    setGithubWork([]);
+    if (!linkedId) return;
+    let cancelled = false;
+    ticketApi.githubWork(ticket.id).then(
+      ({ items }) => !cancelled && setGithubWork(items),
+      () => {}, // Best effort. The section stays empty on failure.
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [ticket.id, linkedId, ticket.description, issueDescription]);
 
   // A GitHub issue's title is read from GitHub when the section is shown, like
   // a Redmine issue's: only the link is stored. Private repositories answer
@@ -343,7 +360,7 @@ export function LinkedIssueSection({
                   : undefined
               }
             />
-            <LinkedGithubWorkList ticketId={ticket.id} issueId={linked.id} />
+            <LinkedGithubWorkList items={githubWork} />
           </div>
         )}
 

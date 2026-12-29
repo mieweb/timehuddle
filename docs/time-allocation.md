@@ -39,6 +39,10 @@ The first ticket in an empty log gets all the available time. Each additional ti
 
 ![The two-hour total stays fixed. The review has 30 minutes and a Remove button, while the first ticket has 90 minutes.](./pr-assets/983/after-github-desktop.png)
 
+If one ticket changed Redmine issues during the shift, **Split evenly** still counts it once. Here **Update the clock page** and the missed ticket **Prepare release checklist** each get one hour. The clock page’s hour splits into 45 and 15 minutes because you recorded three times as much time on the first issue. Adjust either amount if the estimate is off.
+
+![The two rows for Update the clock page total one hour. Prepare release checklist gets the other hour.](./pr-assets/983/review/split-after-desktop.png)
+
 ## Save or send
 
 **GitHub and other work without Redmine.** Choose **Save time log** on the **Log your session’s time** card. Look for **Saved at**. You can revise the split and save again. It stays in TimeHuddle.
@@ -59,7 +63,7 @@ Choose the Redmine source to see only its share. Here the timer ran for 20 minut
 
 ![The RM0 filter shows 45 minutes allocated and the 20-minute timer for reference.](./pr-assets/983/review/source-rm-after-desktop.png)
 
-After **Send time so far**, ticket totals include the minutes you sent even if the timer is still running. The timesheet counts overlapping time you haven’t reviewed yet only once in the source subtotal.
+After **Send time so far**, ticket totals include the minutes you sent even if the timer is still running. Once a send starts, you can’t move a work item that includes those minutes to another ticket. To switch tickets, stop that timer and start one on the new ticket. The timesheet counts overlapping time you haven’t reviewed yet only once in the source subtotal.
 
 **Redmine.** If you added the session’s first Redmine issue on the Clock card, choose **Review for Redmine**. This opens a review of that session alone. You still need to confirm the send.
 
