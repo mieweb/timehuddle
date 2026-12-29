@@ -110,6 +110,9 @@ test.describe('Ticket rows', () => {
     const pane = tickets.activePanel.locator('.ticket-list-controls-pane');
     const PILLS = 8;
 
+    // The list opens on the current team; "Clear filters" would take a pill's room.
+    await tickets.clearFilters();
+    await expect(tickets.clearFiltersButton).toHaveCount(0);
     await expect(row.getByRole('checkbox')).toBeVisible();
     await expect(tickets.selectModeButton).toBeHidden();
     // With room, every pill is on the header's line and there is no chevron.
@@ -306,10 +309,10 @@ test.describe('Ticket rows', () => {
     await expect(tickets.rowByTitle(title)).toBeVisible();
     await expect(tickets.rowsFromSource('redmine')).toHaveCount(0);
 
-    // Closed, the chevron still says a filter is on.
+    // Closed, the chevron still says filters are on: the current team's and Source.
     await page.getByRole('button', { name: 'Hide the sort and filter controls' }).click();
     await expect(
-      page.getByRole('button', { name: 'Show all sort and filter controls, 1 filter on' }),
+      page.getByRole('button', { name: 'Show all sort and filter controls, 2 filters on' }),
     ).toBeVisible();
 
     await tickets.clearFilters();
