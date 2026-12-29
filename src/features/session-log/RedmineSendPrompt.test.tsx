@@ -239,6 +239,36 @@ describe('reconciling Redmine sends', () => {
     expect(toast.success).toHaveBeenCalledWith(text.sent(18, 1));
   });
 
+  it.each([undefined, 'Reviewed together', 'o/r#7 0:30', ''])(
+    'only requests per-date GitHub comments when the overnight field was untouched (edit %s)',
+    async (edit) => {
+      const overnight = period(day);
+      overnight.tickets[0].redmineDays = [
+        { date: day.date, seconds: 900, minutes: 15, sent: false },
+        { date: '2026-12-22', seconds: 900, minutes: 15, sent: false },
+      ];
+      for (const entry of overnight.entries) {
+        entry.github = [{ url: 'https://github.com/o/r/pull/7', minutes: 30 }];
+      }
+      api.forDay.mockResolvedValue(overnight);
+      api.sendDay.mockResolvedValue({ results: [], sentToRedmineAt: 1 });
+      render(<Prompt target={day} />);
+      const send = await screen.findByRole('button', { name: /^Send 3 entries/ });
+      expect(comment().value).toBe('o/r#7 0:30');
+      if (edit !== undefined) {
+        fireEvent.change(comment(), { target: { value: 'Draft' } });
+        fireEvent.change(comment(), { target: { value: edit } });
+      }
+      fireEvent.click(send);
+      await waitFor(() => expect(done).toHaveBeenCalledWith(true));
+      const [multi, single] = api.sendDay.mock.calls[0][2];
+      expect(multi.generatedGithubComment).toBe(edit === undefined ? true : undefined);
+      expect(multi.comment).toBe(edit || undefined);
+      expect(single.generatedGithubComment).toBeUndefined();
+      expect(single.comment).toBe('o/r#7 0:30');
+    },
+  );
+
   it('previews each local date and counts only the dates still to send', async () => {
     const overnight = period(day);
     overnight.tickets[0].redmineDays = [

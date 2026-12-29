@@ -1,121 +1,190 @@
-/** Local, saved clock-out splits are the person's record of time on each ticket.
- * Keep actual timer runs separate so the Work page and clock history stay intact.
- */
+/** Report reviewed time without changing a timer or creating a receipt. */
 import { MongoInternals } from 'meteor/mongo';
 
+import { legacyDayAllocations, reportForShift } from './allocation-report-core';
 import { isObjectIdHex, rawDb } from './collections';
 import { readableTeamIds } from './permissions';
-import { HUDDLE, huddleDisplay, refKey, sourceSelector } from './ticket-refs';
+import { HUDDLE, huddleDisplay, refKey } from './ticket-refs';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
-const keyOf = (id) => refKey(HUDDLE, id);
+const objectIds = (ids) => [...new Set(ids)].filter(isObjectIdHex).map((id) => new ObjectId(id));
+const projected = {
+  'entries.key': 1,
+  'entries.baseKey': 1,
+  'entries.minutes': 1,
+  'shares.key': 1,
+  'shares.baseKey': 1,
+  'shares.issueId': 1,
+};
 
-// Only whole, locally saved sessions. Redmine periods already have a ledger,
-// including frozen retries and days sent after a local save.
-async function savedLogs(userId, filter) {
-  const db = rawDb();
-  const logs = await db
+/** Find every affected shift, even if the only matching row is a relinked
+ * destination or a missed ticket with no work item. */
+async function affectedShifts(db, userId, ticketIds) {
+  const keys = ticketIds.map((id) => refKey(HUDDLE, id));
+  const filter = {
+    userId,
+    savedAt: { $ne: null },
+    $or: [{ 'entries.key': { $in: keys } }, { 'entries.baseKey': { $in: keys } }],
+  };
+  const [periods, days] = await Promise.all([
+    db.collection('timelogs').distinct('clockEventId', filter),
+    db.collection('timelogdays').distinct('clockEventIds', filter),
+  ]);
+  return [...new Set([...periods, ...days])];
+}
+
+async function shiftRuns(db, userId, ids) {
+  const timers = await db
+    .collection('timers')
+    .find(
+      { userId, clockEventId: { $in: ids }, endTime: { $ne: null } },
+      {
+        projection: {
+          workItemId: 1,
+          clockEventId: 1,
+          startTime: 1,
+          endTime: 1,
+          durationSeconds: 1,
+          redmineIssueId: 1,
+        },
+      },
+    )
+    .toArray();
+  const items = await db
+    .collection('workitems')
+    .find(
+      { userId, _id: { $in: objectIds(timers.map((timer) => timer.workItemId)) } },
+      { projection: { source: 1, ticketId: 1 } },
+    )
+    .toArray();
+  const byItem = new Map(
+    items.map((item) => [String(item._id), refKey(item.source ?? HUDDLE, item.ticketId)]),
+  );
+  const byShift = new Map();
+  for (const timer of timers) {
+    const key = byItem.get(timer.workItemId);
+    if (!key) continue;
+    const shift = byShift.get(timer.clockEventId) ?? new Map();
+    const runs = shift.get(key) ?? [];
+    runs.push(timer);
+    shift.set(key, runs);
+    byShift.set(timer.clockEventId, shift);
+  }
+  return byShift;
+}
+
+/** A day replaces only the final periods of its sessions. Each earlier
+ * frozen cut retains its own split, including while a retry is pending. */
+async function reviewedShifts(db, userId, ids) {
+  if (!ids.length) return new Map();
+  const days = await db
+    .collection('timelogdays')
+    .find(
+      { userId, clockEventIds: { $in: ids } },
+      { projection: { ...projected, clockEventIds: 1, sessionAllocations: 1 } },
+    )
+    .toArray();
+  // Older days have no frozen breakdown. Read the complete group even if
+  // this page of the timesheet contains just one of its sessions.
+  const all = [
+    ...new Set([
+      ...ids,
+      ...days.filter((day) => !day.sessionAllocations).flatMap((day) => day.clockEventIds),
+    ]),
+  ];
+  const periods = await db
     .collection('timelogs')
     .find(
       {
         userId,
-        cutAt: null,
-        sendStartedAt: null,
+        clockEventId: { $in: all },
         savedAt: { $ne: null },
-        ...filter,
+        $or: [{ cutAt: null }, { sendStartedAt: { $ne: null } }],
       },
-      { projection: { clockEventId: 1, 'entries.key': 1, 'entries.minutes': 1 } },
+      { projection: { ...projected, clockEventId: 1, cutAt: 1, sendStartedAt: 1 } },
     )
+    .sort({ cutAt: 1 })
     .toArray();
-  if (!logs.length) return [];
-  const ids = logs.map((log) => log.clockEventId);
-  const [days, cuts, closed] = await Promise.all([
-    db.collection('timelogdays').distinct('clockEventIds', { userId, clockEventIds: { $in: ids } }),
-    db.collection('timelogs').distinct('clockEventId', {
-      userId,
-      clockEventId: { $in: ids },
-      sendStartedAt: { $ne: null },
-    }),
-    db.collection('clockevents').distinct('_id', {
-      userId,
-      _id: { $in: ids.filter(isObjectIdHex).map((id) => new ObjectId(id)) },
-      endTime: { $ne: null },
-    }),
+  if (!days.length && !periods.length) return new Map();
+  const [events, runs] = await Promise.all([
+    db
+      .collection('clockevents')
+      .find({ userId, _id: { $in: objectIds(all) } }, { projection: { startTime: 1, endTime: 1 } })
+      .toArray(),
+    shiftRuns(db, userId, ids),
   ]);
-  const eligible = new Set(closed.map(String));
-  for (const id of [...days, ...cuts]) eligible.delete(id);
-  return logs.filter(
-    (log) =>
-      eligible.has(log.clockEventId) &&
-      log.entries?.length &&
-      log.entries.every((entry) => entry.key.startsWith(`${HUDDLE}:`)),
-  );
+  const byId = new Map(events.map((event) => [String(event._id), event]));
+  const ranges = new Map();
+  const starts = new Map();
+  const append = (id, log, entries, end) => {
+    const event = byId.get(id);
+    if (!event || end == null) return;
+    const parts = ranges.get(id) ?? [];
+    parts.push({ log, entries, start: starts.get(id) ?? event.startTime, end });
+    ranges.set(id, parts);
+    starts.set(id, end);
+  };
+  const byDay = new Set(days.flatMap((day) => day.clockEventIds));
+  for (const row of periods) {
+    if (row.cutAt != null) append(row.clockEventId, row, row.entries, row.cutAt);
+  }
+  for (const row of periods) {
+    if (row.cutAt != null || byDay.has(row.clockEventId)) continue;
+    // A draft with Redmine issues has not been approved yet.
+    if (row.sendStartedAt == null && row.entries.some((e) => !e.key.startsWith(HUDDLE + ':')))
+      continue;
+    append(row.clockEventId, row, row.entries, byId.get(row.clockEventId)?.endTime);
+  }
+  for (const day of days) {
+    const allocations = day.sessionAllocations ?? legacyDayAllocations(day, byId, starts);
+    for (const { clockEventId, entries } of allocations) {
+      append(clockEventId, day, entries, byId.get(clockEventId)?.endTime);
+    }
+  }
+  const reports = new Map();
+  for (const id of ids) {
+    if (!ranges.has(id)) continue;
+    reports.set(id, reportForShift(ranges.get(id), runs.get(id) ?? new Map()));
+  }
+  return reports;
 }
 
-/** Replace the raw duration of each saved ticket in just that shift, once.
- * A missed ticket may have no work item. Other shifts keep their raw times.
- */
+/** The separate Redmine ledger already adjusts every share with an issue. */
 export async function localSendAdjustment(userId, ticketIds) {
   const adjustments = new Map();
   if (!ticketIds.length) return adjustments;
-  const ids = new Map(ticketIds.map((id) => [keyOf(id), id]));
-  const logs = await savedLogs(userId, { 'entries.key': { $in: [...ids.keys()] } });
-  if (!logs.length) return adjustments;
   const db = rawDb();
-  const items = await db
-    .collection('workitems')
-    .find(
-      { userId, ...sourceSelector(HUDDLE), ticketId: { $in: ticketIds } },
-      { projection: { ticketId: 1 } },
-    )
-    .toArray();
-  const byItem = new Map(items.map((item) => [String(item._id), item.ticketId]));
-  const timers = await db
-    .collection('timers')
-    .aggregate([
-      {
-        $match: {
-          userId,
-          clockEventId: { $in: logs.map((log) => log.clockEventId) },
-          workItemId: { $in: [...byItem.keys()] },
-          endTime: { $ne: null },
-        },
-      },
-      {
-        $group: {
-          _id: { event: '$clockEventId', item: '$workItemId' },
-          seconds: { $sum: '$durationSeconds' },
-        },
-      },
-    ])
-    .toArray();
-  const raw = new Map();
-  for (const { _id, seconds } of timers) {
-    const key = `${_id.event}|${byItem.get(_id.item)}`;
-    raw.set(key, (raw.get(key) ?? 0) + seconds);
-  }
-  for (const log of logs) {
-    for (const { key, minutes } of log.entries) {
-      const id = ids.get(key);
-      if (!id) continue;
-      const delta = minutes * 60 - (raw.get(`${log.clockEventId}|${id}`) ?? 0);
-      adjustments.set(id, (adjustments.get(id) ?? 0) + delta);
+  const ids = await affectedShifts(db, userId, ticketIds);
+  const wanted = new Set(ticketIds);
+  for (const rows of (await reviewedShifts(db, userId, ids)).values()) {
+    for (const { key, localDelta } of rows) {
+      const [source, id] = key.split(':');
+      if (source === HUDDLE && wanted.has(id) && localDelta) {
+        adjustments.set(id, (adjustments.get(id) ?? 0) + localDelta);
+      }
     }
   }
   return adjustments;
 }
 
-/** Allocations have no synthetic start, end, timer ID or Redmine receipt. */
+/** Preserve raw runs as a separate reference. No synthetic start or end is
+ * created for a missed ticket. Only show titles the viewer can read. */
 export async function localAllocationsFor(userId, clockEventIds, viewerId) {
-  if (!clockEventIds.length) return new Map();
-  const logs = await savedLogs(userId, { clockEventId: { $in: clockEventIds } });
-  if (!logs.length) return new Map();
-  const ticketIds = logs.flatMap((log) => log.entries.map(({ key }) => key.split(':')[1]));
-  const tickets = await rawDb()
+  const db = rawDb();
+  const reports = await reviewedShifts(db, userId, clockEventIds);
+  if (!reports.size) return new Map();
+  const tickets = await db
     .collection('tickets')
     .find(
       {
-        _id: { $in: [...new Set(ticketIds)].filter(isObjectIdHex).map((id) => new ObjectId(id)) },
+        _id: {
+          $in: objectIds(
+            [...reports.values()]
+              .flat()
+              .filter((entry) => entry.key.startsWith(HUDDLE + ':'))
+              .map((entry) => entry.key.split(':')[1]),
+          ),
+        },
       },
       { projection: { teamId: 1, title: 1 } },
     )
@@ -130,17 +199,17 @@ export async function localAllocationsFor(userId, clockEventIds, viewerId) {
       .map((ticket) => [String(ticket._id), huddleDisplay(ticket.title, String(ticket._id))]),
   );
   return new Map(
-    logs.map((log) => [
-      log.clockEventId,
-      log.entries.map(({ key, minutes }) => {
-        const ticketId = key.split(':')[1];
-        const shown = display.get(ticketId);
+    [...reports].map(([id, rows]) => [
+      id,
+      rows.map(({ key, allocatedSeconds }) => {
+        const [source, ticketId] = key.split(':');
+        const shown = source === HUDDLE ? display.get(ticketId) : null;
         return {
-          source: HUDDLE,
+          source,
           ticketId,
           title: shown?.title ?? null,
           url: shown?.url ?? null,
-          allocatedSeconds: minutes * 60,
+          allocatedSeconds,
         };
       }),
     ]),

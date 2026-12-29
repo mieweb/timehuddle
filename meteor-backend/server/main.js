@@ -1861,6 +1861,7 @@ Meteor.startup(async () => {
       properties: {
         key: { type: 'string' },
         comment: { type: 'string' },
+        generatedGithubComment: { type: 'boolean' },
         activityId: { type: 'integer' },
         billable: {},
         billableValue: {},

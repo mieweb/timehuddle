@@ -46,7 +46,7 @@ import {
   timeLogs,
   writeEntries,
 } from './time-log';
-import { shareKey } from './time-log-core';
+import { datedGithubComments, shareKey } from './time-log-core';
 
 /** Why an entry can't go from a log: the push dialog already handled its time. */
 const HANDLED_BY_DIALOG = new Set(['sent-from-panel', 'discarded-from-panel']);
@@ -59,10 +59,17 @@ function requireChoices(sends) {
       if (send?.activityId != null && !Number.isInteger(send.activityId)) {
         throw new Meteor.Error('bad-request', 'The activity must be an id.');
       }
+      if (
+        send?.generatedGithubComment != null &&
+        typeof send.generatedGithubComment !== 'boolean'
+      ) {
+        throw new Meteor.Error('bad-request', 'The generated comment flag must be a boolean.');
+      }
       return [
         send?.key,
         {
           comment: requireComment(send?.comment),
+          generatedGithubComment: send?.generatedGithubComment === true && send.comment == null,
           activityId: send?.activityId ?? undefined,
           billable: requireShownBillable(send?.billable),
           billableValue: requireBillableValue(send?.billableValue),
@@ -120,6 +127,15 @@ async function sendLog(userId, account, stillHeld, { log, worked, choices, local
   // As frozen at the first send; a log frozen before shares were kept works them out.
   const shares = log.shares ?? datedShares(account, worked, log.entries);
   checkLocalSplit(localOnly, shares);
+  // Derive comments from the frozen split, including already-sent dates.
+  // Validate every comment before posting the first irreversible entry.
+  const comments = new Map();
+  for (const { key, github } of log.entries) {
+    if (!choices.get(key)?.generatedGithubComment || !github?.length) continue;
+    const days = shares.filter((share) => share.key === key);
+    const parts = datedGithubComments(github, days);
+    days.forEach((day, i) => comments.set(day, requireComment(parts[i])));
+  }
   const handled = await handledShares(timeLogId);
   const toSend = shares.filter((share) => share.minutes > 0 && !handled.has(shareKey(share)));
   const { byShare } = await redmineRowsFor(userId, account, toSend);
@@ -148,12 +164,13 @@ async function sendLog(userId, account, stillHeld, { log, worked, choices, local
       });
       continue;
     }
+    const choice = choices.get(share.key) ?? { comment: '' };
     const outcome = await sendRow(
       userId,
       account,
       row,
       stillHeld,
-      choices.get(share.key) ?? { comment: '' },
+      { ...choice, comment: comments.get(share) ?? choice.comment },
       { timeLogId, ticketKey: share.baseKey ?? share.key, coverage: share.coverage },
     );
     results.push({ key: share.key, ...outcome });
@@ -186,7 +203,7 @@ Meteor.methods({
     const account = await requireRedmineAccount(userId);
 
     return withPushLock(userId, async (stillHeld) => {
-      const period = await loadPeriod(userId, clockEventId, cutAt);
+      const period = await loadPeriod(userId, clockEventId, cutAt, { account });
       if (period.row?.sentToRedmineAt != null) {
         throw new Meteor.Error('already-sent', 'This time has already been sent to Redmine');
       }
@@ -233,7 +250,7 @@ Meteor.methods({
 
     return withPushLock(userId, async (stillHeld) => {
       const now = Date.now();
-      const day = await loadDay(userId, date, now);
+      const day = await loadDay(userId, date, now, { account });
       // A later group of sessions may now be waiting under the same date.
       // Never use a previous prompt's confirmation to retry that other group.
       if (

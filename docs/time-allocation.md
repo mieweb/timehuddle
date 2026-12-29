@@ -45,6 +45,8 @@ To check a saved split, expand the shift in your timesheet. The ticket totals us
 
 ![The expanded timesheet shows the 45 and 15 minutes allocated, with each one-hour timer underneath.](./pr-assets/983/review/sheet-after-desktop.png)
 
+If you review several sessions together, the timesheet keeps each ticket’s original share in each session where possible. If you reduce a ticket, its minutes shrink proportionally across those sessions. TimeHuddle distributes any added minutes, including work on a missed ticket, across the time left in each session. If a ticket changed Redmine issues, its shares appear together on the original TimeHuddle ticket.
+
 **Redmine.** If you added the session’s first Redmine issue on the Clock card, choose **Review for Redmine**. This opens a review of that session alone. You still need to confirm the send.
 
 ![Review for Redmine is available after adding the first issue to a session with no timers.](./pr-assets/983/untimed-added-redmine-desktop.png)

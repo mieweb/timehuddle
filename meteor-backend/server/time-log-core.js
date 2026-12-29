@@ -106,10 +106,18 @@ export function evenSplit(total, n) {
  * @returns {number[]} shares per day adding up to `total`
  */
 export function splitByDays(total, days) {
-  if (!days.length) return [];
-  const totalSeconds = days.reduce((sum, day) => sum + day.seconds, 0);
-  if (totalSeconds <= 0) return days.map((_, i) => (i === 0 ? total : 0));
-  const exact = days.map((day) => (total * day.seconds) / totalSeconds);
+  return splitByWeights(
+    total,
+    days.map((day) => day.seconds),
+  );
+}
+
+/** @param {number} total @param {number[]} weights */
+export function splitByWeights(total, weights) {
+  if (!weights.length) return [];
+  const weight = weights.reduce((sum, value) => sum + value, 0);
+  if (weight <= 0) return weights.map((_, i) => (i === 0 ? total : 0));
+  const exact = weights.map((value) => (total * value) / weight);
   const shares = exact.map(Math.floor);
   let left = total - shares.reduce((sum, share) => sum + share, 0);
   const byRemainder = exact
@@ -121,6 +129,36 @@ export function splitByDays(total, days) {
     left -= 1;
   }
   return shares;
+}
+
+/**
+ * Split a ticket's linked work across its approved minutes on every date.
+ * Reserve each day's GitHub total first, then give each link a proportional
+ * share of what remains. Rounding links independently can overfill a day.
+ * Always include dates already sent so retries get the same comments.
+ *
+ * @param {Array<{url: string, minutes: number}>} github
+ * @param {Array<{minutes: number}>} days
+ * @returns {string[]} generated comments in the same order as the days
+ */
+export function datedGithubComments(github, days) {
+  const total = github.reduce((sum, item) => sum + item.minutes, 0);
+  const remaining = splitByWeights(
+    total,
+    days.map((day) => day.minutes),
+  );
+  const comments = days.map(() => []);
+  for (const { url, minutes } of github) {
+    if (!minutes) continue;
+    const label = githubWork([url])[0].label;
+    splitByWeights(minutes, remaining).forEach((amount, i) => {
+      if (!amount) return;
+      remaining[i] -= amount;
+      const time = `${Math.floor(amount / 60)}:${String(amount % 60).padStart(2, '0')}`;
+      comments[i].push(`${label} ${time}`);
+    });
+  }
+  return comments.map((items) => items.join(', '));
 }
 
 /** Whether a timer ran inside the period. */

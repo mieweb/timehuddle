@@ -216,7 +216,11 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
           const choice = choices[row.key] ?? {};
           return {
             key: row.key,
-            comment: (choice.comment ?? row.githubComment).trim() || undefined,
+            // An untouched overnight total needs a different comment per date.
+            // Explicit edits (including clearing the field) remain free text.
+            ...(row.redmineDays && choice.comment === undefined
+              ? { generatedGithubComment: true }
+              : { comment: (choice.comment ?? row.githubComment).trim() || undefined }),
             // The activity shown, even the default: the server checks it is still allowed.
             activityId: choice.activityId ?? row.redmine?.activityId ?? undefined,
             // The Billable value shown, null for none: refused if it moved since.

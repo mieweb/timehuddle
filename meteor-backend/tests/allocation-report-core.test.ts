@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  dayAllocations,
+  legacyDayAllocations,
+  reportForShift,
+} from '../server/allocation-report-core';
+
+const minute = 60_000;
+const key = 'huddle:a';
+const missed = 'huddle:b';
+const issue = 'redmine:202';
+const ticket = { key, redmineIssueId: null, days: [{ seconds: 1800 }] };
+const other = { key: issue, redmineIssueId: null, days: [{ seconds: 3600 }] };
+const timer = { startTime: 0, endTime: 60 * minute, durationSeconds: 3600 };
+
+describe('reviewed allocations in reports', () => {
+  it('retains the session defaults and distributes only the changed minutes across remaining time', () => {
+    const periods = [
+      { clockEventId: 'first', budget: 60, worked: [ticket, other] },
+      { clockEventId: 'second', budget: 30, worked: [ticket] },
+    ];
+    const entries = [
+      { key, minutes: 40 },
+      { key: issue, minutes: 30 },
+      { key: missed, minutes: 20 },
+    ];
+    expect(dayAllocations(periods, [ticket, other, { key: missed }], entries)).toEqual([
+      {
+        clockEventId: 'first',
+        entries: [
+          { key, minutes: 20 },
+          { key: issue, minutes: 30 },
+          { key: missed, minutes: 10 },
+        ],
+      },
+      {
+        clockEventId: 'second',
+        entries: [
+          { key, minutes: 20 },
+          { key: missed, minutes: 10 },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps rounding several small additions from overfilling the same shift', () => {
+    const periods = ['a', 'b', 'c'].map((clockEventId) => ({
+      clockEventId,
+      budget: 1,
+      worked: [other],
+    }));
+    const entries = [
+      { key: issue, minutes: 0 },
+      ...['huddle:a', 'huddle:b', 'huddle:c'].map((id) => ({ key: id, minutes: 1 })),
+    ];
+    expect(dayAllocations(periods, [other, ...entries.slice(1)], entries)).toEqual(
+      periods.map(({ clockEventId }, i) => ({
+        clockEventId,
+        entries: [entries[0], entries[i + 1]],
+      })),
+    );
+  });
+
+  it('uses just the final periods of older days with no stored breakdown', () => {
+    const day = {
+      clockEventIds: ['a', 'b'],
+      entries: [
+        { key, minutes: 90 },
+        { key: issue, minutes: 0 },
+      ],
+    };
+    const events = new Map([
+      ['a', { startTime: 0, endTime: 90 * minute }],
+      ['b', { startTime: 100 * minute, endTime: 130 * minute }],
+    ]);
+    expect(legacyDayAllocations(day, events, new Map([['a', 30 * minute]]))).toEqual([
+      {
+        clockEventId: 'a',
+        entries: [
+          { key, minutes: 60 },
+          { key: issue, minutes: 0 },
+        ],
+      },
+      {
+        clockEventId: 'b',
+        entries: [
+          { key, minutes: 30 },
+          { key: issue, minutes: 0 },
+        ],
+      },
+    ]);
+  });
+
+  it('leaves the unreviewed part of a timer in the total after an early send', () => {
+    const entries = [{ key, minutes: 15 }];
+    const cut = { start: 0, end: 30 * minute, log: { entries }, entries };
+    expect(reportForShift([cut], new Map([[key, [timer]]]))).toEqual([
+      { key, allocatedSeconds: 2700, localDelta: -900 },
+    ]);
+    const edited = { ...timer, durationSeconds: 600 };
+    expect(reportForShift([cut], new Map([[key, [edited]]]))).toEqual([
+      { key, allocatedSeconds: 900, localDelta: 300 },
+    ]);
+  });
+
+  it('combines destinations by real ticket and adjusts only the locally kept portion', () => {
+    const linked = key + '|redmine:202';
+    const entries = [
+      { key, minutes: 20 },
+      { key: linked, baseKey: key, minutes: 40 },
+    ];
+    const log = { entries, shares: [{ key: linked, baseKey: key, issueId: '202' }] };
+    const runs = new Map([
+      [
+        key,
+        [
+          { ...timer, endTime: 30 * minute, durationSeconds: 1800 },
+          { ...timer, startTime: 30 * minute, durationSeconds: 1800, redmineIssueId: '202' },
+        ],
+      ],
+    ]);
+    expect(reportForShift([{ log, entries, start: 0, end: timer.endTime }], runs)).toEqual([
+      { key, allocatedSeconds: 3600, localDelta: -600 },
+    ]);
+  });
+
+  it('shows zero when a worked issue was omitted from the approved split', () => {
+    const entries = [{ key, minutes: 60 }];
+    const log = { entries, shares: [{ key: issue, issueId: '202' }] };
+    expect(
+      reportForShift([{ log, entries, start: 0, end: timer.endTime }], new Map([[issue, [timer]]])),
+    ).toEqual([
+      { key, allocatedSeconds: 3600, localDelta: 3600 },
+      { key: issue, allocatedSeconds: 0, localDelta: 0 },
+    ]);
+  });
+});

@@ -3591,6 +3591,8 @@ export interface TimeLogPeriod {
 export interface TimeLogSendChoice {
   key: string;
   comment?: string;
+  /** Derive each dated comment from the frozen GitHub minutes, unless the user edited it. */
+  generatedGithubComment?: boolean;
   activityId?: number;
   /** The Billable value shown, null for none: the server refuses the entry if it moved. */
   billable?: RedmineBillable | null;

@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+  datedGithubComments,
   dayTicketSplit,
   earlierSends,
   entriesProblem,
@@ -159,6 +160,45 @@ describe('splitByDays', () => {
         { date: 'b', seconds: 0 },
       ]),
     ).toEqual([15, 0]);
+  });
+});
+
+describe('datedGithubComments', () => {
+  const pr = 'https://github.com/o/r/pull/7';
+  const issue = 'https://github.com/o/r/issues/8';
+
+  it('describes only the linked minutes on each date, including zero and single-day shares', () => {
+    const github = [{ url: pr, minutes: 120 }];
+    expect(datedGithubComments(github, [{ minutes: 60 }, { minutes: 60 }])).toEqual([
+      'o/r#7 1:00',
+      'o/r#7 1:00',
+    ]);
+    expect(datedGithubComments(github, [{ minutes: 0 }, { minutes: 120 }])).toEqual([
+      '',
+      'o/r#7 2:00',
+    ]);
+    expect(datedGithubComments(github, [{ minutes: 180 }])).toEqual(['o/r#7 2:00']);
+  });
+
+  it('conserves each link without rounding both links up on the same date', () => {
+    const github = [
+      { url: pr, minutes: 61 },
+      { url: issue, minutes: 59 },
+    ];
+    expect(datedGithubComments(github, [{ minutes: 60 }, { minutes: 60 }])).toEqual([
+      'o/r#7 0:31, o/r#8 0:29',
+      'o/r#7 0:30, o/r#8 0:30',
+    ]);
+  });
+
+  it('keeps partially linked work within every day’s budget, even for one-minute links', () => {
+    const github = [
+      { url: pr, minutes: 1 },
+      { url: issue, minutes: 3 },
+    ];
+    expect(
+      datedGithubComments(github, [{ minutes: 0 }, { minutes: 1 }, { minutes: 2 }, { minutes: 4 }]),
+    ).toEqual(['', 'o/r#8 0:01', 'o/r#8 0:01', 'o/r#7 0:01, o/r#8 0:01']);
   });
 });
 

@@ -60,6 +60,8 @@ Check the date at the top of the review. In this example, December 28 was sent f
 
 **Before sending**, [check the split and add any missed tickets](./time-allocation.md). Review each issue, the hours, the project’s allowed **Activity**, and the **Comment**. If you assign minutes under **Linked GitHub work**, they count toward that issue’s share and fill in its comment unless you write your own. A ticket without a Redmine issue keeps its share in TimeHuddle.
 
+When a ticket spans midnight, each entry’s generated comment shows only that date’s GitHub minutes. For example, two hours on one pull request split evenly across midnight appear as **1:00** on each date. If you type your own comment, TimeHuddle uses it on every date. Clear the field to send without a comment.
+
 If Redmine can’t load an issue or its project has no activity available, you can’t send minutes for that issue. Check that you have access and that the project allows time entries. Choose **Later** to close the review without sending. Leave the issue at zero only if that matches the work you did.
 
 ![The 30-minute issue is unavailable, so Send is disabled and the shares are still editable.](./pr-assets/983/review/missing-after-desktop.png)
@@ -68,7 +70,7 @@ If Redmine can’t load an issue or its project has no activity available, you c
 - **Rounding.** Organization owners can set a 5-, 10- or 15-minute step for each server under **Settings → Organization → Ticket IDs**. TimeHuddle rounds each session’s worked total up to that step, subtracts prior sends, then adds the remaining amounts for the day. For example, three consecutive 7-minute tickets in one 21-minute session give you 30 minutes to divide at a 15-minute step.
 - **Confirmation.** Choose **Send** or press Cmd/Ctrl+Enter. The first attempt locks the split. TimeHuddle creates entries and reads them back to check the hours. If Redmine rejects one, review the message and retry that entry. Corrections to submitted entries must be made in Redmine.
 
-If the connection drops, TimeHuddle checks whether the send started. Choose **Check send status** if it still can’t tell. This check sends no time. If the send never started, you can keep editing. If only some entries went through, the original amounts and saved GitHub links stay in place for the retry. **Finish send** closes a log that already has all its receipts. Check any unconfirmed entries in Redmine.
+If the connection drops, TimeHuddle checks whether the send started. Choose **Check send status** if it still can’t tell. This check sends no time. If the send never started, you can keep editing. If only some entries went through, the original amounts and saved GitHub links stay in place for the retry. **Finish send** closes a log that already has all its receipts. Check any unconfirmed entries in Redmine. If you switch Redmine servers, reconnect to the original server to finish a partial send. The same issue number can mean different things on different servers.
 
 ![The split is read-only while the result is unknown. Check send status checks for receipts.](./pr-assets/983/review/network-after-desktop.png)
 

@@ -221,6 +221,50 @@ describe('timeLog.save', () => {
 });
 
 describe('reporting reviewed local time', () => {
+  it('combines relinked rows under the original ticket when saving without a Redmine account', async () => {
+    const db = await getDb();
+    const { insertedId } = await db.collection('tickets').insertOne({ title: 'Relinked', teamId });
+    const ticketId = insertedId.toHexString();
+    const key = `huddle:${ticketId}`;
+    const clockEventId = await addSession(at(2, 0), at(3, 0));
+    for (const [startTime, endTime, redmineIssueId] of [
+      [at(2, 0), at(2, 10), '101'],
+      [at(2, 10), at(2, 30), '202'],
+    ] as const) {
+      await addTimer(clockEventId, ticketId, startTime, endTime);
+      await db
+        .collection('timers')
+        .updateOne({ clockEventId, startTime }, { $set: { redmineIssueId } });
+    }
+
+    const entries = [
+      { key, baseKey: key, redmineIssueId: '101', minutes: 30 },
+      { key: `${key}|redmine:202`, baseKey: key, redmineIssueId: '202', minutes: 30 },
+    ];
+    expect((await wormhole('timeLog.save', { clockEventId, entries }, jwt)).ok).toBe(true);
+    const saved = await wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
+    expect(saved.result.entries).toMatchObject(entries);
+
+    const ticket = { source: 'huddle', ticketId };
+    const page = await wormhole('timers.getTicketTotal', ticket, jwt);
+    const list = await wormhole('timers.getTicketTotals', { tickets: [ticket] }, jwt);
+    expect(page.result).toMatchObject({ totalSeconds: 3600 });
+    expect(list.result).toMatchObject({ totals: { [key]: 3600 } });
+    const sheet = await wormhole(
+      'clock.timesheet',
+      { userId, startMs: at(2, 0), endMs: at(3, 0) },
+      jwt,
+    );
+    expect(sheet.result).toMatchObject({
+      sessions: [
+        {
+          id: clockEventId,
+          ticketAllocations: [{ ...ticket, allocatedSeconds: 3600 }],
+        },
+      ],
+    });
+  });
+
   it('replaces parallel timer totals, preserves the raw runs and counts a missed ticket once', async () => {
     const db = await getDb();
     const ids: string[] = [];
