@@ -34,9 +34,14 @@ export function workedSeconds(from, to, breaks) {
 /**
  * A log row is a mid-session send once it has a cut and its send has started:
  * its entries are frozen then, and whatever didn't go yet is retried from it,
- * so the next period starts at its cut either way.
+ * so the next period starts at its cut either way. The final period follows
+ * every frozen cut, even if a clock edit moved the end back across one. A
+ * retry only follows cuts strictly before the one being retried.
  */
-const isSentCut = (log) => log.cutAt != null && log.sendStartedAt != null;
+const previousCuts = (logs, cutAt) =>
+  logs.filter(
+    (log) => log.cutAt != null && log.sendStartedAt != null && (cutAt == null || log.cutAt < cutAt),
+  );
 
 const logMinutes = (log) => (log.entries ?? []).reduce((sum, e) => sum + e.minutes, 0);
 
@@ -52,24 +57,18 @@ const logMinutes = (log) => (log.entries ?? []).reduce((sum, e) => sum + e.minut
 export function periodBounds(session, logs, cutAt) {
   const end = cutAt ?? session.endTime;
   if (end == null) return null;
-  const start = Math.max(
-    session.startTime,
-    ...logs.filter((log) => isSentCut(log) && log.cutAt < end).map((log) => log.cutAt),
-  );
-  return { start, end, final: cutAt == null };
+  const start = Math.max(session.startTime, ...previousCuts(logs, cutAt).map((log) => log.cutAt));
+  return { start: Math.min(start, end), end, final: cutAt == null };
 }
 
-/** Minutes already sent from the session before `start`. */
-export function sentMinutesBefore(logs, start) {
-  return logs
-    .filter((log) => isSentCut(log) && log.cutAt <= start)
-    .reduce((sum, log) => sum + logMinutes(log), 0);
+/** Minutes frozen before this cut, or across all cuts for the final period. */
+export function sentMinutesBefore(logs, cutAt) {
+  return previousCuts(logs, cutAt).reduce((sum, log) => sum + logMinutes(log), 0);
 }
 
-/** The mid-session sends before `start`, oldest first: `{clockEventId, cutAt, sentAt, minutes, unfinished}`. */
-export function earlierSends(logs, start) {
-  return logs
-    .filter((log) => isSentCut(log) && log.cutAt <= start)
+/** The mid-session sends before this period, oldest first. */
+export function earlierSends(logs, cutAt) {
+  return previousCuts(logs, cutAt)
     .sort((a, b) => a.cutAt - b.cutAt)
     .map((log) => ({
       clockEventId: log.clockEventId,
@@ -163,7 +162,7 @@ export function datedGithubComments(github, days) {
 
 /** Whether a timer ran inside the period. */
 export const ranIn = (timer, start, end) =>
-  timer.startTime < end && (timer.endTime ?? Infinity) > start;
+  start < end && timer.startTime < end && (timer.endTime ?? Infinity) > start;
 
 /** A timer's seconds inside the period; a running one counts up to `end`. */
 export function secondsIn(timer, start, end) {
@@ -222,19 +221,19 @@ export function handledOutsideLogs(timers, issueOf, handledAt) {
  *
  * @param {Array<{startTime: number, endTime: number}>} handled
  * @param {(timer: object) => number} actedAt when the dialog handled a run's ticket-day
- * @param {{sessionStart: number, start: number, end: number, logs: object[]}} period
+ * @param {{sessionStart: number, cutAt: number|null, end: number, logs: object[]}} period
  */
-export function handledSpans(handled, actedAt, { sessionStart, start, end, logs }) {
-  const cuts = logs
-    .filter((log) => isSentCut(log) && log.cutAt <= start)
-    .sort((a, b) => a.cutAt - b.cutAt);
+export function handledSpans(handled, actedAt, { sessionStart, cutAt, end, logs }) {
+  const cuts = previousCuts(logs, cutAt).sort((a, b) => a.cutAt - b.cutAt);
   return handled.flatMap((timer) => {
     const at = actedAt(timer);
     const stretches = [];
     let from = sessionStart;
     for (const cut of cuts) {
-      if (at <= cut.sendStartedAt) stretches.push({ start: from, end: cut.cutAt });
-      from = cut.cutAt;
+      const through = Math.min(cut.cutAt, end);
+      if (through <= from) continue;
+      if (at <= cut.sendStartedAt) stretches.push({ start: from, end: through });
+      from = through;
     }
     stretches.push({ start: from, end });
     return stretches

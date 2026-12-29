@@ -71,7 +71,7 @@ async function addTimer(
   const db = await getDb();
   const { insertedId } = await db
     .collection('workitems')
-    .insertOne({ userId, teamId, ticketId, date });
+    .insertOne({ userId, teamId, ticketId, date, createdAt: new Date(startTime) });
   await db.collection('timers').insertOne({
     workItemId: insertedId.toHexString(),
     userId,
@@ -81,6 +81,7 @@ async function addTimer(
     endTime,
     durationSeconds: endTime ? (endTime - startTime) / 1000 : null,
   });
+  return insertedId.toHexString();
 }
 
 beforeAll(async () => {
@@ -281,6 +282,55 @@ describe('reporting reviewed local time', () => {
         },
       ],
     });
+  });
+
+  it('keeps a moved timer covered until the local allocation is revised', async () => {
+    const db = await getDb();
+    const tickets: { source: string; ticketId: string }[] = [];
+    for (const title of ['Original ticket', 'Moved timer']) {
+      const { insertedId } = await db.collection('tickets').insertOne({ teamId, title });
+      tickets.push({ source: 'huddle', ticketId: insertedId.toHexString() });
+    }
+    const [a, b] = tickets;
+    const [original, moved] = tickets.map(({ ticketId }) => `huddle:${ticketId}`);
+    const start = at(3, 0);
+    const end = at(4, 0);
+    const clockEventId = await addSession(start, end);
+    const entryId = await addTimer(clockEventId, a.ticketId, start, end);
+    const save = (key: string) =>
+      wormhole('timeLog.save', { clockEventId, entries: [{ key, minutes: 60 }] }, jwt);
+    expect((await save(original)).ok).toBe(true);
+    const move = await wormhole('timers.updateEntry', { entryId, ticketId: b.ticketId }, jwt);
+    expect(move.ok).toBe(true);
+
+    const sheet = await wormhole('clock.timesheet', { userId, startMs: start, endMs: start }, jwt);
+    expect(sheet.result).toMatchObject({
+      sessions: [
+        {
+          id: clockEventId,
+          ticketSessions: [{ ...b, durationSeconds: 3600 }],
+          ticketAllocations: [
+            { ...a, allocatedSeconds: 3600 },
+            { ...b, allocatedSeconds: 0, parts: [{ reviewedSeconds: 0, unreviewed: [] }] },
+          ],
+        },
+      ],
+    });
+    // B must find the saved split even if A isn't on the same page.
+    const list = async (page: typeof tickets) =>
+      (await wormhole('timers.getTicketTotals', { tickets: page }, jwt)).result;
+    const detail = async (ticket: typeof a) =>
+      (await wormhole('timers.getTicketTotal', ticket, jwt)).result;
+    expect(await list([b])).toEqual({ totals: {} });
+    expect(await list(tickets)).toEqual({ totals: { [original]: 3600 } });
+    expect(await detail(a)).toEqual({ totalSeconds: 3600 });
+    expect(await detail(b)).toEqual({ totalSeconds: 0 });
+
+    const reopened = await wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
+    expect(reopened.result.tickets).toMatchObject([{ key: moved, evenMinutes: 60 }]);
+    expect(reopened.result.entries).toMatchObject([{ key: original, minutes: 60 }]);
+    expect((await save(moved)).ok).toBe(true);
+    expect(await list(tickets)).toEqual({ totals: { [moved]: 3600 } });
   });
 
   it('replaces parallel timer totals, preserves the raw runs and counts a missed ticket once', async () => {

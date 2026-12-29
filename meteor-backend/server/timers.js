@@ -524,14 +524,20 @@ async function trackedTicketSeconds(userId, ticketId, source) {
   const selector = await callerSessionSelector(userId, ticketId, source);
   const agg = await rawDb().collection('timers').aggregate([
     { $match: { ...selector, endTime: { $ne: null } } },
-    { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
+    {
+      $group: {
+        _id: null,
+        total: { $sum: '$durationSeconds' },
+        shifts: { $addToSet: '$clockEventId' },
+      },
+    },
   ]).toArray();
   const total = agg[0]?.total ?? 0;
   if (normalizeSource(source) !== HUDDLE) return total;
   const id = String(ticketId);
   const [linked, local] = await Promise.all([
     linkedSendAdjustment(userId, [id]),
-    localSendAdjustment(userId, [id]),
+    localSendAdjustment(userId, [id], agg[0]?.shifts ?? []),
   ]);
   return Math.max(0, total + (linked.get(id) ?? 0) + (local.get(id) ?? 0));
 }
@@ -779,12 +785,25 @@ Meteor.methods({
       if (seconds > 0) totals[key] = (totals[key] ?? 0) + seconds;
     };
     const timers = rawDb().collection('timers');
+    const timedShifts = new Set();
     if (keyByItem.size) {
       const perItem = await timers.aggregate([
         { $match: { userId, workItemId: { $in: [...keyByItem.keys()] }, endTime: { $ne: null } } },
-        { $group: { _id: '$workItemId', total: { $sum: '$durationSeconds' } } },
+        {
+          $group: {
+            _id: '$workItemId',
+            total: { $sum: '$durationSeconds' },
+            shifts: { $addToSet: '$clockEventId' },
+          },
+        },
       ]).toArray();
-      for (const { _id, total } of perItem) add(keyByItem.get(_id), total);
+      for (const { _id, total, shifts } of perItem) {
+        const key = keyByItem.get(_id);
+        add(key, total);
+        if (key.startsWith(HUDDLE + ':')) {
+          for (const id of shifts) timedShifts.add(id);
+        }
+      }
     }
 
     // As `callerSessionSelector`: a link names an issue on the default Redmine.
@@ -812,7 +831,7 @@ Meteor.methods({
     const huddleIds = idsBySource.get(HUDDLE) ?? [];
     const [linkedAdjustments, localAdjustments] = await Promise.all([
       linkedSendAdjustment(userId, huddleIds),
-      localSendAdjustment(userId, huddleIds),
+      localSendAdjustment(userId, huddleIds, [...timedShifts]),
     ]);
     for (const [ticketId, seconds] of [...linkedAdjustments, ...localAdjustments]) {
       const key = refKey(HUDDLE, ticketId);

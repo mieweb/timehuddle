@@ -98,11 +98,16 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         }
         if (url.pathname === '/issues.json') {
           const ids = (url.searchParams.get('issue_id') ?? '').split(',').filter(Boolean);
+          const descriptions: Record<string, string> = {
+            '921': `Work: ${OPEN_PR}, ${CLOSED_ISSUE} and ${OPEN_PR}`,
+            '4101': 'https://github.com/acme/clock/pull/327',
+            '4102': 'https://github.com/acme/clock/pull/351',
+          };
           return json(200, {
             issues: ids.map((id) => ({
               id: Number(id),
               subject: `Issue ${id}`,
-              description: id === '921' ? `Work: ${OPEN_PR}, ${CLOSED_ISSUE} and ${OPEN_PR}` : '',
+              description: descriptions[id] ?? '',
               project: { id: 1, name: 'Test project' },
               tracker: { id: 1, name: 'Bug' },
               status: { id: 1, name: 'New', is_closed: false },
@@ -117,7 +122,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
           return json(200, { project: { id: 1, time_entry_activities: [DEVELOPMENT] } });
         }
         // GitHub, for the linked work's state.
-        if (url.pathname === '/repos/o/r/issues/1') {
+        if (
+          url.pathname === '/repos/o/r/issues/1' ||
+          /^\/repos\/acme\/clock\/issues\/(327|351)$/.test(url.pathname)
+        ) {
           return json(200, { state: 'open', pull_request: {} });
         }
         if (url.pathname === '/repos/o/r/issues/2') return json(200, { state: 'closed' });
@@ -491,6 +499,40 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ]);
   });
 
+  it('keeps GitHub work with each recorded destination after a ticket is relinked', async () => {
+    const db = await getDb();
+    const { insertedId: team } = await db.collection('teams').insertOne({
+      name: 'Relinked ticket',
+      members: [userId],
+      admins: [],
+    });
+    const teamId = team.toHexString();
+    try {
+      const { insertedId } = await db.collection('tickets').insertOne({
+        teamId,
+        title: 'Update the clock page',
+        description: OPEN_PR,
+        linkedIssue: { source: 'redmine', id: '4102' },
+      });
+      const key = `huddle:${insertedId.toHexString()}`;
+      const id = await session(at(9, 0), at(10, 0), [
+        [key, at(9, 0), at(9, 20), date, '4101'],
+        [key, at(9, 20), at(9, 40), date, '4102'],
+        [key, at(9, 40), at(10, 0)],
+      ]);
+      for (const view of [(await forPeriod(id)).result, (await forDay(date)).result]) {
+        expect(view.tickets.map((ticket) => ticket.github.map((item) => item.label))).toEqual([
+          ['o/r#1', 'acme/clock#327'],
+          ['o/r#1', 'acme/clock#351'],
+          ['o/r#1'],
+        ]);
+      }
+    } finally {
+      await db.collection('tickets').deleteMany({ teamId });
+      await db.collection('teams').deleteOne({ _id: team });
+    }
+  });
+
   it('refuses to send or change a period again once it went', async () => {
     const id = await session(at(13, 0), at(13, 30), [['redmine:923', at(13, 0), at(13, 30)]]);
     const entries = [{ key: 'redmine:923', minutes: 30, github: [] }];
@@ -550,6 +592,72 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       }
     },
   );
+
+  it.each([
+    ['day', 'day'],
+    ['day', 'period'],
+    ['period', 'day'],
+  ])('rejects a stale %s send after another tab sent the %s', async (first, next) => {
+    const db = await getDb();
+    const id = await session(at(13, 0), at(14, 0), [['redmine:1308', at(13, 0), at(14, 0)]]);
+    const shown = { clockEventIds: [id], budget: 60 };
+    const attempt = (kind: string, entries: unknown[]) =>
+      kind === 'day' ? sendDay(date, entries, [], shown) : send(id, entries);
+    // Let a second request take over while the first waits for Redmine to
+    // verify a manually added issue. No real two-minute timeout is needed.
+    beforeIssueReply = async () => {
+      beforeIssueReply = undefined;
+      await db
+        .collection('redmine_links')
+        .updateOne({ userId }, { $set: { pushingSince: new Date(Date.now() - 3 * MIN) } });
+      const winner = await attempt(next, [{ key: 'redmine:1308', minutes: 60 }]);
+      expect(winner.result.sentToRedmineAt).toEqual(expect.any(Number));
+    };
+    const late = await attempt(first, [
+      { key: 'redmine:1308', minutes: 15 },
+      { key: 'redmine:1309', minutes: 45, manual: { date, issueId: '1309' } },
+    ]);
+    expect(late.error).toMatch(/interrupted/);
+    expect(created.map((row) => [row.issue_id, row.hours])).toEqual([[1308, 1]]);
+    expect(await db.collection('timelogdays').countDocuments({ userId })).toBe(
+      next === 'day' ? 1 : 0,
+    );
+    expect(await db.collection('timelogs').countDocuments({ userId })).toBe(
+      next === 'period' ? 1 : 0,
+    );
+    expect(await unsentDays()).toEqual([]);
+  });
+
+  it('checks every session for a competing final log before freezing a day', async () => {
+    const db = await getDb();
+    const a = await session(at(9, 0), at(9, 30), [['redmine:1310', at(9, 0), at(9, 30)]]);
+    const b = await session(at(10, 0), at(10, 30), [['redmine:1310', at(10, 0), at(10, 30)]]);
+    // A settlement written outside the push lock can also claim a final period.
+    beforeIssueReply = async () => {
+      const now = Date.now();
+      await db.collection('timelogs').insertOne({
+        userId,
+        clockEventId: b,
+        cutAt: null,
+        sendStartedAt: now,
+        sentToRedmineAt: now,
+        entries: [],
+        shares: [],
+      });
+    };
+    const late = await sendDay(
+      date,
+      [
+        { key: 'redmine:1310', minutes: 30 },
+        { key: 'redmine:1311', minutes: 30, manual: { date, issueId: '1311' } },
+      ],
+      [],
+      { clockEventIds: [a, b], budget: 60 },
+    );
+    expect(late.error).toMatch(/already in another send/);
+    expect(await db.collection('timelogdays').findOne({ userId })).toBeNull();
+    expect(created).toEqual([]);
+  });
 
   it('retries only what failed, with the entries frozen at the first send', async () => {
     const id = await session(at(14, 0), at(15, 0), [
@@ -626,6 +734,50 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect([rest.sentMinutes, rest.budget]).toEqual([90, 30]);
     expect(rest.earlierSends).toHaveLength(1);
   });
+
+  it.each([false, true])(
+    'keeps a cut reserved after shortening the shift past it (unfinished: %s)',
+    async (unfinished) => {
+      const db = await getDb();
+      const key = 'redmine:1314';
+      const start = Date.now() - 120 * MIN;
+      const clockEventId = await session(start, start, [[key, start, start + 120 * MIN]]);
+      const clock = db.collection('clockevents');
+      const selector = { _id: new ObjectId(clockEventId) };
+      await clock.updateOne(selector, { $set: { endTime: null } });
+      const { cutAt } = (await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId }, jwt))
+        .result;
+      const ref = { clockEventId, cutAt };
+      if (unfinished) refusing.add(1314);
+      const first = await wormhole<Sent>(
+        'timeLog.send',
+        { ...ref, entries: [{ key, minutes: 120 }] },
+        jwt,
+      );
+      expect(first.result.sentToRedmineAt).toEqual(unfinished ? null : expect.any(Number));
+
+      await clock.updateOne(selector, { $set: { endTime: cutAt + 5 * MIN } });
+      const endTime = start + 90 * MIN;
+      expect((await wormhole('clock.updateTimes', { clockEventId, endTime }, jwt)).ok).toBe(true);
+      expect((await forPeriod(clockEventId)).result).toMatchObject({
+        start: endTime,
+        end: endTime,
+        workedMinutes: 0,
+        sentMinutes: 120,
+        budget: 0,
+        earlierSends: [{ cutAt, minutes: 120, unfinished }],
+      });
+      expect((await send(clockEventId, [{ key, minutes: 90 }])).ok).toBe(false);
+      expect(await unsentDays()).toEqual([]);
+
+      if (unfinished) {
+        refusing.clear();
+        const retry = await wormhole<Sent>('timeLog.send', ref, jwt);
+        expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
+      }
+      expect(created.map((row) => [row.issue_id, row.hours])).toEqual([[1314, 2]]);
+    },
+  );
 
   it('rolls back a zero-budget settlement if coverage fails and retries it exactly once', async () => {
     const db = await getDb();

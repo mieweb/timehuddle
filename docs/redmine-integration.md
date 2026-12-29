@@ -64,6 +64,10 @@ Check the date at the top of the review. In this example, December 28 was sent f
 
 **Before sending**, [check the split and add any missed tickets](./time-allocation.md). Review each issue, the hours, the project’s allowed **Activity**, and the **Comment**. If you assign minutes under **Linked GitHub work**, they count toward that issue’s share and fill in its comment unless you write your own. A ticket without a Redmine issue keeps its share in TimeHuddle.
 
+If you changed a ticket’s Redmine link during the shift, expand **Linked GitHub work** under each issue. Links from the TimeHuddle description can appear on both. Each issue also shows links from its own Redmine description. Check the suggested comments before you send.
+
+![Issue 4101 shows GitHub pull request 327 and issue 4102 shows pull request 351. Each comment names its own pull request.](./pr-assets/983/review/issue-after-desktop.png)
+
 When a ticket spans midnight, each entry’s generated comment shows only that date’s GitHub minutes. For example, two hours on one pull request split evenly across midnight appear as **1:00** on each date. If you type your own comment, TimeHuddle uses it on every date. Clear the field to send without a comment.
 
 If Redmine can’t load an issue or its project has no activity available, you can’t send minutes for that issue. Check that you have access and that the project allows time entries. Choose **Later** to close the review without sending. Leave the issue at zero only if that matches the work you did.

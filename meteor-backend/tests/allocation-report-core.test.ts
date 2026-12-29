@@ -120,6 +120,49 @@ describe('reviewed allocations in reports', () => {
     ]);
   });
 
+  it('covers a timer moved to another ticket only inside the locally reviewed period', () => {
+    const entries = [{ key, minutes: 30 }];
+    const period = {
+      start: 30 * minute,
+      end: timer.endTime,
+      entries,
+      log: { entries },
+      local: true,
+    };
+    const runs = new Map([[missed, [timer]]]);
+    expect(reportForShift([period], runs)).toMatchObject([
+      { key, allocatedSeconds: 1800, localDelta: 1800 },
+      {
+        key: missed,
+        allocatedSeconds: 1800,
+        localDelta: -1800,
+        parts: [
+          {
+            redmineIssueId: null,
+            reviewedSeconds: 0,
+            unreviewed: [{ start: 0, end: 30 * minute }],
+          },
+        ],
+      },
+    ]);
+    // Sends can intentionally omit time already handled by the push dialog.
+    expect(reportForShift([{ ...period, local: false }], runs)).toHaveLength(1);
+  });
+
+  it('does not reintroduce sent time if clock-out was moved before the cut', () => {
+    const entries = [{ key, minutes: 60 }];
+    const cut = { start: 0, end: timer.endTime, entries, log: { entries } };
+    const final = {
+      start: timer.endTime,
+      end: 30 * minute,
+      entries: [{ key, minutes: 0 }],
+      log: { entries },
+    };
+    expect(reportForShift([cut, final], new Map([[key, [timer]]]))).toMatchObject([
+      { key, allocatedSeconds: 3600, localDelta: 0 },
+    ]);
+  });
+
   it('combines destinations by real ticket and adjusts only the locally kept portion', () => {
     const linked = key + '|redmine:202';
     const entries = [

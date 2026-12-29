@@ -252,12 +252,13 @@ async function acquirePushLock(userId) {
  * Matched on the owner token, so a push that lost its lock cannot extend — or,
  * in `releasePushLock`, clear — the one that took over.
  */
-async function renewPushLock(userId, owner) {
-  const renewed = await RedmineLinks.updateAsync(
+async function renewPushLock(userId, owner, session) {
+  const renewed = await RedmineLinks.rawCollection().updateOne(
     { userId, pushLockOwner: owner },
     { $set: { pushingSince: new Date() } },
+    { session },
   );
-  return renewed === 1;
+  return renewed.matchedCount === 1;
 }
 
 function releasePushLock(userId, owner) {
@@ -270,6 +271,7 @@ function releasePushLock(userId, owner) {
 /**
  * Run `work` holding the caller's push lock, or refuse with `push-in-progress`.
  * `work` is handed a `stillHeld()` to call before each write to Redmine.
+ * Pass a Mongo session to renew in the same transaction as a local write.
  */
 export async function withPushLock(userId, work) {
   const owner = await acquirePushLock(userId);
@@ -280,7 +282,7 @@ export async function withPushLock(userId, work) {
     );
   }
   try {
-    return await work(() => renewPushLock(userId, owner));
+    return await work((session) => renewPushLock(userId, owner, session));
   } finally {
     await releasePushLock(userId, owner);
   }

@@ -84,6 +84,8 @@ function addTimer(row, timer) {
   let cursor = 0;
   // Periods are in cut order, followed by the final split if it was reviewed.
   for (const { start, end, hasLocal, issues } of row.periods) {
+    // Editing clock-out to before a frozen cut leaves no final interval.
+    if (end <= start) continue;
     const from = upTo(start);
     const to = upTo(end);
     addSpan(cursor, from);
@@ -105,7 +107,7 @@ function recordedIssue(saved, timers, start, end) {
  */
 export function reportForShift(periods, runs) {
   const report = new Map();
-  for (const { log, entries, start, end } of periods) {
+  for (const { log, entries, start, end, local } of periods) {
     const ledger = new Map((log.shares ?? []).map((share) => [share.key, share]));
     const original = new Map(log.entries.map((entry) => [entry.key, entry]));
     const grouped = new Map();
@@ -115,6 +117,20 @@ export function reportForShift(periods, runs) {
       (share) =>
         !original.has(share.key) && runs.get(keyOf(share))?.some((t) => ranIn(t, start, end)),
     );
+    // A local review remains editable when a work item moves. Its new
+    // Huddle ticket has zero minutes until the user revises the split.
+    if (local) {
+      const savedKeys = new Set(entries.map(keyOf));
+      for (const [key, timers] of runs) {
+        if (
+          key.startsWith('huddle:') &&
+          !savedKeys.has(key) &&
+          timers.some((t) => ranIn(t, start, end))
+        ) {
+          omitted.push({ key });
+        }
+      }
+    }
     for (const entry of [...entries, ...omitted.map((share) => ({ ...share, minutes: 0 }))]) {
       const saved = original.get(entry.key) ?? entry;
       const key = keyOf(saved);

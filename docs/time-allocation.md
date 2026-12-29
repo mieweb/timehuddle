@@ -49,6 +49,8 @@ If one ticket changed Redmine issues during the shift, **Split evenly** still co
 
 ![Saved at 11:05 AM confirms the corrected split was saved in TimeHuddle.](./pr-assets/983/saved-github-desktop.png)
 
+If you move a timer to another ticket after saving locally, the saved minutes stay on the original ticket until you revise the split. Reopen the session, enter the time on the new ticket and choose **Save time log**. To keep some time on the original ticket, use **Add missed ticket** if it’s missing from the review.
+
 To check a saved split, expand the shift in your timesheet. The ticket totals use the saved allocation. **Timer** still shows how long the timer ran. Here two timers ran for the full hour, but the person assigned 45 minutes to one ticket and 15 to the other.
 
 ![The expanded timesheet shows the 45 and 15 minutes allocated, with each one-hour timer underneath.](./pr-assets/983/review/sheet-after-desktop.png)
@@ -64,6 +66,8 @@ Choose the Redmine source to see only its share. Here the timer ran for 20 minut
 ![The RM0 filter shows 45 minutes allocated and the 20-minute timer for reference.](./pr-assets/983/review/source-rm-after-desktop.png)
 
 After **Send time so far**, ticket totals include the minutes you sent even if the timer is still running. Once a send starts, you can’t move a work item that includes those minutes to another ticket. To switch tickets, stop that timer and start one on the new ticket. The timesheet counts overlapping time you haven’t reviewed yet only once in the source subtotal.
+
+If you shorten a shift after sending two hours, those two hours still count toward the shift. For example, editing the shift to 90 minutes leaves nothing more to send. Check the original entries in Redmine and correct them there if necessary. An unfinished send keeps its original split for retry.
 
 **Redmine.** If you added the session’s first Redmine issue on the Clock card, choose **Review for Redmine**. This opens a review of that session alone. You still need to confirm the send.
 

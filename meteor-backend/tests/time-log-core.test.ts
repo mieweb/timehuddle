@@ -70,6 +70,37 @@ describe('periodBounds', () => {
       final: false,
     });
   });
+
+  it.each([at(9, 30), at(10, 0)])(
+    'counts all frozen cuts after shortening a session to %i',
+    (end) => {
+      const logs = [sentCut(9, 0, [60]), { ...sentCut(10, 0, [60]), sentToRedmineAt: null }];
+      const session = { startTime: at(8, 0), endTime: end };
+      expect(periodBounds(session, logs, null)).toEqual({ start: end, end, final: true });
+      const sentMinutes = sentMinutesBefore(logs, null);
+      expect(sentMinutes).toBe(120);
+      expect(
+        periodBudget({
+          sessionWorkedSeconds: workedSeconds(session.startTime, end, []),
+          step: 15,
+          sentMinutes,
+        }),
+      ).toBe(0);
+      expect(earlierSends(logs, null)).toMatchObject([{ unfinished: false }, { unfinished: true }]);
+      expect(
+        periodTickets([{ startTime: at(8, 0), endTime: at(11, 0) }], end, end, () => 't0'),
+      ).toEqual([]);
+
+      // Retrying the second cut still accounts only for the first.
+      expect(periodBounds(session, logs, at(10, 0))).toEqual({
+        start: at(9, 0),
+        end: at(10, 0),
+        final: false,
+      });
+      expect(sentMinutesBefore(logs, at(10, 0))).toBe(60);
+      expect(earlierSends(logs, at(9, 0))).toEqual([]);
+    },
+  );
 });
 
 describe('periodBudget', () => {
@@ -101,12 +132,10 @@ describe('sends before a period', () => {
     { cutAt: null, sentToRedmineAt: null, entries: [] },
   ];
 
-  it('sums and lists the sends up to the period start', () => {
-    expect(sentMinutesBefore(logs, at(12, 0))).toBe(180);
-    expect(sentMinutesBefore(logs, at(11, 0))).toBe(90);
-    expect(earlierSends(logs, at(12, 0)).map((s: { minutes: number }) => s.minutes)).toEqual([
-      90, 90,
-    ]);
+  it('sums and lists sends strictly before the requested cut', () => {
+    expect(sentMinutesBefore(logs, at(12, 0))).toBe(90);
+    expect(sentMinutesBefore(logs, null)).toBe(180);
+    expect(earlierSends(logs, null).map((s: { minutes: number }) => s.minutes)).toEqual([90, 90]);
   });
 
   it('flags a send that started and did not finish, to send again', () => {
@@ -583,7 +612,15 @@ describe('handledSpans', () => {
     sentToRedmineAt: at(10, 0),
     entries: [],
   };
-  const period = { sessionStart: at(9, 0), start: at(10, 0), end: at(12, 0), logs: [cut] };
+  const period = { sessionStart: at(9, 0), cutAt: null, end: at(12, 0), logs: [cut] };
+
+  it('clips handled time to an edited session even when the cut is later', () => {
+    const shortened = { ...period, end: at(9, 30) };
+    expect(handledSpans([run], () => at(9, 45), shortened)).toEqual([
+      { start: at(9, 0), end: at(9, 30) },
+    ]);
+    expect(handledSpans([run], () => at(12, 30), shortened)).toEqual([]);
+  });
 
   it('takes off only the part the cut didn’t send', () => {
     expect(handledSpans([run], () => at(12, 30), period)).toEqual([

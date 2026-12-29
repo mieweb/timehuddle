@@ -137,10 +137,10 @@ function requireDestination(log, account) {
 
 // Keep the full history in budget calculations. Only offer retries that the
 // current account can open, including in the earlier-sends section.
-function visibleSends(logs, start, account) {
+function visibleSends(logs, cutAt, account) {
   return earlierSends(
     logs.filter((log) => log.sentToRedmineAt != null || sameDestination(log, account)),
-    start,
+    cutAt,
   );
 }
 
@@ -178,7 +178,8 @@ async function keysByWorkItem(workItemIds) {
  * title, description or links. Only use the document the permission check
  * returned, including for work recorded before leaving a team.
  */
-async function logMetadata(userId, keys, account) {
+async function logMetadata(userId, worked, account, shares) {
+  const keys = [...new Set(worked.map((ticket) => ticket.baseKey ?? ticket.key))];
   const refs = keys.map((key) => {
     const [source, ...id] = key.split(':');
     return { source, ticketId: id.join(':') };
@@ -202,24 +203,28 @@ async function logMetadata(userId, keys, account) {
         }
       }),
   );
-  const visible = keys.filter((key) => byKey.has(key) || key.startsWith(`${REDMINE}:`));
-  const github = account ? await githubByKey(userId, visible, byKey) : new Map();
+  const visible = worked.filter(
+    ({ key, baseKey }) => byKey.has(baseKey ?? key) || key.startsWith(`${REDMINE}:`),
+  );
+  const github = account ? await githubByKey(userId, visible, byKey, shares) : new Map();
   return { display, github };
 }
 
-function githubByKey(userId, keys, byKey) {
+function githubByKey(userId, worked, byKey, shares) {
+  // The ticket description is shared, but each editor row has its own recorded
+  // Redmine destination. Use the same shares as the send, including on retries.
+  const issueByKey = new Map(shares.map(({ key, issueId }) => [key, issueId]));
   return linkedGithubWork(
     userId,
-    keys.map((key) => {
+    worked.map(({ key, baseKey }) => {
       if (key.startsWith(`${REDMINE}:`)) {
         return { key, redmineIssue: { id: key.slice(REDMINE.length + 1) } };
       }
-      const row = byKey.get(key);
-      const linked = row?.linkedIssue?.source === REDMINE ? row.linkedIssue : null;
+      const id = issueByKey.get(key);
       return {
         key,
-        description: row?.description ?? null,
-        redmineIssue: linked ? { id: linked.id, host: linked.host ?? null } : null,
+        description: byKey.get(baseKey ?? key).description ?? null,
+        redmineIssue: id ? { id, host: null } : null,
       };
     }),
   );
@@ -358,7 +363,7 @@ export async function loadPeriod(
     if (!action) continue;
     const spans = handledSpans([timer], () => action.at, {
       sessionStart: session.startTime,
-      start: bounds.start,
+      cutAt,
       end: bounds.end,
       logs,
     });
@@ -376,7 +381,7 @@ export async function loadPeriod(
   const step = account
     ? (await roundingStepByShift([clockEventId], account)).get(clockEventId)
     : undefined;
-  const sentMinutes = sentMinutesBefore(logs, bounds.start) + Math.round(dialogMinutes);
+  const sentMinutes = sentMinutesBefore(logs, cutAt) + Math.round(dialogMinutes);
   const budget = periodBudget({
     sessionWorkedSeconds: Math.max(
       0,
@@ -606,12 +611,55 @@ function cleanEntries(entries, eligible) {
 }
 
 /**
+ * Manual ticket lookups can outlast the push lock. Renew it in the same
+ * transaction as the freeze so a former owner cannot leave a second log to
+ * retry. Day and standalone sends claim the same final periods across two
+ * collections. A mid-session cut only claims its own unique period.
+ */
+async function freezeSend(userId, finalIds, stillHeld, write) {
+  return rawDb().client.withSession((session) =>
+    session.withTransaction(async () => {
+      if (!(await stillHeld(session))) {
+        throw new Meteor.Error(
+          'push-interrupted',
+          'The send was interrupted. Check the time log again.',
+        );
+      }
+      if (finalIds.length) {
+        const shifts = { $in: finalIds };
+        const options = { session, projection: { _id: 1 } };
+        const claimed =
+          (await timeLogDays().findOne({ userId, clockEventIds: shifts }, options)) ||
+          (await timeLogs().findOne(
+            { userId, clockEventId: shifts, cutAt: null, sendStartedAt: { $ne: null } },
+            options,
+          ));
+        if (claimed) {
+          throw new Meteor.Error(
+            'day-changed',
+            'This time is already in another send. Check the time log again.',
+          );
+        }
+      }
+      return write(session);
+    }),
+  );
+}
+
+/**
  * Saves a period's entries after checking them against the period, with any
  * extra fields (`savedAt`, `sendStartedAt`). Refuses once a send has started:
  * from then the entries are what Redmine was told.
  * @returns the period's row as written
  */
-export async function writeEntries(userId, period, entries, fields, tz, localOnly = false) {
+export async function writeEntries(
+  userId,
+  period,
+  entries,
+  fields,
+  tz,
+  { localOnly, stillHeld } = {},
+) {
   if (period.row?.sendStartedAt != null || (await sentByDay(userId, period))) {
     throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
   }
@@ -638,19 +686,23 @@ export async function writeEntries(userId, period, entries, fields, tz, localOnl
     ) {
       throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
     }
-    return await timeLogs().findOneAndUpdate(
-      { ...key, sendStartedAt: null },
-      {
-        $set: {
-          entries: cleanEntries(entries, eligible),
-          teamId: period.session.teamId,
-          ...fields,
-          ...frozen,
+    const write = (session) =>
+      timeLogs().findOneAndUpdate(
+        { ...key, sendStartedAt: null },
+        {
+          $set: {
+            entries: cleanEntries(entries, eligible),
+            teamId: period.session.teamId,
+            ...fields,
+            ...frozen,
+          },
+          $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
         },
-        $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
-      },
-      { upsert: true, returnDocument: 'after' },
-    );
+        { session, upsert: true, returnDocument: 'after' },
+      );
+    if (fields.sendStartedAt == null) return await write();
+    const finalIds = period.cutAt == null ? [period.clockEventId] : [];
+    return await freezeSend(userId, finalIds, stillHeld, write);
   } catch (error) {
     if (
       error?.code === 11000 &&
@@ -900,7 +952,7 @@ async function frozenDayPeriods(userId, row, account) {
  * frozen from now. Runs under the push lock, so a day is only started once.
  * @returns the row as written
  */
-export async function startDaySend(userId, day, entries, now, shown) {
+export async function startDaySend(userId, day, entries, now, shown, stillHeld) {
   // The split was made for the day as the prompt showed it: a session ended
   // or a budget moved since, and it would cover time it never saw.
   const ids = day.periods.map((period) => period.clockEventId);
@@ -930,7 +982,9 @@ export async function startDaySend(userId, day, entries, now, shown) {
     createdAt: now,
   };
   checkLocalSplit(shown.localOnly, row.shares);
-  const { insertedId } = await timeLogDays().insertOne(row);
+  const { insertedId } = await freezeSend(userId, ids, stillHeld, (session) =>
+    timeLogDays().insertOne(row, { session }),
+  );
   return { ...row, _id: insertedId };
 }
 
@@ -980,13 +1034,12 @@ async function logView(userId, { worked: live, budget, row, account, even: given
     [...live.filter((ticket) => !manualKeys.has(ticket.key)), ...manual],
     row,
   );
-  const displayKeys = [...new Set(worked.map((ticket) => ticket.baseKey ?? ticket.key))];
   const even =
     given && !manual.length && row?.sendStartedAt == null ? given : evenTicketSplit(budget, worked);
   const entries = entriesOf(row, worked, even);
   const shares = account ? (row?.shares ?? datedShares(account, worked, entries)) : [];
   const [{ display, github }, redmine, handled] = await Promise.all([
-    logMetadata(userId, displayKeys, account),
+    logMetadata(userId, worked, account, shares),
     redmineRowsFor(userId, account, shares),
     handledShares(row?._id.toHexString()),
   ]);
@@ -1020,7 +1073,7 @@ async function logView(userId, { worked: live, budget, row, account, even: given
         evenMinutes: even[i],
         title: display.get(ticket.baseKey ?? ticket.key)?.title ?? null,
         url: display.get(ticket.baseKey ?? ticket.key)?.url ?? null,
-        github: github.get(ticket.baseKey ?? ticket.key) ?? [],
+        github: github.get(ticket.key) ?? [],
         redmine: redmine.byTicket.get(ticket.key) ?? null,
         ...(dates.length > 1 && { redmineDays: dates }),
         sent: positive.length > 0 && positive.every((day) => day.sent),
@@ -1073,7 +1126,7 @@ Meteor.methods({
       workedMinutes: periodWorkedMinutes(period),
       sessionWorkedMinutes: sessionWorkedMinutes(period),
       sentMinutes,
-      earlierSends: visibleSends(logs, bounds.start, period.account),
+      earlierSends: visibleSends(logs, period.cutAt, period.account),
       ...(await logView(userId, period)),
     };
   },
@@ -1128,7 +1181,7 @@ Meteor.methods({
       sessionWorkedMinutes: sumOf(periods, sessionWorkedMinutes),
       sentMinutes: sumOf(periods, (period) => period.sentMinutes),
       earlierSends: periods.flatMap((period) =>
-        visibleSends(period.logs, period.bounds.start, day.account),
+        visibleSends(period.logs, period.cutAt, day.account),
       ),
       ...(await logView(userId, day)),
     };
@@ -1178,7 +1231,7 @@ Meteor.methods({
     const { userId } = await requireIdentity(this);
     await ownSession(userId, clockEventId);
     const logs = await timeLogs().find({ userId, clockEventId }).toArray();
-    return { sends: visibleSends(logs, Infinity, await findRedmineAccount(userId)) };
+    return { sends: visibleSends(logs, null, await findRedmineAccount(userId)) };
   },
 
   /** Drops a cut that hasn't been sent ("Later" on Send time so far). */

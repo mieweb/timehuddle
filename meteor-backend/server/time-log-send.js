@@ -211,14 +211,10 @@ Meteor.methods({
       const log =
         period.row?.sendStartedAt != null
           ? period.row
-          : await writeEntries(
-              userId,
-              period,
-              entries,
-              { savedAt: now, sendStartedAt: now },
-              tz,
+          : await writeEntries(userId, period, entries, { savedAt: now, sendStartedAt: now }, tz, {
               localOnly,
-            );
+              stillHeld,
+            });
 
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
@@ -267,7 +263,14 @@ Meteor.methods({
       }
       const log =
         day.row ??
-        (await startDaySend(userId, day, entries, now, { clockEventIds, budget, localOnly }));
+        (await startDaySend(
+          userId,
+          day,
+          entries,
+          now,
+          { clockEventIds, budget, localOnly },
+          stillHeld,
+        ));
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
         worked: day.worked,

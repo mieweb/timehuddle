@@ -21,7 +21,7 @@ const projected = {
 
 /** Find every affected shift, even if the only matching row is a relinked
  * destination or a missed ticket with no work item. */
-async function affectedShifts(db, userId, ticketIds) {
+async function affectedShifts(db, userId, ticketIds, timedShifts) {
   const keys = ticketIds.map((id) => refKey(HUDDLE, id));
   const filter = {
     userId,
@@ -29,7 +29,15 @@ async function affectedShifts(db, userId, ticketIds) {
     $or: [{ 'entries.key': { $in: keys } }, { 'entries.baseKey': { $in: keys } }],
   };
   const [periods, days] = await Promise.all([
-    db.collection('timelogs').distinct('clockEventId', filter),
+    // The new ticket of a moved work item isn't in the saved split. Only
+    // load its timed shifts if they have an editable final review.
+    db.collection('timelogs').distinct('clockEventId', {
+      ...filter,
+      $or: [
+        ...filter.$or,
+        { clockEventId: { $in: timedShifts }, cutAt: null, sendStartedAt: null },
+      ],
+    }),
     db.collection('timelogdays').distinct('clockEventIds', filter),
   ]);
   return [...new Set([...periods, ...days])];
@@ -118,11 +126,11 @@ async function reviewedShifts(db, userId, ids) {
   const byId = new Map(events.map((event) => [String(event._id), event]));
   const ranges = new Map();
   const starts = new Map();
-  const append = (id, log, entries, end) => {
+  const append = (id, log, entries, end, local = false) => {
     const event = byId.get(id);
     if (!event || end == null) return;
     const parts = ranges.get(id) ?? [];
-    parts.push({ log, entries, start: starts.get(id) ?? event.startTime, end });
+    parts.push({ log, entries, start: starts.get(id) ?? event.startTime, end, local });
     ranges.set(id, parts);
     starts.set(id, end);
   };
@@ -135,7 +143,13 @@ async function reviewedShifts(db, userId, ids) {
     // A draft with Redmine issues has not been approved yet.
     if (row.sendStartedAt == null && row.entries.some((e) => !e.key.startsWith(HUDDLE + ':')))
       continue;
-    append(row.clockEventId, row, row.entries, byId.get(row.clockEventId)?.endTime);
+    append(
+      row.clockEventId,
+      row,
+      row.entries,
+      byId.get(row.clockEventId)?.endTime,
+      row.sendStartedAt == null,
+    );
   }
   for (const day of days) {
     const allocations = day.sessionAllocations ?? legacyDayAllocations(day, byId, starts);
@@ -152,11 +166,11 @@ async function reviewedShifts(db, userId, ids) {
 }
 
 /** The separate Redmine ledger already adjusts every share with an issue. */
-export async function localSendAdjustment(userId, ticketIds) {
+export async function localSendAdjustment(userId, ticketIds, timedShifts) {
   const adjustments = new Map();
   if (!ticketIds.length) return adjustments;
   const db = rawDb();
-  const ids = await affectedShifts(db, userId, ticketIds);
+  const ids = await affectedShifts(db, userId, ticketIds, timedShifts);
   const wanted = new Set(ticketIds);
   for (const rows of (await reviewedShifts(db, userId, ids)).values()) {
     for (const { key, localDelta } of rows) {
