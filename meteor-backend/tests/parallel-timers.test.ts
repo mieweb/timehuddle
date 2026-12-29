@@ -5,7 +5,10 @@
  * the others running, a break stops and resumes every one of them, and
  * clock-out closes them all. With it off, starting a ticket still switches.
  */
+import { createServer } from 'node:http';
+
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { deriveKey, encryptSecret } from '../server/redmine-crypto';
 import { createUserAndGetJwt, wormhole, getDb, closeDb, purgeUser, ObjectId } from './helpers';
 
 const USER = {
@@ -185,6 +188,113 @@ describe('parallel timers on', () => {
     expect((await wormhole('clock.stop', { teamId }, jwt)).ok).toBe(true);
     expect((await running()).sessions).toEqual([]);
   });
+
+  // As in time-log-send.test.ts, point both the backend and this process at
+  // the same local stand-in, with the same Redmine encryption key.
+  const tracker = process.env.REDMINE_BASE_URL;
+  const encryptionKey = process.env.REDMINE_ENCRYPTION_KEY;
+  const localTracker =
+    tracker &&
+    /^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/.test(tracker) &&
+    process.env.GITHUB_API_URL === tracker &&
+    encryptionKey;
+
+  it.skipIf(!localTracker).each([false, true])(
+    'batches resume links and remembers each timer’s post in order (slow trackers: %s)',
+    async (slow) => {
+      await setParallel(true);
+      expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
+      const first = await start(ticketIds[0]);
+      const second = await start(ticketIds[1]);
+      expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
+
+      const db = await getDb();
+      const ids = ['601', '602'];
+      // GitHub state is cached across test runs. Use fresh URLs for both cases.
+      const repo = `resume/${new ObjectId().toHexString()}`;
+      const urlFor = (id: string) => `https://github.com/${repo}/pull/${id}`;
+      const queries: string[][] = [];
+      const lookups: string[] = [];
+      const server = createServer((req, res) => {
+        const url = new URL(req.url!, tracker);
+        res.setHeader('Content-Type', 'application/json');
+        if (url.pathname === '/issues.json') {
+          const requested = url.searchParams.get('issue_id')!.split(',');
+          queries.push(requested);
+          // The tracker can return tickets in a different order than requested.
+          const issues = [...requested].reverse().map((id) => ({
+            id: Number(id),
+            description: `${urlFor(id)} ${urlFor('603')}`,
+          }));
+          setTimeout(() => res.end(JSON.stringify({ issues })), slow ? 2250 : 0);
+        } else if (url.pathname.startsWith(`/repos/${repo}/issues/`)) {
+          const id = url.pathname.split('/').at(-1)!;
+          lookups.push(id);
+          if (slow) return; // Stall GitHub after Redmine consumed most of the action budget.
+          res.end(JSON.stringify({ state: id === '603' ? 'closed' : 'open', pull_request: {} }));
+        } else {
+          res.writeHead(404).end('{}');
+        }
+      });
+      const address = new URL(tracker!);
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject).listen(Number(address.port), address.hostname, resolve);
+      });
+      try {
+        await db.collection('redmine_links').insertOne({
+          userId,
+          apiKey: encryptSecret('not-a-real-key', deriveKey(encryptionKey!)),
+          redmineUserId: 1,
+          createdAt: new Date(),
+        });
+        for (const [i, id] of ids.entries()) {
+          await db
+            .collection('tickets')
+            .updateOne(
+              { _id: new ObjectId(ticketIds[i]) },
+              { $set: { linkedIssue: { source: 'redmine', id } } },
+            );
+        }
+
+        const before = performance.now();
+        expect((await wormhole('clock.resume', { teamId }, jwt)).ok).toBe(true);
+        // One three-second budget for the whole action, with room for local DB and HTTP work.
+        expect(performance.now() - before).toBeLessThan(5000);
+        expect(queries).toEqual([ids]);
+        expect(lookups.sort()).toEqual([...ids, '603']);
+        const resumed = await db
+          .collection('timers')
+          .find({ userId, endTime: null })
+          .sort({ _id: 1 })
+          .toArray();
+        expect(resumed.map((timer) => timer.workItemId)).toEqual([
+          first.workItemId,
+          second.workItemId,
+        ]);
+        const postIds = resumed.map((timer) => timer.huddlePostId);
+        const posts = await db
+          .collection('huddlePosts')
+          .find({ teamId, userId, _id: { $in: postIds.map((id) => new ObjectId(id)) } })
+          .sort({ _id: 1 })
+          .toArray();
+        expect(posts.map((post) => post._id.toHexString())).toEqual(postIds);
+        expect(posts.map((post) => post.content.text)).toEqual(
+          ids.map((id, i) => {
+            const item = `[#${ticketIds[i].slice(-5)}: Parallel ${i ? 'B' : 'A'}](/app/tickets/${ticketIds[i]})`;
+            const linked = slow ? '' : `\n\nLinked GitHub: [${repo}#${id}](${urlFor(id)})`;
+            return `*Working on ${item}*${linked}`;
+          }),
+        );
+      } finally {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+        await db.collection('redmine_links').deleteMany({ userId });
+        await db.collection('tickets').updateMany({ teamId }, { $unset: { linkedIssue: '' } });
+      }
+    },
+  );
 
   it('serializes concurrent starts without taking over or releasing a legacy lease', async () => {
     await setParallel(true);

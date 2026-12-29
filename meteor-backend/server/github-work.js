@@ -14,7 +14,7 @@ import { GithubLinks } from './collections';
 import { githubRequest, readGithubAnswer, sendToGithub } from './github-client';
 import { githubStatePath, githubWork, openOnly } from './github-work-core';
 import { findRedmineAccount } from './redmine-account';
-import { listIssuesByIds, optionalRedmineBaseUrl } from './redmine-client';
+import { listIssuesByIds, normalizeRedmineUrl, optionalRedmineBaseUrl } from './redmine-client';
 import { hostOf } from './ticket-ids';
 
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -82,9 +82,11 @@ export async function redmineDescriptions(userId, issues, { timeoutMs } = {}) {
   const account = await findRedmineAccount(userId);
   if (!account) return new Map();
   const ownHost = hostOf(account.baseUrl);
-  const defaultHost = hostOf(optionalRedmineBaseUrl());
+  // The same host can serve different instances on separate ports or paths.
+  const deployment = normalizeRedmineUrl(optionalRedmineBaseUrl());
+  const onDeployment = deployment !== null && deployment === normalizeRedmineUrl(account.baseUrl);
   const matching = issues.filter(
-    ({ host }) => host === undefined || (host ?? defaultHost) === ownHost,
+    ({ host }) => host === undefined || (host === null ? onDeployment : host === ownHost),
   );
   if (!matching.length) return new Map();
   try {

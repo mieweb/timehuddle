@@ -44,6 +44,12 @@ On a TimeHuddle ticket linked to Redmine, **Open linked GitHub work** lists open
 
 ![The saved Redmine description and Open linked GitHub work both show acme/clock#351.](./pr-assets/983/review/links-after-desktop.png)
 
+When you resume several timers, TimeHuddle looks up their GitHub links together. If the trackers take too long, your timers still resume and the Huddle updates can appear without links.
+
+If you use a personal Redmine server, the same issue number can refer to different work on your team’s server. In this example, **TH-501** keeps the link from its own description. The link from personal issue **#4102** appears only on that issue’s update.
+
+![The team ticket lists acme/clock#327. The personal Redmine issue lists demo/flights#351.](./pr-assets/983/review/host-after-desktop.png)
+
 ### 6. Send your time to Redmine
 
 **At clock-out**, review **Send time to Redmine**. It groups the day’s unsent sessions with Redmine work and combines repeated tickets. If your shift ended automatically while the app was closed, the review opens when you return to Clock and your latest session has time waiting. If several days are waiting, use **Day** to choose one. **Later** closes the prompt without sending. This browser remembers which sessions you’ve already reviewed. Reopen it from **Clock → Send work entries to Redmine**.

@@ -11,7 +11,7 @@
  * stops whether or not its update could be written.
  */
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isValidId, isObjectIdHex } from './collections';
 import { optionalRedmineBaseUrl } from './redmine-client';
 import { hostOf, ticketIdsForTeams } from './ticket-ids';
 import { huddleTicketLabel, redmineIssueLabel } from './ticket-label';
@@ -36,7 +36,7 @@ const hex = (id) => (typeof id === 'string' ? id : id?.toHexString?.());
  * id is a string or, for older teams, an ObjectId.
  */
 async function isOnTeam(teamId, userId) {
-  const ids = isValidId(teamId) ? [teamId, new ObjectId(teamId)] : [teamId];
+  const ids = isObjectIdHex(teamId) ? [teamId, new ObjectId(teamId)] : [teamId];
   const team = await rawDb()
     .collection('teams')
     .findOne(
@@ -94,21 +94,17 @@ async function audienceFor(session, workItem) {
   };
 }
 
-/** How long a start waits for the ticket's GitHub work before posting without it. */
+/** One tracker budget for the whole action, including a multi-timer resume. */
 const GITHUB_WORK_BUDGET_MS = 3000;
 
-/**
- * The ticket's open linked GitHub work for its update, or none if Redmine or
- * GitHub can't say within the budget: a timer start never waits longer.
- */
-async function openWorkFor(userId, work) {
-  const key = 'ticket';
-  const lookup = linkedGithubWork(userId, [{ key, ...work }], { timeoutMs: GITHUB_WORK_BUDGET_MS })
-    .then((found) => found.get(key) ?? [])
-    .catch(() => []);
+async function openWorkFor(userId, updates) {
+  const tickets = updates.map(({ key, audience }) => ({ key, ...audience.work }));
+  const lookup = linkedGithubWork(userId, tickets, { timeoutMs: GITHUB_WORK_BUDGET_MS }).catch(
+    () => new Map(),
+  );
   let timer;
   const giveUp = new Promise((resolve) => {
-    timer = setTimeout(() => resolve([]), GITHUB_WORK_BUDGET_MS);
+    timer = setTimeout(() => resolve(new Map()), GITHUB_WORK_BUDGET_MS);
   });
   try {
     return await Promise.race([lookup, giveUp]);
@@ -165,7 +161,7 @@ export async function teamTicketLabels(teamId, ticketIds) {
         {
           _id: { $in: ids.map((id) => new ObjectId(id)) },
           // A team's id is a string or, for older teams, an ObjectId.
-          teamId: { $in: isValidId(team) ? [team, new ObjectId(team)] : [team] },
+          teamId: { $in: isObjectIdHex(team) ? [team, new ObjectId(team)] : [team] },
         },
         { projection: { title: 1, number: 1, github: 1, linkIsIssue: 1, linkedIssue: 1 } },
       )
@@ -192,38 +188,64 @@ export async function teamTicketLabels(teamId, ticketIds) {
  * @returns {Promise<{ postId: string, teamId: string } | null>}
  *   null when nothing was posted
  */
-export async function postTimerUpdate(action, session, { remember = false, at } = {}) {
-  try {
-    if (!session || !isValidId(session.workItemId)) return null;
-    const workItem = await rawDb()
-      .collection('workitems')
-      .findOne({ _id: new ObjectId(session.workItemId) });
-    if (!workItem) return null;
-    const audience = await audienceFor(session, workItem);
-    if (!audience || !(await isOnTeam(audience.teamId, session.userId))) return null;
-    const ids = (await ticketIdsForTeams(rawDb(), [audience.teamId])).get(audience.teamId);
-    const label = audience.label(ids, hostOf(optionalRedmineBaseUrl()));
-    const work = OPENS_STINT.has(action) ? await openWorkFor(session.userId, audience.work) : [];
-    const postId = await insertUpdatePost({
-      teamId: audience.teamId,
-      userId: session.userId,
-      text: timerUpdateText(action, label) + linkedGithubText(work),
-      at,
-      clockEventId: isValidId(session.clockEventId) ? session.clockEventId : null,
-    });
-    if (remember) {
-      await rawDb()
-        .collection('timers')
-        .updateOne(
-          { _id: new ObjectId(hex(session._id)) },
-          { $set: { huddlePostId: postId } },
-        );
+export async function postTimerUpdate(action, session, options) {
+  const [post] = await postTimerUpdates(action, [session], options);
+  return post ?? null;
+}
+
+/**
+ * One person's timer action. Check membership before looking up linked work,
+ * batch the tracker requests, then write in timer order. A missing ticket or
+ * failed post must not prevent the other timers from being announced.
+ */
+export async function postTimerUpdates(action, sessions, { remember = false, at } = {}) {
+  const userId = sessions[0]?.userId;
+  const updates = [];
+  for (const session of sessions) {
+    if (!userId || session?.userId !== userId || !isObjectIdHex(session.workItemId)) continue;
+    try {
+      const item = await rawDb()
+        .collection('workitems')
+        .findOne({ _id: new ObjectId(session.workItemId), userId });
+      if (!item) continue;
+      const audience = await audienceFor(session, item);
+      if (!audience || !(await isOnTeam(audience.teamId, userId))) continue;
+      updates.push({ key: hex(session._id), audience });
+    } catch (err) {
+      console.error('[timer-updates] could not prepare the update:', err);
     }
-    return { postId, teamId: audience.teamId };
-  } catch (err) {
-    console.error('[timer-updates] could not post the update:', err);
-    return null;
   }
+  if (!updates.length) return [];
+  let naming;
+  try {
+    naming = await ticketIdsForTeams(rawDb(), updates.map(({ audience }) => audience.teamId));
+  } catch (err) {
+    console.error('[timer-updates] could not load ticket labels:', err);
+    return [];
+  }
+  const work = OPENS_STINT.has(action) ? await openWorkFor(userId, updates) : new Map();
+  const posts = [];
+  for (const { key, audience } of updates) {
+    try {
+      const { teamId } = audience;
+      const label = audience.label(naming.get(teamId), hostOf(optionalRedmineBaseUrl()));
+      const postId = await insertUpdatePost({
+        teamId,
+        userId,
+        text: timerUpdateText(action, label) + linkedGithubText(work.get(key) ?? []),
+        at,
+      });
+      if (remember) {
+        await rawDb()
+          .collection('timers')
+          .updateOne({ _id: new ObjectId(key), userId }, { $set: { huddlePostId: postId } });
+      }
+      posts.push({ postId, teamId });
+    } catch (err) {
+      console.error('[timer-updates] could not post the update:', err);
+    }
+  }
+  return posts;
 }
 
 /**

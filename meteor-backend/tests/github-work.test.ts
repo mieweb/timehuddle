@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { linkedGithubWork, redmineDescriptions } from '../server/github-work';
 
-const { findAccount, listIssues } = vi.hoisted(() => ({
+const { findAccount, listIssues, deploymentUrl } = vi.hoisted(() => ({
+  deploymentUrl: vi.fn(),
   findAccount: vi.fn(),
   listIssues: vi.fn(),
 }));
 vi.mock('../server/redmine-account', () => ({ findRedmineAccount: findAccount }));
-vi.mock('../server/redmine-client', () => ({
-  optionalRedmineBaseUrl: () => 'https://deployment.example.org',
+vi.mock(import('../server/redmine-client'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  optionalRedmineBaseUrl: deploymentUrl,
   listIssuesByIds: listIssues,
 }));
 vi.mock('../server/collections', () => ({ GithubLinks: { findOneAsync: async () => null } }));
@@ -21,6 +23,7 @@ const custom = { baseUrl: 'https://custom.example.org/redmine' };
 const url = 'https://github.com/o/r/pull/5';
 
 beforeEach(() => {
+  deploymentUrl.mockReset().mockReturnValue('https://deployment.example.org');
   findAccount.mockReset().mockResolvedValue(custom);
   listIssues.mockReset().mockResolvedValue([{ id: 42, description: url }]);
 });
@@ -45,6 +48,34 @@ describe('Redmine hosts for linked GitHub work', () => {
     expect(work.get('redmine:42')).toEqual(expected);
     expect(work.get('huddle:b')).toEqual(expected);
     for (const key of ['huddle:a', 'huddle:c', 'huddle:d']) expect(work.get(key)).toEqual([]);
+  });
+
+  it.each([
+    ['https://example.org/redmine-a', 'https://example.org/redmine-b'],
+    ['http://localhost:3001', 'http://localhost:3002'],
+    ['https://example.org', 'http://example.org'],
+  ])('keeps a team link on %s out of an account on %s', async (deployment, baseUrl) => {
+    deploymentUrl.mockReturnValue(deployment);
+    findAccount.mockResolvedValue({ baseUrl });
+    const issue = { id: '42', host: null };
+    expect(await redmineDescriptions('member', [issue])).toEqual(new Map());
+    expect(listIssues).not.toHaveBeenCalled();
+
+    const work = await linkedGithubWork('member', [
+      { key: 'huddle:a', redmineIssue: issue },
+      { key: 'redmine:42', redmineIssue: { id: '42' } },
+      { key: 'huddle:b', redmineIssue: { id: '42', host: new URL(baseUrl).hostname } },
+    ]);
+    expect(work.get('huddle:a')).toEqual([]);
+    expect(work.get('redmine:42')).toEqual([{ url, label: 'o/r#5', isPR: true }]);
+    expect(work.get('huddle:b')).toEqual(work.get('redmine:42'));
+    expect(listIssues).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches equivalent deployment URLs including the base path', async () => {
+    deploymentUrl.mockReturnValue('https://EXAMPLE.org:443/redmine/');
+    findAccount.mockResolvedValue({ baseUrl: 'https://example.org/redmine' });
+    expect((await redmineDescriptions('member', [{ id: '42', host: null }])).get('42')).toBe(url);
   });
 
   it('accepts a team link with no explicit server on the deployment account only', async () => {

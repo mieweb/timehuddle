@@ -13,7 +13,7 @@ import { rawDb, isValidId, isObjectIdHex } from './collections';
 import { normalizeSource, refKey, resolveTicketRefs, sourceSelector } from './ticket-refs';
 import { sumClosedSessions, ticketDayKey, ticketDayTotals } from './redmine-net-hours';
 import { linkedIssueIdOf } from './ticket-link-core';
-import { postTimerUpdate } from './timer-updates';
+import { postTimerUpdates } from './timer-updates';
 import { TimerUpdate } from './timer-updates-core';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -270,10 +270,8 @@ export async function restartBreakTimers(userId, clockEventId, breakStart, now, 
 
 /** GitHub lookups can take seconds. Announce only after the entire break change commits. */
 export async function announceBreakTimers(timers, now, paused) {
-  for (const timer of timers) {
-    if (paused) await postTimerUpdate(TimerUpdate.STOPPED, timer, { at: justBefore(now) });
-    else await postTimerUpdate(TimerUpdate.RESUMED, timer, { remember: true, at: now });
-  }
+  if (paused) await postTimerUpdates(TimerUpdate.STOPPED, timers, { at: justBefore(now) });
+  else await postTimerUpdates(TimerUpdate.RESUMED, timers, { remember: true, at: now });
 }
 
 /**
