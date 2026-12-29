@@ -914,8 +914,74 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     await expectLogged(HUDDLE_TICKET, 30);
   });
 
+  it.each(['same', 'different'])(
+    'keeps a closed run on the %s ticket alongside a sent open run on one Redmine issue',
+    async (which) => {
+      const db = await getDb();
+      const start = Date.now() - 30 * MIN;
+      const issueId = '1126';
+      const same = which === 'same';
+      const other = same ? HUDDLE_TICKET : `huddle:${new ObjectId().toHexString()}`;
+      // A prior run on this same ticket must also survive a later mid-session send.
+      if (same)
+        await session(start - 10 * MIN, start, [[other, start - 10 * MIN, start, date, issueId]]);
+      const clockEventId = await session(start, start, [
+        [HUDDLE_TICKET, start, start, date, issueId],
+      ]);
+      await db
+        .collection('clockevents')
+        .updateOne({ _id: new ObjectId(clockEventId) }, { $set: { endTime: null } });
+      await db
+        .collection('timers')
+        .updateOne({ clockEventId }, { $set: { endTime: null, durationSeconds: null } });
+      const { cutAt } = (await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId }, jwt))
+        .result;
+      const sent = await wormhole<Sent>(
+        'timeLog.send',
+        { clockEventId, cutAt, entries: [{ key: HUDDLE_TICKET, minutes: 30 }] },
+        jwt,
+      );
+      expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+
+      if (!same) {
+        // A second ticket starts and stops after the cut while the first keeps running.
+        const item = await db.collection('workitems').insertOne({
+          userId,
+          source: 'huddle',
+          ticketId: other.split(':')[1],
+          date,
+          createdAt: new Date(),
+        });
+        await db.collection('timers').insertOne({
+          userId,
+          clockEventId,
+          workItemId: item.insertedId.toHexString(),
+          date,
+          redmineIssueId: issueId,
+          startTime: cutAt,
+          endTime: cutAt + 10 * MIN,
+          durationSeconds: 600,
+        });
+        await expectLogged(other, 10);
+      }
+      await expectLogged(HUDDLE_TICKET, same ? 40 : 30);
+      await expectLogged(`redmine:${issueId}`, 40);
+
+      // Closing the first run adds just its time since the cut.
+      const endTime = cutAt + 15 * MIN;
+      await db
+        .collection('timers')
+        .updateOne(
+          { clockEventId, endTime: null },
+          { $set: { endTime, durationSeconds: Math.floor((endTime - start) / 1000) } },
+        );
+      await expectLogged(HUDDLE_TICKET, same ? 55 : 45);
+      await expectLogged(`redmine:${issueId}`, 55);
+    },
+  );
+
   describe('reporting frozen splits', () => {
-    async function missedTicket() {
+    async function missedTicket(issueId?: string) {
       const db = await getDb();
       await db.collection('teams').insertOne({
         _id: new ObjectId(TEAM),
@@ -923,9 +989,11 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         members: [userId],
         admins: [userId],
       });
-      const { insertedId } = await db
-        .collection('tickets')
-        .insertOne({ teamId: TEAM, title: 'Missed ticket' });
+      const { insertedId } = await db.collection('tickets').insertOne({
+        teamId: TEAM,
+        title: 'Missed ticket',
+        ...(issueId && { linkedIssue: { source: 'redmine', id: issueId } }),
+      });
       return `huddle:${insertedId.toHexString()}`;
     }
 
@@ -953,6 +1021,37 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         }),
       );
     }
+
+    it.each(['period', 'day'])(
+      'keeps timed and missed linked shares from an approved %s after disconnecting Redmine',
+      async (kind) => {
+        const missed = await missedTicket('1128');
+        const id = await session(at(8, 0), at(9, 0), [
+          [HUDDLE_TICKET, at(8, 0), at(9, 0), date, '1127'],
+        ]);
+        const entries = [
+          { key: HUDDLE_TICKET, minutes: 15 },
+          { key: missed, minutes: 45, manual: { date, issueId: '1128' } },
+        ];
+        const sent = kind === 'day' ? await sendDay(date, entries) : await send(id, entries);
+        expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+        await expectLogged(HUDDLE_TICKET, 15);
+        await expectLogged(missed, 45);
+
+        expect((await wormhole('redmine.disconnect', {}, jwt)).result).toMatchObject({
+          connected: false,
+        });
+        await expectLogged(HUDDLE_TICKET, 15);
+        await expectLogged(missed, 45);
+        expect(await allocations(at(8, 0), at(9, 0))).toEqual({
+          [id]: { [HUDDLE_TICKET]: 900, [missed]: 2700 },
+        });
+
+        // The saved split leaves subsequent unreviewed time intact.
+        await session(at(9, 0), at(9, 10), [[HUDDLE_TICKET, at(9, 0), at(9, 10), date, '1127']]);
+        await expectLogged(HUDDLE_TICKET, 25);
+      },
+    );
 
     it('keeps a missed local ticket and the zero-minute Redmine timer after Save split', async () => {
       const key = await missedTicket();
@@ -1349,6 +1448,49 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     const read = (await forDay(day6)).result;
     expect(read.tickets.map((t) => t.key)).toEqual(['redmine:972']);
     expect(read.budget).toBe(30);
+  });
+
+  it('keeps a partial period and its reservations past the seven-day discovery window', async () => {
+    const old = dateOf(9);
+    const start = atDay(9, 9, 0);
+    const end = atDay(9, 10, 0);
+    const clockEventId = await session(
+      start,
+      end,
+      [
+        ['redmine:1303', start, end],
+        ['redmine:1304', start, end],
+      ],
+      old,
+    );
+    // A second old shift never went to review, so its raw time is still
+    // available to the older dialog and it must not appear in the queue.
+    await session(end, end + 30 * MIN, [['redmine:1305', end, end + 30 * MIN]], old);
+    refusing.add(1304);
+    const first = await send(clockEventId, [
+      { key: 'redmine:1303', minutes: 30 },
+      { key: 'redmine:1304', minutes: 30 },
+    ]);
+    expect(first.result.sentToRedmineAt).toBeNull();
+    const queue = async () =>
+      (await wormhole<{ reservedEntries: unknown[] }>('timeLog.days', {}, jwt)).result;
+    const pending = await queue();
+    expect(pending).toEqual({
+      days: [],
+      cuts: [{ clockEventId, cutAt: null, date: old }],
+      reservedEntries: expect.arrayContaining([
+        { ticketId: '1303', date: old },
+        { ticketId: '1304', date: old },
+      ]),
+    });
+    expect(pending.reservedEntries).toHaveLength(2);
+    refusing.clear();
+    expect((await send(clockEventId)).result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map(({ issue_id, hours }) => [issue_id, hours])).toEqual([
+      [1303, 0.5],
+      [1304, 0.5],
+    ]);
+    expect(await queue()).toEqual({ days: [], cuts: [], reservedEntries: [] });
   });
 
   it('lists a mid-session send that didn’t finish once its session ended', async () => {

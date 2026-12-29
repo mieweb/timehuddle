@@ -430,9 +430,11 @@ export async function roundedIssueSeconds(userId, issueIds) {
  * linked time.
  */
 export async function linkedSendAdjustment(userId, ticketIds) {
+  if (!ticketIds.length) return new Map();
+  // The ticket's own receipts survive disconnects and server changes. Only
+  // unreviewed time takes the current default server's rounding and discards.
   const account = await findRedmineAccount(userId);
-  // As the send: a link names an issue on the default Redmine only.
-  if (!account || !onDefaultRedmine(account) || !ticketIds.length) return new Map();
+  const onDefault = account && onDefaultRedmine(account);
   const items = await rawDb()
     .collection('workitems')
     .find(
@@ -482,7 +484,7 @@ export async function linkedSendAdjustment(userId, ticketIds) {
   }
   const totals = [...byTicketDay.values()];
   const [steps, ledger] = await Promise.all([
-    roundingStepsFor(totals, account),
+    onDefault ? roundingStepsFor(totals, account) : new Map(),
     pushLedgerFor(userId),
   ]);
   // "Never send" is kept per issue-day; tickets sharing that issue-day share it.
@@ -492,7 +494,7 @@ export async function linkedSendAdjustment(userId, ticketIds) {
     if (!(total.seconds > 0)) continue;
     const issueDay = ticketDayKey(total.issueId, total.date);
     if (!discardLeft.has(issueDay)) {
-      discardLeft.set(issueDay, ledger.get(issueDay)?.discardedSeconds ?? 0);
+      discardLeft.set(issueDay, onDefault ? (ledger.get(issueDay)?.discardedSeconds ?? 0) : 0);
     }
     const discarded = Math.min(total.seconds, discardLeft.get(issueDay));
     discardLeft.set(issueDay, discardLeft.get(issueDay) - discarded);

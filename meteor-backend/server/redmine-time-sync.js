@@ -42,10 +42,12 @@
  * either would resend time already in Redmine. Titles and urls stay out.
  */
 import { Meteor } from 'meteor/meteor';
+import { ObjectId } from 'mongodb';
 
-import { RedmineTimeSyncs } from './collections';
+import { RedmineTimeSyncs, isObjectIdHex, rawDb } from './collections';
+import { normalizeSource, refKey } from './ticket-refs';
 import { ticketDayKey } from './redmine-net-hours';
-import { splitByDays } from './time-log-core';
+import { openCutCoverage, splitByDays } from './time-log-core';
 import { redmineClosedSecondsUntil } from './timer-core';
 
 Meteor.startup(async () => {
@@ -102,6 +104,54 @@ async function backfillSyncedSeconds() {
 }
 
 /**
+ * Every consumer compares coverage with closed runs. A cut may already have
+ * sent time on a timer that is still running, even on the same issue as a
+ * closed run. Reconstruct only those open portions from their shift's cuts.
+ */
+async function runningCoverage(userId) {
+  const db = rawDb();
+  const timers = await db
+    .collection('timers')
+    .find(
+      { userId, endTime: null, clockEventId: { $ne: null } },
+      {
+        projection: {
+          clockEventId: 1,
+          workItemId: 1,
+          startTime: 1,
+          redmineIssueId: 1,
+          date: 1,
+          tz: 1,
+        },
+      },
+    )
+    .toArray();
+  if (!timers.length) return null;
+  const shifts = [...new Set(timers.map((timer) => timer.clockEventId))];
+  const cuts = await db
+    .collection('timelogs')
+    .find(
+      { userId, clockEventId: { $in: shifts }, cutAt: { $ne: null }, sendStartedAt: { $ne: null } },
+      { projection: { clockEventId: 1, cutAt: 1 } },
+    )
+    .sort({ cutAt: 1 })
+    .toArray();
+  if (!cuts.length) return null;
+  const ids = timers
+    .map((timer) => timer.workItemId)
+    .filter(isObjectIdHex)
+    .map((id) => new ObjectId(id));
+  const items = await db
+    .collection('workitems')
+    .find({ userId, _id: { $in: ids } }, { projection: { source: 1, ticketId: 1 } })
+    .toArray();
+  const keys = new Map(
+    items.map((item) => [String(item._id), refKey(normalizeSource(item.source), item.ticketId)]),
+  );
+  return openCutCoverage(timers, cuts, (timer) => keys.get(timer.workItemId));
+}
+
+/**
  * What has already been handled per ticket-day, for one user: the raw seconds
  * covered (sent or discarded), how many of those were discarded, and the whole
  * minutes Redmine holds from the entries sent. `sessions` is the part sent from
@@ -140,11 +190,13 @@ export async function pushLedgerFor(userId, only) {
         coverage: 1,
         redmineTimeEntryId: 1,
         discardedAt: 1,
+        timeLogId: 1,
         ticketKey: 1,
       },
     },
   ).fetchAsync();
 
+  const running = rows.some((row) => row.timeLogId) ? await runningCoverage(userId) : null;
   const byKey = new Map();
   for (const row of rows) {
     // Keep receipts on the actual Redmine date. The older push dialog and
@@ -154,8 +206,11 @@ export async function pushLedgerFor(userId, only) {
       row.redmineTimeEntryId != null ? Math.round((row.syncedHours ?? total / 3600) * 60) : 0;
     const coverage = row.coverage ?? [{ date: row.date, seconds: total }];
     const parts = row.coverage ? splitByDays(sentMinutes, coverage) : [sentMinutes];
-    for (const [i, { date, seconds }] of coverage.entries()) {
+    for (const [i, { date, seconds: covered }] of coverage.entries()) {
       if (only && date !== only.date) continue;
+      // Keep every approved minute, but deduct raw seconds only after that
+      // particular run is in the closed total. Never change the receipt.
+      const seconds = Math.max(0, covered - (running?.(row, date) ?? 0));
       const key = ticketDayKey(row.ticketId, date);
       const held = byKey.get(key) ?? {
         seconds: 0,

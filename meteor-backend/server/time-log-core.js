@@ -324,6 +324,39 @@ export function periodTickets(timers, start, end, keyOf) {
   return mergeTickets([runs]);
 }
 
+/**
+ * Look up the running portion of a receipt by cut, ticket, issue and both
+ * dates. A run across midnight can produce two receipts for one work date.
+ * The cuts are in time order, including ones still awaiting a retry.
+ */
+export function openCutCoverage(timers, cuts, keyOf) {
+  const byShift = new Map();
+  for (const timer of timers) {
+    const runs = byShift.get(timer.clockEventId) ?? [];
+    runs.push(timer);
+    byShift.set(timer.clockEventId, runs);
+  }
+  const starts = new Map();
+  const coverage = new Map();
+  for (const { _id, clockEventId, cutAt } of cuts) {
+    const runs = byShift.get(clockEventId) ?? [];
+    const tickets = periodTickets(runs, starts.get(clockEventId) ?? 0, cutAt, keyOf);
+    starts.set(clockEventId, cutAt);
+    for (const ticket of tickets) {
+      const key = ticket.baseKey ?? ticket.key;
+      const issueId = ticket.redmineIssueId ?? (key.startsWith('redmine:') ? key.slice(8) : null);
+      if (!issueId) continue;
+      for (const day of ticket.days) {
+        for (const source of day.coverage ?? [day]) {
+          coverage.set(`${_id}|${key}|${issueId}|${day.date}|${source.date}`, source.seconds);
+        }
+      }
+    }
+  }
+  return (row, date) =>
+    coverage.get(`${row.timeLogId}|${row.ticketKey}|${row.ticketId}|${row.date}|${date}`) ?? 0;
+}
+
 const isMinutes = (value) => Number.isInteger(value) && value >= 0;
 
 /**

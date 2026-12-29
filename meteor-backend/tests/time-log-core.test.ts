@@ -15,6 +15,7 @@ import {
   handledSpans,
   ledgerSecondsIn,
   mergeTickets,
+  openCutCoverage,
   periodBounds,
   periodDay,
   periodBudget,
@@ -207,6 +208,35 @@ describe('evenSplit', () => {
     expect(evenSplit(495, 3)).toEqual([165, 165, 165]);
     expect(evenSplit(100, 3)).toEqual([34, 33, 33]);
     expect(evenSplit(10, 0)).toEqual([]);
+  });
+});
+
+describe('openCutCoverage', () => {
+  const date = '2026-12-21';
+  const timer = { clockEventId: 'shift', date, startTime: at(23, 0), endTime: null, tz: 'UTC' };
+  const cuts = [
+    { _id: 'a', clockEventId: 'shift', cutAt: at(23, 30) },
+    { _id: 'b', clockEventId: 'shift', cutAt: at(25, 0) },
+  ];
+  const receipt = { timeLogId: 'b', ticketKey: 'redmine:41', ticketId: '41', date };
+
+  it('matches the original work date across midnight and clips each cut only once', () => {
+    const running = openCutCoverage([timer], cuts, () => receipt.ticketKey);
+    expect(running({ ...receipt, timeLogId: 'a' }, date)).toBe(1800);
+    expect(running(receipt, date)).toBe(1800);
+    const next = { ...receipt, date: '2026-12-22' };
+    expect(running(next, date)).toBe(3600);
+    expect(running(next, next.date)).toBe(0);
+  });
+
+  it('leaves other shifts, issues and tickets on the same day alone', () => {
+    const running = openCutCoverage([{ ...timer, redmineIssueId: '41' }], cuts, () => 'huddle:a');
+    const linked = { ...receipt, ticketKey: 'huddle:a' };
+    expect(running(linked, date)).toBe(1800);
+    expect(running({ ...linked, timeLogId: 'other' }, date)).toBe(0);
+    expect(running({ ...linked, ticketId: '42' }, date)).toBe(0);
+    expect(running({ ...linked, ticketKey: 'huddle:b' }, date)).toBe(0);
+    expect(running(receipt, date)).toBe(0);
   });
 });
 

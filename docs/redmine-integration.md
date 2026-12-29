@@ -74,7 +74,7 @@ If the connection drops, TimeHuddle checks whether the send started. Choose **Ch
 
 ![The split is read-only while the result is unknown. Check send status checks for receipts.](./pr-assets/983/review/network-after-desktop.png)
 
-The day picker looks back seven days for completed sessions. To review older timer history, clock out and stop all timers. Use **Review other entries** if you also have a session waiting, or **Send work entries to Redmine** if you don’t.
+The day picker looks back seven days for completed sessions you haven’t reviewed. A send you already started stays available until you finish it, even after seven days. The older dialog keeps those issues and dates out of its list so you won’t send the same time again. To review older timer history, clock out and stop all timers. Use **Review other entries** if you also have a session waiting, or **Send work entries to Redmine** if you don’t.
 
 ![The Clock card offers Review other entries alongside Send work entries to Redmine.](./pr-assets/983/review/panel-after-desktop.png)
 

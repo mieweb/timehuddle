@@ -106,7 +106,7 @@ const ERRORS = {
   'bad-request': 'entries must be a list.',
 };
 
-/** How far back clocked-out sessions are offered for sending by day. */
+/** How far back to discover unreviewed sessions. Started sends never age out. */
 const UNSENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -745,11 +745,11 @@ async function settleEmptyPeriod(userId, period, now) {
 }
 
 /**
- * The caller's standalone sends that started and didn't finish, from sessions
- * ended in the last week, oldest first: `{clockEventId, cutAt, date}`. They are
- * offered on their own, so one stays retryable whatever happens to its day.
+ * Standalone sends on closed sessions stay retryable until finished. The
+ * seven-day discovery window must not release a frozen split's issue-days
+ * to the older push dialog. Open sessions offer retries on their own card.
  */
-async function unfinishedCuts(userId, now, reserve, account) {
+async function unfinishedCuts(userId, reserve, account) {
   const rows = await timeLogs()
     .find(
       { userId, sendStartedAt: { $ne: null }, sentToRedmineAt: null },
@@ -760,8 +760,9 @@ async function unfinishedCuts(userId, now, reserve, account) {
   const ended = await clockEvents()
     .find(
       {
+        userId,
         _id: { $in: toObjectIds(rows.map((row) => row.clockEventId)) },
-        endTime: { $gte: now - UNSENT_WINDOW_MS },
+        endTime: { $ne: null },
       },
       { projection: { _id: 1 } },
     )
@@ -1073,7 +1074,7 @@ Meteor.methods({
     };
     const [days, cuts] = await Promise.all([
       unsentDays(userId, now, reserve, account),
-      unfinishedCuts(userId, now, reserve, account),
+      unfinishedCuts(userId, reserve, account),
     ]);
     return { days, cuts, reservedEntries: [...reserved.values()] };
   },
