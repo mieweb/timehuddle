@@ -299,6 +299,59 @@ describe('parallel timers off', () => {
 });
 
 describe('Work week totals', () => {
+  it('splits overnight work in the requested zone before merging overlaps, even across weeks', async () => {
+    const db = await getDb();
+    await db.collection('timers').deleteMany({ userId });
+    const hour = 3_600_000;
+    const midnight = Date.parse('2026-12-22T00:00:00-05:00');
+    await db.collection('timers').insertMany([
+      {
+        userId,
+        workItemId: 'a',
+        date: '2026-12-21',
+        startTime: midnight - hour,
+        endTime: midnight + hour,
+        durationSeconds: 7200,
+      },
+      {
+        userId,
+        workItemId: 'b',
+        date: '2026-12-22',
+        startTime: midnight,
+        endTime: midnight + hour,
+        durationSeconds: 3600,
+      },
+      // Sunday's run ended before this week but was edited to last into Monday.
+      {
+        userId,
+        workItemId: 'c',
+        date: '2026-12-20',
+        startTime: midnight - 25 * hour,
+        endTime: midnight - 24.5 * hour,
+        durationSeconds: 5400,
+      },
+    ]);
+    const week = async (date: string, tz = 'America/Indiana/Indianapolis') => {
+      const result = await wormhole<{ days: { date: string; totalSeconds: number }[] }>(
+        'timers.getWeek',
+        { date, tz },
+        jwt,
+      );
+      expect(result.ok).toBe(true);
+      return result.result.days;
+    };
+    const current = await week('2026-12-21');
+    expect(current).toHaveLength(7);
+    expect(current.slice(0, 2)).toEqual([
+      { date: '2026-12-21', totalSeconds: 5400 },
+      { date: '2026-12-22', totalSeconds: 3600 },
+    ]);
+    expect((await week('2026-12-14'))[6]).toEqual({ date: '2026-12-20', totalSeconds: 3600 });
+    expect((await week('2026-12-21', 'UTC')).map((day) => day.totalSeconds)).toEqual([
+      5400, 7200, 0, 0, 0, 0, 0,
+    ]);
+  });
+
   it('count the time of timers that ran side by side once', async () => {
     const db = await getDb();
     const date = '2026-01-05';

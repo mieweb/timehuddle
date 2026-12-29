@@ -35,7 +35,7 @@ import {
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
-import { coveredSeconds } from '@timehuddle/time-spans';
+import { workWeekBounds, workWeekTotals } from './work-week-core';
 import {
   closeAllForUser,
   insertTicketTimer,
@@ -538,32 +538,33 @@ Meteor.methods({
   async 'timers.getWeek'({ date, tz = 'UTC' } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const [year, month, day] = date.split('-').map(Number);
+    const days = workWeekBounds(date, tz);
+    if (!days.length) throw new Meteor.Error('bad-request', 'Expected a date in YYYY-MM-DD format.');
     const now = Date.now();
-    const dates = Array.from({ length: 7 }, (_, i) =>
-      new Date(Date.UTC(year, month - 1, day + i)).toISOString().slice(0, 10),
-    );
+    // A timer's work item stays on the date it started. Select intersecting
+    // runs by time, including edited durations extending into this week.
     const timers = await rawDb()
       .collection('timers')
       .find(
-        { userId, date: { $in: dates } },
-        { projection: { date: 1, startTime: 1, endTime: 1, durationSeconds: 1 } },
+        {
+          userId,
+          startTime: { $lt: days[6].end },
+          $or: [
+            { endTime: null },
+            {
+              $expr: {
+                $gt: [
+                  { $add: ['$startTime', { $multiply: ['$durationSeconds', 1000] }] },
+                  days[0].start,
+                ],
+              },
+            },
+          ],
+        },
+        { projection: { startTime: 1, endTime: 1, durationSeconds: 1 } },
       )
       .toArray();
-    // Timers running side by side (#981) count their shared time once. A
-    // closed timer spans its duration, which an edit may have changed.
-    const days = dates.map((date) => ({
-      date,
-      totalSeconds: coveredSeconds(
-        timers
-          .filter((timer) => timer.date === date)
-          .map((timer) => ({
-            start: timer.startTime,
-            end: timer.endTime == null ? now : timer.startTime + (timer.durationSeconds ?? 0) * 1000,
-          })),
-      ),
-    }));
-    return { days };
+    return { days: workWeekTotals(days, timers, now) };
   },
 
   /**

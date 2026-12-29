@@ -59,6 +59,7 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
   const created: Created[] = [];
   /** Issues the stand-in refuses entries on, as Redmine refuses a bad one. */
   const refusing = new Set<number>();
+  let beforeIssueReply: (() => Promise<void>) | undefined;
   const refusingDates = new Set<string>();
   let lastEntryId = (Date.now() % 1_000_000_000) + 500_000_000;
   const hoursById = new Map<number, number>();
@@ -91,7 +92,9 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         const singleIssue = url.pathname.match(/^\/issues\/(\d+)\.json$/);
         if (singleIssue) {
           const id = singleIssue[1];
-          return json(200, { issue: { id: Number(id), subject: `Issue ${id}` } });
+          const reply = () => json(200, { issue: { id: Number(id), subject: `Issue ${id}` } });
+          if (beforeIssueReply) return beforeIssueReply().then(reply, () => json(500, {}));
+          return reply();
         }
         if (url.pathname === '/issues.json') {
           const ids = (url.searchParams.get('issue_id') ?? '').split(',').filter(Boolean);
@@ -225,6 +228,7 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
   // without sharing it (or outstanding days and ledger rows) across scenarios.
   beforeEach(async () => {
     created.length = 0;
+    beforeIssueReply = undefined;
     refusing.clear();
     refusingDates.clear();
     await purgeUser(USER.email);
@@ -498,6 +502,54 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect(save.error).toMatch(/only be changed in Redmine/);
     expect(created).toHaveLength(1);
   });
+
+  it.each(['period', 'day'])(
+    'rejects a late save if a %s froze during ticket validation',
+    async (kind) => {
+      const clockEventId = await session(at(13, 0), at(14, 0), [
+        ['redmine:1306', at(13, 0), at(14, 0)],
+      ]);
+      const db = await getDb();
+      const logs = db.collection('timelogs');
+      const key = { userId, clockEventId, cutAt: null };
+      const original = [{ key: 'redmine:1306', minutes: 60, github: [] }];
+      const frozen = {
+        userId,
+        entries: original,
+        shares: [{ key: 'redmine:1306', issueId: '1306', date, minutes: 60, seconds: 3600 }],
+        redmineBaseUrl: BASE_URL,
+        sendStartedAt: Date.now(),
+        sentToRedmineAt: null,
+      };
+      // Simulate a different tab winning the freeze after the save's first
+      // read but before the response to its manual ticket lookup arrives.
+      beforeIssueReply = async () => {
+        if (kind === 'period') await logs.insertOne({ ...key, ...frozen });
+        else
+          await db
+            .collection('timelogdays')
+            .insertOne({ ...frozen, date, clockEventIds: [clockEventId] });
+      };
+      const late = await wormhole(
+        'timeLog.save',
+        {
+          clockEventId,
+          entries: [
+            { key: 'redmine:1306', minutes: 15 },
+            { key: 'redmine:1307', minutes: 45, manual: { date, issueId: '1307' } },
+          ],
+        },
+        jwt,
+      );
+      expect(late.error).toMatch(/only be changed in Redmine/);
+      if (kind === 'period') {
+        expect(await logs.findOne(key)).toMatchObject(frozen);
+      } else {
+        expect(await logs.findOne(key)).toBeNull();
+        expect(await db.collection('timelogdays').findOne({ userId })).toMatchObject(frozen);
+      }
+    },
+  );
 
   it('retries only what failed, with the entries frozen at the first send', async () => {
     const id = await session(at(14, 0), at(15, 0), [

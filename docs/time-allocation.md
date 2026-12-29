@@ -12,6 +12,10 @@ TimeHuddle shows worked time to the nearest minute. Any positive amount counts a
 
 For example, with 15-minute rounding, sending after **1:05** of work uses **1:15**. If you clock out after **2:05** of work, the rounded total is **2:15**. That leaves **1:00** to divide.
 
+To check overnight work, open **Tickets → My Week**. Each date at the top shows the time covered by your timers in your current time zone. If one ran from 11 PM Monday to 1 AM Tuesday and another ran from midnight to 1 AM, you’ll see one hour on each day. The original work items stay on the dates they started. You still decide how to divide those two hours when you review the shift.
+
+![My Week shows one hour on Monday and one on Tuesday, with Tuesday selected.](./pr-assets/983/review/week-after-desktop.png)
+
 ## Adjust the split
 
 Each session starts with an equal split. If you worked two hours, ran A’s timer for 90 minutes and B’s for 10 minutes, and worked 20 minutes without a timer, the starting estimate is **1:00 each**. You decide how much of those two hours belongs to each ticket.

@@ -624,19 +624,42 @@ export async function writeEntries(userId, period, entries, fields, tz, localOnl
         }
       : {};
   if (frozen.shares) checkLocalSplit(localOnly, frozen.shares);
-  return timeLogs().findOneAndUpdate(
-    { userId, clockEventId: period.clockEventId, cutAt: period.cutAt },
-    {
-      $set: {
-        entries: cleanEntries(entries, eligible),
-        teamId: period.session.teamId,
-        ...fields,
-        ...frozen,
+  // A local save can start before another tab connects Redmine, when there
+  // is no link to lock. Check the freeze in the write itself, even for an
+  // existing draft. The unique period index prevents a second copy.
+  const key = { userId, clockEventId: period.clockEventId, cutAt: period.cutAt };
+  try {
+    // A day has a separate frozen row. A manual ticket lookup may have
+    // yielded to a day send since the initial check.
+    if (
+      fields.sendStartedAt == null &&
+      entries.some((entry) => entry.manual) &&
+      (await sentByDay(userId, period))
+    ) {
+      throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
+    }
+    return await timeLogs().findOneAndUpdate(
+      { ...key, sendStartedAt: null },
+      {
+        $set: {
+          entries: cleanEntries(entries, eligible),
+          teamId: period.session.teamId,
+          ...fields,
+          ...frozen,
+        },
+        $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
       },
-      $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
-    },
-    { upsert: true, returnDocument: 'after' },
-  );
+      { upsert: true, returnDocument: 'after' },
+    );
+  } catch (error) {
+    if (
+      error?.code === 11000 &&
+      (await timeLogs().findOne({ ...key, sendStartedAt: { $ne: null } }))
+    ) {
+      throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
+    }
+    throw error;
+  }
 }
 
 /** Whether a session's final period went with its day (a day send covers it). */
@@ -1241,8 +1264,8 @@ Meteor.methods({
       await writeEntries(userId, period, entries, { savedAt: now }, tz);
       return { savedAt: now };
     };
-    // Under the sends' lock, so a save can't land after a send froze the
-    // entries. The lock is on the Redmine link: without one nothing is sent.
+    // Use the link's lock when present. writeEntries also guards saves that
+    // started without a link and overlapped a connection in another tab.
     return (await findRedmineAccount(userId)) ? withPushLock(userId, save) : save();
   },
 });
