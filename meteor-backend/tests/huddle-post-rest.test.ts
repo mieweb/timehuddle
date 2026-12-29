@@ -46,18 +46,15 @@ let outsiderJwt: string;
 let authorUserId: string;
 let teamId: string;
 
-// huddle.deletePost is DDP-only. One connection, logged in once: a login per
-// delete runs into Meteor's login rate limit (5 per 10 s) and hangs.
-let authorDdp: DDPConnection | null = null;
-
 async function deletePostViaDdp(postId: string) {
-  if (!authorDdp) {
-    const ddp = new DDPConnection(METEOR_URL.replace(/^http/, 'ws') + '/websocket');
+  const ddp = new DDPConnection(METEOR_URL.replace(/^http/, 'ws') + '/websocket');
+  try {
     await ddp.connect();
     await ddp.login(AUTHOR.email, AUTHOR.password);
-    authorDdp = ddp;
+    return await ddp.call('huddle.deletePost', [{ postId }]);
+  } finally {
+    ddp.close();
   }
-  return authorDdp.call('huddle.deletePost', [{ postId }]);
 }
 
 beforeAll(async () => {
@@ -87,7 +84,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  authorDdp?.close();
   const db = await getDb();
   await db.collection('teams').deleteMany({ code: TEAM_CODE });
   await db.collection('huddlePosts').deleteMany({ teamId });

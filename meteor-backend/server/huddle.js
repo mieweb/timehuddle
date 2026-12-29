@@ -595,12 +595,6 @@ async function enrichComment(comment) {
 }
 
 // Publication with real-time updates
-Meteor.onConnection((conn) => {
-  const opened = Date.now();
-  console.log('[DEBUG-881] connection open', conn.id, conn.clientAddress);
-  conn.onClose(() => console.log('[DEBUG-881] connection closed', conn.id, Date.now() - opened, new Error('closed at').stack?.split('\n').slice(1, 8).join(' | ')));
-});
-
 Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
   // Don't hold the connection's other subscriptions (teams, notifications,
   // tickets) behind this one's initial send — it is the largest on the page.
@@ -1689,8 +1683,6 @@ Meteor.methods({
   },
 
   async 'huddle.deletePost'({ postId }) {
-    const __t = Date.now();
-    console.log('[DEBUG-881] deletePost start', postId);
     if (!this.userId) {
       throw new Meteor.Error('not-authorized', 'Authentication required');
     }
@@ -1699,47 +1691,38 @@ Meteor.methods({
     }
     
     const post = await rawDb().collection('huddlePosts').findOne({ _id: toId(postId) });
-    console.log('[DEBUG-881] deletePost', postId, 'const post = await rawDb().collection(h', Date.now() - __t);
     if (!post) {
       throw new Meteor.Error('not-found', 'Post not found');
     }
     
     const team = await getTeam(post.teamId);
-    console.log('[DEBUG-881] deletePost', postId, 'const team = await getTeam(post.teamId);', Date.now() - __t);
     if (!team) {
       throw new Meteor.Error('not-found', 'Team not found');
     }
     
     const canModify = await canModifyPost(this.userId, post, team);
-    console.log('[DEBUG-881] deletePost', postId, 'const canModify = await canModifyPost(th', Date.now() - __t);
     if (!canModify) {
       throw new Meteor.Error('forbidden', 'Cannot delete this post');
     }
     
     // Delete all comments for this post
     await rawDb().collection('huddleComments').deleteMany({ postId });
-    console.log('[DEBUG-881] deletePost', postId, 'await rawDb().collection(huddleComments', Date.now() - __t);
     
     // Delete and capture the latest version atomically, including any edits
     // that landed after the authorization read above.
     const deletedPost = await rawDb()
       .collection('huddlePosts')
       .findOneAndDelete({ _id: toId(postId) });
-    console.log('[DEBUG-881] deletePost', postId, '.findOneAndDelete({ _id: toId(postId) })', Date.now() - __t);
     if (deletedPost) {
       await rawDb().collection('inlineImageBackups').deleteOne({ _id: deletedPost._id });
-    console.log('[DEBUG-881] deletePost', postId, 'await rawDb().collection(inlineImageBac', Date.now() - __t);
       // Pasted images in any version, whoever pasted them (an admin's edit
       // stores its pastes as the admin's), then the author's other uploads
       // only its earlier versions still showed.
       await discardUnreferencedInlineImages(
         [deletedPost.content?.text, ...(deletedPost.revisions ?? []).map((r) => r.text)].join('\n'),
       );
-    console.log('[DEBUG-881] deletePost', postId, 'inline images', Date.now() - __t);
       await discardUnusedUploads(deletedPost.attachments ?? [], deletedPost.userId);
-    console.log('[DEBUG-881] deletePost', postId, 'await discardUnusedUploads(deletedPost.a', Date.now() - __t);
       await discardRevisionUploads(deletedPost);
-    console.log('[DEBUG-881] deletePost', postId, 'await discardRevisionUploads(deletedPost', Date.now() - __t);
       if (isAwaitingDelivery(deletedPost)) {
         // Best-effort: the post is already gone either way — a stale job
         // will simply find no post to publish and no-op.
@@ -1751,7 +1734,6 @@ Meteor.methods({
       }
     }
     
-    console.log('[DEBUG-881] deletePost end', postId, Date.now() - __t);
     return 'ok';
   },
   

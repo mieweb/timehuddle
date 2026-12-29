@@ -78,17 +78,11 @@ export class DDPConnection {
           this.docs.get(msg.collection!)?.delete(msg.id!);
         } else if (msg.msg === 'ready') {
           for (const id of msg.subs ?? []) this.subscriptions.get(id)?.resolve();
-        } else if (msg.msg === 'ping' || msg.msg === 'error') {
-          console.log('[DEBUG-881] DDP got', JSON.stringify(msg));
         } else if (msg.msg === 'nosub' && msg.id) {
           this.subscriptions.get(msg.id)?.reject(new Error(msg.error?.reason ?? 'nosub'));
         }
       });
       
-      this.ws.on('close', (code: number, reason: Buffer) => {
-        console.log('[DEBUG-881] DDP socket closed', code, reason.toString(), 'pending', [...this.pending.keys()]);
-      });
-
       this.ws.on('error', (err: Error) => {
         clearTimeout(timeout);
         console.log('[DDP] WebSocket error:', err.message);

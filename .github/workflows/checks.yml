@@ -181,6 +181,10 @@ jobs:
           # Exported here, not in env: GITHUB_API_URL is a runner default that
           # the runner sets again for every step, over the job's env.
           export GITHUB_API_URL=http://127.0.0.1:3997
+          # Storage outside the app folder: `meteor run` restarts when a file
+          # under it changes, so an upload written there drops every connection.
+          export UPLOADS_DIR="$RUNNER_TEMP/th-uploads" VIDEOS_DIR="$RUNNER_TEMP/th-videos" OTA_DIR="$RUNNER_TEMP/th-ota"
+          mkdir -p "$UPLOADS_DIR" "$VIDEOS_DIR" "$OTA_DIR"
           # repo-links.test.ts needs a GitHub App configured; any id and key will do.
           export GITHUB_APP_ID=1 GITHUB_APP_SLUG=ci-app
           GITHUB_APP_PRIVATE_KEY="$(openssl genrsa 2048 2> /dev/null)"
