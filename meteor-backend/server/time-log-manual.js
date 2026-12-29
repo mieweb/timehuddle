@@ -29,27 +29,6 @@ export function manualTicket(key, manual) {
   };
 }
 
-// Reading a saved allocation must not reveal live ticket details after a
-// team change. Keep its key and minutes so the owner can still correct it.
-export async function readableManualKeys(userId, manual) {
-  const visible = new Set();
-  await Promise.all(
-    manual.map(async ({ key }) => {
-      const [source, id] = key.split(':');
-      if (source === HUDDLE) {
-        try {
-          await requireTicketPermission(userId, id, 'read');
-        } catch (error) {
-          if (error.error === 'forbidden' || error.error === 'not-found') return;
-          throw error;
-        }
-      }
-      visible.add(key);
-    }),
-  );
-  return visible;
-}
-
 /**
  * Resolve the destination at preview and again at save/first send. The marker
  * records what the user reviewed. It grants no access and supplies no minutes.

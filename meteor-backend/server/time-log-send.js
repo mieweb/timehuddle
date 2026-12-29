@@ -1,6 +1,6 @@
 /**
- * Sending a session period's time log to Redmine (#981): one entry per ticket
- * with minutes and a Redmine issue, under the activity, comment and Billable
+ * Sending a session period's time log to Redmine (#981): one entry per ticket,
+ * recorded issue and day with minutes, under the activity, comment and Billable
  * status the user confirmed.
  *
  * **Irreversible, like every Redmine send.** It runs under the same push lock
@@ -16,7 +16,7 @@
  *
  * A mid-session send goes by period (`timeLog.send`); clocked-out sessions go
  * by day (`timeLog.sendDay`), one entry per ticket for the whole day. A ticket
- * worked across midnight goes as one entry per day it ran on.
+ * worked overnight goes as one entry per local day when its time zone is known.
  */
 import { Meteor } from 'meteor/meteor';
 
@@ -34,18 +34,19 @@ import {
 import { requireRedmineAccount } from './redmine-account';
 import { bustUserCaches } from './redmine-cache';
 import {
+  checkLocalSplit,
   coverZeroShares,
   datedShares,
   handledShares,
   loadDay,
   loadPeriod,
   redmineRowsFor,
-  shareKey,
   startDaySend,
   timeLogDays,
   timeLogs,
   writeEntries,
 } from './time-log';
+import { shareKey } from './time-log-core';
 
 /** Why an entry can't go from a log: the push dialog already handled its time. */
 const HANDLED_BY_DIALOG = new Set(['sent-from-panel', 'discarded-from-panel']);
@@ -114,21 +115,29 @@ async function handledOutsideLog(userId, since, rows) {
  * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
  *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
  */
-async function sendLog(userId, account, stillHeld, { log, worked, choices }) {
+async function sendLog(userId, account, stillHeld, { log, worked, choices, localOnly }) {
   const timeLogId = log._id.toHexString();
   // As frozen at the first send; a log frozen before shares were kept works them out.
   const shares = log.shares ?? datedShares(account, worked, log.entries);
+  checkLocalSplit(localOnly, shares);
   const handled = await handledShares(timeLogId);
   const toSend = shares.filter((share) => share.minutes > 0 && !handled.has(shareKey(share)));
   const { byShare } = await redmineRowsFor(userId, account, toSend);
-  const elsewhere = await handledOutsideLog(userId, log.sendStartedAt, [...byShare.values()]);
+  // The older dialog handles original work-item dates. An overnight entry
+  // may represent runs from a different date, or several such runs at once.
+  const sourceDays = toSend.flatMap((share) =>
+    (share.coverage ?? [share]).map(({ date }) => ({ ticketId: share.issueId, date })),
+  );
+  const elsewhere = await handledOutsideLog(userId, log.sendStartedAt, sourceDays);
 
   const results = [];
   for (const share of toSend) {
     const row = byShare.get(shareKey(share));
     // The old panel only handles timer runs. A new run on the same issue
     // and date cannot cover an allocation made without a timer.
-    const handledBy = share.seconds > 0 && elsewhere.get(`${row.ticketId}|${row.date}`);
+    const handledBy = (share.coverage ?? [share])
+      .map(({ date, seconds }) => seconds > 0 && elsewhere.get(`${row.ticketId}|${date}`))
+      .find(Boolean);
     if (handledBy) {
       results.push({
         key: share.key,
@@ -145,7 +154,7 @@ async function sendLog(userId, account, stillHeld, { log, worked, choices }) {
       row,
       stillHeld,
       choices.get(share.key) ?? { comment: '' },
-      { timeLogId, ticketKey: share.key },
+      { timeLogId, ticketKey: share.baseKey ?? share.key, coverage: share.coverage },
     );
     results.push({ key: share.key, ...outcome });
   }
@@ -170,7 +179,7 @@ Meteor.methods({
    * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
    *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
    */
-  async 'timeLog.send'({ clockEventId, cutAt = null, entries, sends = [], tz } = {}) {
+  async 'timeLog.send'({ clockEventId, cutAt = null, entries, sends = [], tz, localOnly } = {}) {
     const { userId } = await requireIdentity(this);
     enforceRedmineLimit(accountLimiter, userId);
     const choices = requireChoices(sends);
@@ -185,12 +194,20 @@ Meteor.methods({
       const log =
         period.row?.sendStartedAt != null
           ? period.row
-          : await writeEntries(userId, period, entries, { savedAt: now, sendStartedAt: now }, tz);
+          : await writeEntries(
+              userId,
+              period,
+              entries,
+              { savedAt: now, sendStartedAt: now },
+              tz,
+              localOnly,
+            );
 
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
         worked: period.worked,
         choices,
+        localOnly,
       });
       if (sentToRedmineAt) {
         await timeLogs().updateOne({ _id: log._id }, { $set: { sentToRedmineAt } });
@@ -208,7 +225,7 @@ Meteor.methods({
    * the day's row and freezes its entries; sending again retries what failed.
    * @returns {{results: object[], sentToRedmineAt: number|null}}
    */
-  async 'timeLog.sendDay'({ date, entries, sends = [], clockEventIds, budget } = {}) {
+  async 'timeLog.sendDay'({ date, entries, sends = [], clockEventIds, budget, localOnly } = {}) {
     const { userId } = await requireIdentity(this);
     enforceRedmineLimit(accountLimiter, userId);
     const choices = requireChoices(sends);
@@ -217,12 +234,28 @@ Meteor.methods({
     return withPushLock(userId, async (stillHeld) => {
       const now = Date.now();
       const day = await loadDay(userId, date, now);
+      // A later group of sessions may now be waiting under the same date.
+      // Never use a previous prompt's confirmation to retry that other group.
+      if (
+        day.row &&
+        clockEventIds != null &&
+        (!Array.isArray(clockEventIds) ||
+          clockEventIds.length !== day.row.clockEventIds.length ||
+          !day.row.clockEventIds.every((id) => clockEventIds.includes(id)))
+      ) {
+        throw new Meteor.Error(
+          'day-changed',
+          'This day changed. Check the split again before sending.',
+        );
+      }
       const log =
-        day.row ?? (await startDaySend(userId, day, entries, now, { clockEventIds, budget }));
+        day.row ??
+        (await startDaySend(userId, day, entries, now, { clockEventIds, budget, localOnly }));
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,
         worked: day.worked,
         choices,
+        localOnly,
       });
       if (sentToRedmineAt) {
         await timeLogDays().updateOne({ _id: log._id }, { $set: { sentToRedmineAt } });

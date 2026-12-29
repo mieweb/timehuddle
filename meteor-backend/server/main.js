@@ -1825,6 +1825,7 @@ Meteor.startup(async () => {
       properties: {
         key: { type: 'string' },
         minutes: { type: 'integer' },
+        redmineIssueId: { type: ['string', 'null'] },
         manual: {
           type: 'object',
           properties: { date: { type: 'string' }, issueId: { type: ['string', 'null'] } },
@@ -1878,6 +1879,7 @@ Meteor.startup(async () => {
         tz: { type: 'string' },
         entries: timeLogEntries,
         sends: timeLogSends,
+        localOnly: { type: 'boolean', description: 'Save only if no minutes would go to Redmine.' },
       },
       required: ['clockEventId'],
     },
@@ -1888,6 +1890,19 @@ Meteor.startup(async () => {
     properties: { date: { type: 'string', description: 'The day, YYYY-MM-DD' } },
     required: ['date'],
   };
+
+  Wormhole.expose('timeLog.sendStatus', {
+    description:
+      'Check a send after a lost response, by clockEventId and cutAt or by date and the exact clockEventIds reviewed. Never sends time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...periodInput.properties,
+        ...dayInput.properties,
+        clockEventIds: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  });
 
   Wormhole.expose('timeLog.days', {
     description:
@@ -1910,6 +1925,7 @@ Meteor.startup(async () => {
         ...dayInput.properties,
         entries: timeLogEntries,
         sends: timeLogSends,
+        localOnly: { type: 'boolean', description: 'Save only if no minutes would go to Redmine.' },
         clockEventIds: {
           type: 'array',
           items: { type: 'string' },
@@ -2540,6 +2556,7 @@ Meteor.startup(async () => {
         date: { type: 'string' },
         note: { type: 'string' },
         startNow: { type: 'boolean' },
+        tz: { type: 'string' },
         notifyAdmins: { type: 'boolean' },
         discardSessionId: { type: 'string' },
       },

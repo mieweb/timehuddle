@@ -97,22 +97,21 @@ export function evenSplit(total, n) {
 }
 
 /**
- * A ticket's minutes shared across the days it ran on (a period across
- * midnight), in proportion to its seconds on each, the leftover minutes to the
- * days with the largest remainders. Days with no seconds get the minutes only
- * when no day has any, all to the first.
+ * Share a whole total (recorded seconds or approved minutes) across days in
+ * proportion to elapsed time, with leftovers going to the largest remainders.
+ * If no day has any time, the first day gets everything.
  *
- * @param {number} minutes
+ * @param {number} total
  * @param {Array<{date: string, seconds: number}>} days in day order
- * @returns {number[]} minutes per day, adding up to `minutes`
+ * @returns {number[]} shares per day adding up to `total`
  */
-export function splitByDays(minutes, days) {
+export function splitByDays(total, days) {
   if (!days.length) return [];
   const totalSeconds = days.reduce((sum, day) => sum + day.seconds, 0);
-  if (totalSeconds <= 0) return days.map((_, i) => (i === 0 ? minutes : 0));
-  const exact = days.map((day) => (minutes * day.seconds) / totalSeconds);
+  if (totalSeconds <= 0) return days.map((_, i) => (i === 0 ? total : 0));
+  const exact = days.map((day) => (total * day.seconds) / totalSeconds);
   const shares = exact.map(Math.floor);
-  let left = minutes - shares.reduce((sum, share) => sum + share, 0);
+  let left = total - shares.reduce((sum, share) => sum + share, 0);
   const byRemainder = exact
     .map((value, i) => ({ i, remainder: value - shares[i] }))
     .sort((a, b) => b.remainder - a.remainder || a.i - b.i);
@@ -210,33 +209,81 @@ export function handledSpans(handled, actedAt, { sessionStart, start, end, logs 
 }
 
 /**
- * The period's tickets in the order first worked, each with its own timer
- * seconds in the period (overlap and all, for reference), those seconds per
- * day as the ledger counts them (`days`, in day order), and the Redmine issue
- * its first run was logged under, if any (`redmineIssueId`).
+ * Split the clipped span at actual local date changes. Finding the first
+ * millisecond on the next date avoids assuming that a day lasts 24 hours or
+ * that midnight exists in this time zone. The end of the span is exclusive.
+ */
+function calendarDays(from, to, format) {
+  const days = [];
+  const lastDate = format(to - 1);
+  while (from < to) {
+    const date = format(from);
+    let next = to;
+    if (date !== lastDate) {
+      let low = from;
+      while (next - low > 1) {
+        const mid = low + Math.floor((next - low) / 2);
+        if (format(mid) === date) low = mid;
+        else next = mid;
+      }
+    }
+    days.push({ date, seconds: (next - from) / 1000 });
+    from = next;
+  }
+  return days;
+}
+
+/**
+ * A Redmine entry belongs to the local day worked, but the push dialog counts
+ * the run's original work-item date. Keep that date for coverage. Divide the
+ * period's ledger seconds only once, including timer edits and fractional cuts.
+ */
+function timerDays(timer, start, end, formats) {
+  const total = ledgerSecondsIn(timer, start, end);
+  const from = Math.max(timer.startTime, start);
+  const to = Math.min(timer.endTime ?? end, end);
+  if (timer.tz && !formats.has(timer.tz)) {
+    try {
+      formats.set(timer.tz, new Intl.DateTimeFormat('en-CA', { timeZone: timer.tz }).format);
+    } catch {
+      // A legacy run with no usable zone has only its recorded work date.
+      formats.set(timer.tz, null);
+    }
+  }
+  const format = formats.get(timer.tz);
+  if (!format || from >= to) return [{ date: timer.date, seconds: total }];
+  const days = calendarDays(from, to, format);
+  const shares = splitByDays(total, days);
+  return days.map(({ date }, i) => {
+    const seconds = shares[i];
+    return timer.date && timer.date !== date
+      ? { date, seconds, coverage: [{ date: timer.date, seconds }] }
+      : { date, seconds };
+  });
+}
+
+/**
+ * Runs on the same ticket may have different Redmine destinations. Keep the
+ * stamp from each run, including a run made before the ticket had a link.
+ * The same grouping is used within a period and across a day's periods.
  *
- * @param {Array<{startTime: number, endTime: number|null, date?: string, durationSeconds?: number, redmineIssueId?: string}>} timers the session's timers
+ * @param {Array<{startTime: number, endTime: number|null, date?: string, tz?: string, durationSeconds?: number, redmineIssueId?: string}>} timers the session's timers
  * @param {(timer: object) => string|null} keyOf the ticket a timer ran on
- * @returns {Array<{key: string, timerSeconds: number, days: Array<{date: string, seconds: number}>, redmineIssueId: string|null}>}
  */
 export function periodTickets(timers, start, end, keyOf) {
-  const byKey = new Map();
+  const runs = [];
+  const formats = new Map();
   for (const timer of [...timers].sort((a, b) => a.startTime - b.startTime)) {
     const key = keyOf(timer);
     if (!key || !ranIn(timer, start, end)) continue;
-    const ticket = byKey.get(key) ?? {
+    runs.push({
       key,
-      timerSeconds: 0,
-      days: [],
+      timerSeconds: secondsIn(timer, start, end),
+      days: timerDays(timer, start, end, formats),
       redmineIssueId: timer.redmineIssueId ?? null,
-    };
-    ticket.timerSeconds += secondsIn(timer, start, end);
-    const day = ticket.days.find((each) => each.date === timer.date);
-    if (day) day.seconds += ledgerSecondsIn(timer, start, end);
-    else ticket.days.push({ date: timer.date, seconds: ledgerSecondsIn(timer, start, end) });
-    byKey.set(key, ticket);
+    });
   }
-  return [...byKey.values()];
+  return mergeTickets([runs]);
 }
 
 const isMinutes = (value) => Number.isInteger(value) && value >= 0;
@@ -278,28 +325,103 @@ export const periodDay = (worked) =>
   worked.flatMap((ticket) => ticket.days.map((each) => each.date)).sort()[0] ?? null;
 
 /**
- * One day's periods, oldest first, as one list of tickets (`periodTickets`'
- * shape): in the order first worked, a ticket worked in several periods once,
- * with its timer seconds and its seconds per day added up, days in date order.
+ * Match a frozen share to its ledger row by the actual ticket, issue and date.
+ * An issue can move from the base editor key to a suffixed one between sessions.
+ *
+ * @param {{ key: string, baseKey?: string, issueId: string, date: string }} share
+ */
+export const shareKey = ({ key, baseKey, issueId, date }) => `${baseKey ?? key}|${issueId}|${date}`;
+
+/** A stable identity even when a destination is first in one session and second in another. */
+const destinationKey = (ticket) =>
+  `${ticket.baseKey ?? ticket.key}|redmine:${ticket.redmineIssueId ?? 'none'}`;
+
+// One outgoing day can cover runs from several original work dates. Include
+// the same-date portion too whenever coverage is explicit, so it is complete.
+function mergedDay(date, sources) {
+  if (sources.size === 1 && sources.has(date)) return { date, seconds: sources.get(date) };
+  const coverage = [...sources]
+    .map(([date, seconds]) => ({ date, seconds }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { date, seconds: coverage.reduce((sum, part) => sum + part.seconds, 0), coverage };
+}
+
+/**
+ * In first-worked order, one editor row per ticket and recorded destination.
+ * The first keeps the ticket key. Only a relinked ticket needs a baseKey to
+ * distinguish the actual ticket from the extra rows' editor keys.
  */
 export function mergeTickets(workedLists) {
-  const byKey = new Map();
+  const destinations = new Map();
+  const first = new Map();
   for (const ticket of workedLists.flat()) {
-    const into = byKey.get(ticket.key);
+    const key = ticket.baseKey ?? ticket.key;
+    const id = destinationKey(ticket);
+    let into = destinations.get(id);
     if (!into) {
-      byKey.set(ticket.key, { ...ticket, days: ticket.days.map((each) => ({ ...each })) });
-      continue;
+      into = {
+        key,
+        timerSeconds: 0,
+        days: new Map(),
+        redmineIssueId: ticket.redmineIssueId ?? null,
+      };
+      if (first.has(key)) {
+        first.get(key).baseKey = key;
+        into.baseKey = key;
+        into.key = id;
+      } else first.set(key, into);
+      destinations.set(id, into);
     }
     into.timerSeconds += ticket.timerSeconds;
-    into.redmineIssueId ??= ticket.redmineIssueId;
-    for (const { date, seconds } of ticket.days) {
-      const same = into.days.find((each) => each.date === date);
-      if (same) same.seconds += seconds;
-      else into.days.push({ date, seconds });
+    for (const day of ticket.days) {
+      const sources = into.days.get(day.date) ?? new Map();
+      for (const { date, seconds } of day.coverage ?? [day]) {
+        sources.set(date, (sources.get(date) ?? 0) + seconds);
+      }
+      into.days.set(day.date, sources);
     }
   }
-  return [...byKey.values()].map((ticket) => ({
+  return [...destinations.values()].map((ticket) => ({
     ...ticket,
-    days: ticket.days.sort((a, b) => a.date.localeCompare(b.date)),
+    days: [...ticket.days]
+      .map(([date, sources]) => mergedDay(date, sources))
+      .sort((a, b) => a.date.localeCompare(b.date)),
   }));
+}
+
+/**
+ * Split equally by actual ticket first. Within a relinked ticket, distribute
+ * its minutes in proportion to the recorded seconds at each destination.
+ */
+export function evenTicketSplit(budget, worked) {
+  const groups = new Map();
+  worked.forEach((ticket, index) => {
+    const key = ticket.baseKey ?? ticket.key;
+    if (!groups.has(key)) groups.set(key, []);
+    groups
+      .get(key)
+      .push({ index, seconds: ticket.days.reduce((sum, day) => sum + day.seconds, 0) });
+  });
+  const even = evenSplit(budget, groups.size);
+  const minutes = [];
+  [...groups.values()].forEach((group, i) => {
+    const shares = splitByDays(even[i], group);
+    group.forEach(({ index }, j) => {
+      minutes[index] = shares[j];
+    });
+  });
+  return minutes;
+}
+
+/** A day's defaults preserve each individual session's ticket split. */
+export function dayTicketSplit(periods, worked) {
+  const totals = new Map();
+  for (const period of periods) {
+    const minutes = evenTicketSplit(period.budget, period.worked);
+    period.worked.forEach((ticket, i) => {
+      const id = destinationKey(ticket);
+      totals.set(id, (totals.get(id) ?? 0) + minutes[i]);
+    });
+  }
+  return worked.map((ticket) => totals.get(destinationKey(ticket)) ?? 0);
 }

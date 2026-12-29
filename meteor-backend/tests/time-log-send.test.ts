@@ -12,7 +12,7 @@
  */
 import { createServer, type Server } from 'node:http';
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 
 import { deriveKey, encryptSecret } from '../server/redmine-crypto';
 
@@ -126,19 +126,20 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     );
   }
 
-  /** An ended session with a timer per ticket: `[ticketKey, from, to, date?]`. */
+  /** An ended session with a timer per ticket: `[ticketKey, from, to, date?, redmineIssueId?]`. */
   async function session(
     start: number,
     end: number,
-    runs: [string, number, number, string?][],
+    runs: [string, number, number, string?, string?][],
     onDate = date,
+    tz?: string,
   ) {
     const db = await getDb();
     const { insertedId } = await db
       .collection('clockevents')
       .insertOne({ userId, teamId: TEAM, startTime: start, endTime: end, accumulatedTime: 0 });
     const clockEventId = insertedId.toHexString();
-    for (const [key, from, to, runDate = onDate] of runs) {
+    for (const [key, from, to, runDate = onDate, redmineIssueId] of runs) {
       const [source, ticketId] = key.split(':');
       const item = await db
         .collection('workitems')
@@ -148,6 +149,8 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         userId,
         clockEventId,
         date: runDate,
+        ...(tz && { tz }),
+        ...(redmineIssueId && { redmineIssueId }),
         startTime: from,
         endTime: to,
         durationSeconds: (to - from) / 1000,
@@ -213,6 +216,13 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
 
   beforeAll(async () => {
     redmine = await startRedmine();
+  });
+
+  // A fresh account keeps the real per-user Redmine request budget in force
+  // without sharing it (or outstanding days and ledger rows) across scenarios.
+  beforeEach(async () => {
+    created.length = 0;
+    refusing.clear();
     await purgeUser(USER.email);
     jwt = (await createUserAndGetJwt(USER)).jwt;
     const db = await getDb();
@@ -226,12 +236,7 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     });
   });
 
-  beforeEach(() => {
-    created.length = 0;
-    refusing.clear();
-  });
-
-  afterAll(async () => {
+  afterEach(async () => {
     const db = await getDb();
     for (const name of [
       'redmine_links',
@@ -245,8 +250,82 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       await db.collection(name).deleteMany({ userId });
     }
     await purgeUser(USER.email);
+  });
+
+  afterAll(async () => {
     await closeDb();
     await new Promise((resolve) => redmine.close(resolve));
+  });
+
+  it('returns a historical timer without live metadata after team access is revoked', async () => {
+    const db = await getDb();
+    const { insertedId: team } = await db.collection('teams').insertOne({
+      name: 'Historical ticket',
+      members: [userId],
+      admins: [],
+    });
+    const teamId = team.toHexString();
+    try {
+      const { insertedId } = await db.collection('tickets').insertOne({
+        teamId,
+        title: 'Original',
+        description: OPEN_PR,
+      });
+      const key = `huddle:${insertedId.toHexString()}`;
+      const id = await session(at(1, 0), at(1, 30), [[key, at(1, 0), at(1, 30)]]);
+      expect((await forPeriod(id)).result.tickets).toMatchObject([
+        { key, title: 'Original', github: [{ url: OPEN_PR }] },
+      ]);
+      await db.collection('teams').updateOne({ _id: team }, { $set: { members: [] } });
+      await db
+        .collection('tickets')
+        .updateOne(
+          { _id: insertedId },
+          { $set: { title: 'Private', description: `New link ${OPEN_PR}` } },
+        );
+      const history = (await forPeriod(id)).result;
+      expect(history.tickets).toMatchObject([
+        { key, timerSeconds: 1800, title: null, url: null, github: [] },
+      ]);
+      expect(history.entries).toMatchObject([{ key, minutes: 30 }]);
+    } finally {
+      await db.collection('tickets').deleteMany({ teamId });
+      await db.collection('teams').deleteOne({ _id: team });
+    }
+  });
+
+  it('checks exactly the send whose response was lost, without writing or retrying it', async () => {
+    const db = await getDb();
+    const [a, b, c] = [1, 2, 3].map(() => new ObjectId().toHexString());
+    const status = (ref: Record<string, unknown>) =>
+      wormhole<{ state: string }>('timeLog.sendStatus', ref, jwt);
+    const period = { clockEventId: a, cutAt: at(1, 0) };
+    const shown = { date, clockEventIds: [a, b] };
+    const rows = [db.collection('timelogs'), db.collection('timelogdays')];
+    try {
+      expect((await status(period)).result.state).toBe('not-started');
+      await rows[0].insertOne({ ...period, userId, sendStartedAt: Date.now() });
+      await rows[1].insertOne({ ...shown, userId, sendStartedAt: Date.now() });
+      expect((await status(period)).result.state).toBe('partial');
+      expect((await status({ ...period, cutAt: null })).result.state).toBe('not-started');
+      expect((await status({ date, clockEventIds: [b, a] })).result.state).toBe('partial');
+      expect((await status({ date, clockEventIds: [a] })).result.state).toBe('not-started');
+      expect((await status({ date, clockEventIds: [a, a] })).ok).toBe(false);
+      expect((await status({ date, clockEventIds: [a, c] })).result.state).toBe('not-started');
+      await rows[0].updateOne({ userId, ...period }, { $set: { sentToRedmineAt: Date.now() } });
+      await rows[1].updateOne({ userId, ...shown }, { $set: { sentToRedmineAt: Date.now() } });
+      expect((await status(period)).result.state).toBe('complete');
+      expect((await status(shown)).result.state).toBe('complete');
+      await db
+        .collection('redmine_links')
+        .updateOne({ userId }, { $set: { pushingSince: new Date() } });
+      expect((await status(period)).ok).toBe(false);
+      expect(created).toEqual([]);
+    } finally {
+      await db.collection('redmine_links').updateOne({ userId }, { $set: { pushingSince: null } });
+      await rows[0].deleteOne({ userId, ...period });
+      await rows[1].deleteOne({ userId, ...shown });
+    }
   });
 
   it('sends one entry per Redmine ticket, records it, and leaves nothing for the push dialog', async () => {
@@ -256,6 +335,20 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       ['redmine:922', at(10, 30), at(11, 40)],
       [HUDDLE_TICKET, at(11, 40), at(12, 0)],
     ]);
+    const reserved = async () =>
+      (
+        await wormhole<{ reservedEntries: { ticketId: string; date: string }[] }>(
+          'timeLog.days',
+          {},
+          jwt,
+        )
+      ).result.reservedEntries;
+    expect(await reserved()).toEqual(
+      expect.arrayContaining([
+        { ticketId: '921', date },
+        { ticketId: '922', date },
+      ]),
+    );
     const read = await forPeriod(id);
     expect(read.error).toBeUndefined();
     const period = read.result;
@@ -274,6 +367,7 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     ];
     const res = await send(id, entries, [{ key: 'redmine:921', comment: '  Intake form  ' }]);
     expect(res.ok).toBe(true);
+    expect(await reserved()).not.toContainEqual({ ticketId: '921', date });
     expect(res.result.results.map((r) => [r.key, r.ok])).toEqual([
       ['redmine:921', true],
       ['redmine:922', true],
@@ -465,14 +559,18 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       ],
       day2,
     );
-    await session(
+    const second = await session(
       atDay(2, 13, 0),
       atDay(2, 13, 30),
       [['redmine:931', atDay(2, 13, 0), atDay(2, 13, 30)]],
       day2,
     );
 
-    expect(await unsentDays()).toContainEqual({ date: day2, sessions: 2 });
+    expect(await unsentDays()).toContainEqual({
+      date: day2,
+      sessions: 2,
+      clockEventIds: [first, second],
+    });
     const read = (await forDay(day2)).result;
     expect([read.sessions, read.budget]).toEqual([2, 90]);
     expect(read.tickets.map((t) => t.key)).toEqual(['redmine:931', HUDDLE_TICKET]);
@@ -493,6 +591,164 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     const alone = await send(first, [{ key: 'redmine:931', minutes: 40, github: [] }]);
     expect(alone.error).toMatch(/only be changed in Redmine/);
     expect(created).toHaveLength(1);
+  });
+
+  it('keeps relinked runs independent through edits, a partial send and a retry', async () => {
+    const key = `huddle:${new ObjectId().toHexString()}`;
+    const id = await session(at(6, 0), at(7, 0), [
+      [key, at(6, 0), at(6, 20), date, '1101'],
+      [key, at(6, 20), at(7, 0), date, '1102'],
+    ]);
+    const read = (await forPeriod(id)).result;
+    const other = read.tickets[1].key;
+    expect(other).not.toBe(key);
+    expect(read.tickets).toMatchObject([
+      {
+        key,
+        baseKey: key,
+        redmineIssueId: '1101',
+        evenMinutes: 20,
+        redmine: { subject: 'Issue 1101' },
+      },
+      {
+        key: other,
+        baseKey: key,
+        redmineIssueId: '1102',
+        evenMinutes: 40,
+        redmine: { subject: 'Issue 1102' },
+      },
+    ]);
+    // A pre-relink prompt, or a changed first destination with unchanged row keys.
+    expect((await send(id, [{ key, minutes: 60 }])).ok).toBe(false);
+    expect(
+      (
+        await send(id, [
+          { key, minutes: 30, redmineIssueId: '1103' },
+          { key: other, minutes: 30, redmineIssueId: '1102' },
+        ])
+      ).ok,
+    ).toBe(false);
+    expect(created).toEqual([]);
+    expect((await forPeriod(id)).result.sendStartedAt).toBeNull();
+
+    refusing.add(1102);
+    const partial = await send(id, [
+      { key, minutes: 30, redmineIssueId: '1101' },
+      { key: other, minutes: 30, redmineIssueId: '1102' },
+    ]);
+    expect(partial.result.sentToRedmineAt).toBeNull();
+    expect(created.map((row) => row.issue_id)).toEqual([1101]);
+    // A later edit cannot redirect the retry to a third issue or change its coverage.
+    await (
+      await getDb()
+    )
+      .collection('timers')
+      .updateOne(
+        { clockEventId: id, redmineIssueId: '1102' },
+        { $set: { redmineIssueId: '1103' } },
+      );
+    expect((await forPeriod(id)).result.tickets).toMatchObject([
+      { key, baseKey: key, redmineIssueId: '1101', sent: true },
+      { key: other, baseKey: key, redmineIssueId: '1102', sent: false },
+    ]);
+    refusing.clear();
+    const retry = await send(id);
+    expect(retry.result.results).toMatchObject([{ key: other, ok: true }]);
+    expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((row) => [row.issue_id, row.spent_on, row.hours])).toEqual([
+      [1101, date, 0.5],
+      [1102, date, 0.5],
+    ]);
+    expect(await ledger({ ticketKey: key })).toMatchObject([
+      { ticketId: '1101', date, syncedSeconds: 1200, syncedHours: 0.5 },
+      { ticketId: '1102', date, syncedSeconds: 2400, syncedHours: 0.5 },
+    ]);
+  });
+
+  it('keeps a relink across sessions separate and covers a zero share on its own issue', async () => {
+    const day4 = dateOf(4);
+    const key = `huddle:${new ObjectId().toHexString()}`;
+    await session(atDay(4, 5, 0), atDay(4, 5, 30), [
+      [key, atDay(4, 5, 0), atDay(4, 5, 30), day4, '1104'],
+    ]);
+    await session(atDay(4, 6, 0), atDay(4, 7, 0), [
+      [key, atDay(4, 6, 0), atDay(4, 7, 0), day4, '1105'],
+    ]);
+    const read = (await forDay(day4)).result;
+    expect(read.entries).toMatchObject([
+      { key, redmineIssueId: '1104', minutes: 30 },
+      { redmineIssueId: '1105', minutes: 60 },
+    ]);
+    const sent = await sendDay(day4, [
+      { ...read.entries[0], minutes: 90 },
+      { ...read.entries[1], minutes: 0 },
+    ]);
+    expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((row) => [row.issue_id, row.spent_on, row.hours])).toEqual([
+      [1104, day4, 1.5],
+    ]);
+    expect(await ledger({ ticketKey: key })).toMatchObject([
+      { ticketId: '1104', date: day4, syncedSeconds: 1800, syncedHours: 1.5 },
+      {
+        ticketId: '1105',
+        date: day4,
+        syncedSeconds: 3600,
+        syncedHours: 0,
+        coveredAt: expect.any(Date),
+      },
+    ]);
+    const preview = await wormhole<{ rows: { ticketId: string }[] }>(
+      'redmine.timeEntries.preview',
+      {},
+      jwt,
+    );
+    expect(preview.result.rows.filter((row) => ['1104', '1105'].includes(row.ticketId))).toEqual(
+      [],
+    );
+  });
+
+  it('can save a local-only day and cover every zero-minute Redmine timer without posting', async () => {
+    const workDate = dateOf(4);
+    const start = atDay(4, 8, 0);
+    const end = atDay(4, 9, 0);
+    const clockEventId = await session(
+      start,
+      end,
+      [
+        ['redmine:1120', start, end],
+        [HUDDLE_TICKET, start, end],
+      ],
+      workDate,
+    );
+    const save = (minutes: number) =>
+      wormhole<Sent>(
+        'timeLog.sendDay',
+        {
+          date: workDate,
+          clockEventIds: [clockEventId],
+          budget: 60,
+          entries: [
+            { key: 'redmine:1120', minutes, github: [] },
+            { key: HUDDLE_TICKET, minutes: 60 - minutes, github: [] },
+          ],
+          sends: [],
+          localOnly: true,
+        },
+        jwt,
+      );
+    expect((await save(1)).error).toMatch(/now includes Redmine time/);
+    expect((await forDay(workDate)).result.sendStartedAt).toBeNull();
+    expect((await save(0)).result).toEqual({ results: [], sentToRedmineAt: expect.any(Number) });
+    expect(created).toEqual([]);
+    expect(await ledger({ ticketId: '1120' })).toMatchObject([
+      {
+        syncedSeconds: 3600,
+        syncedHours: 0,
+        redmineTimeEntryId: null,
+        coveredAt: expect.any(Date),
+      },
+    ]);
+    expect((await unsentDays()).map((each) => each.date)).not.toContain(workDate);
   });
 
   it('covers a ticket given no minutes, so the push dialog doesn’t offer it again', async () => {
@@ -566,6 +822,76 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       [before, 3600, 1],
       [after, 3600, 1],
     ]);
+  });
+
+  it('posts an uninterrupted overnight timer on both local dates and covers the original work item only once', async () => {
+    const [before, after] = [dateOf(6), dateOf(5)];
+    const from = atDay(6, 23, 0);
+    const to = atDay(5, 1, 0);
+    await session(from, to, [['redmine:952', from, to]], before, 'UTC');
+    expect((await forDay(before)).result.tickets).toMatchObject([
+      {
+        redmineDays: [
+          { date: before, minutes: 60, sent: false },
+          { date: after, minutes: 60, sent: false },
+        ],
+      },
+    ]);
+    const res = await sendDay(before, [{ key: 'redmine:952', minutes: 120, github: [] }]);
+    expect(res.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => [c.issue_id, c.hours, c.spent_on])).toEqual([
+      [952, 1, before],
+      [952, 1, after],
+    ]);
+    expect(await ledger({ ticketId: '952' })).toMatchObject([
+      { date: before, syncedSeconds: 3600 },
+      { date: after, syncedSeconds: 3600, coverage: [{ date: before, seconds: 3600 }] },
+    ]);
+    await expectLogged('redmine:952', 120);
+    const preview = await wormhole<{ rows: unknown[] }>('redmine.timeEntries.preview', {}, jwt);
+    expect(preview.result.rows).toEqual([]);
+    // New time on the second date is fully available. The previous night's
+    // entry covered the first date's timer, not this new one.
+    await session(to, to + 30 * MIN, [['redmine:952', to, to + 30 * MIN]], after, 'UTC');
+    const later = await wormhole<{ rows: unknown[] }>('redmine.timeEntries.preview', {}, jwt);
+    expect(later.result.rows).toMatchObject([{ date: after, seconds: 1800, hours: 0.5 }]);
+    await expectLogged('redmine:952', 150);
+  });
+
+  it('merges work from two timer dates into one overnight entry without offering either again', async () => {
+    const [before, after] = [dateOf(6), dateOf(5)];
+    const start = atDay(6, 23, 0);
+    const split = atDay(5, 1, 0);
+    const end = atDay(5, 2, 0);
+    await session(
+      start,
+      end,
+      [
+        ['redmine:953', start, split, before],
+        ['redmine:953', split, end, after],
+      ],
+      before,
+      'UTC',
+    );
+    const sent = await sendDay(before, [{ key: 'redmine:953', minutes: 180, github: [] }]);
+    expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(created.map((c) => [c.hours, c.spent_on])).toEqual([
+      [1, before],
+      [2, after],
+    ]);
+    expect(await ledger({ ticketId: '953', date: after })).toMatchObject([
+      {
+        syncedSeconds: 7200,
+        coverage: expect.arrayContaining([
+          { date: before, seconds: 3600 },
+          { date: after, seconds: 3600 },
+        ]),
+      },
+    ]);
+    await expectLogged('redmine:953', 180);
+    expect(
+      (await wormhole<{ rows: unknown[] }>('redmine.timeEntries.preview', {}, jwt)).result.rows,
+    ).toEqual([]);
   });
 
   it('starts a day’s split from each session’s own even split', async () => {
@@ -828,7 +1154,9 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
 
   it('refuses a day that changed since the prompt read it', async () => {
     const day1 = dateOf(1);
-    const shown = (await forDay(day1)).result as unknown as ShownDay;
+    const first = await session(at(16, 0), at(17, 0), [['redmine:991', at(16, 0), at(17, 0)]]);
+    const shown = (await forDay(day1)).result;
+    expect(shown).toMatchObject({ clockEventIds: [first], budget: 60 });
     // Another session of the day ends after the prompt opened.
     await session(
       atDay(1, 18, 0),

@@ -10,6 +10,8 @@
  *   redmineTimeEntryId  the remote entry's id
  *   syncedSeconds       the raw seconds this entry covered — what later pushes
  *                       subtract to find the unsent remainder
+ *   coverage            optional [{date, seconds}] for an overnight entry whose
+ *                       original work-item dates differ from its spent_on date
  *   syncedHours         the rounded hours actually sent
  *   lastAttemptAt       when it was pushed
  *   failureReason       set if the read-back disagreed ('hours-mismatch') or could not be made ('unconfirmed'),
@@ -43,6 +45,7 @@ import { Meteor } from 'meteor/meteor';
 
 import { RedmineTimeSyncs } from './collections';
 import { ticketDayKey } from './redmine-net-hours';
+import { splitByDays } from './time-log-core';
 import { redmineClosedSecondsUntil } from './timer-core';
 
 Meteor.startup(async () => {
@@ -115,7 +118,12 @@ export async function pushLedgerFor(userId, only) {
   const rows = await RedmineTimeSyncs.find(
     {
       userId,
-      ...(only ? { ticketId: String(only.ticketId), date: only.date } : {}),
+      ...(only
+        ? {
+            ticketId: String(only.ticketId),
+            $and: [{ $or: [{ date: only.date }, { 'coverage.date': only.date }] }],
+          }
+        : {}),
       $or: [
         { redmineTimeEntryId: { $type: 'number' } },
         { discardedAt: { $type: 'date' } },
@@ -129,6 +137,7 @@ export async function pushLedgerFor(userId, only) {
         date: 1,
         syncedSeconds: 1,
         syncedHours: 1,
+        coverage: 1,
         redmineTimeEntryId: 1,
         discardedAt: 1,
         ticketKey: 1,
@@ -138,27 +147,35 @@ export async function pushLedgerFor(userId, only) {
 
   const byKey = new Map();
   for (const row of rows) {
-    const key = ticketDayKey(row.ticketId, row.date);
-    const held = byKey.get(key) ?? {
-      seconds: 0,
-      discardedSeconds: 0,
-      minutes: 0,
-      sessions: new Map(),
-    };
-    const seconds = row.syncedSeconds ?? 0;
-    const minutes =
-      row.redmineTimeEntryId != null ? Math.round((row.syncedHours ?? seconds / 3600) * 60) : 0;
-    held.seconds += seconds;
-    held.minutes += minutes;
-    if (row.discardedAt) held.discardedSeconds += seconds;
-    if (row.ticketKey) {
-      const sent = held.sessions.get(row.ticketKey) ?? { seconds: 0, minutes: 0 };
-      held.sessions.set(row.ticketKey, {
-        seconds: sent.seconds + seconds,
-        minutes: sent.minutes + minutes,
-      });
+    // Keep receipts on the actual Redmine date. The older push dialog and
+    // ticket totals subtract seconds under the original work-item dates.
+    const total = row.syncedSeconds ?? 0;
+    const sentMinutes =
+      row.redmineTimeEntryId != null ? Math.round((row.syncedHours ?? total / 3600) * 60) : 0;
+    const coverage = row.coverage ?? [{ date: row.date, seconds: total }];
+    const parts = row.coverage ? splitByDays(sentMinutes, coverage) : [sentMinutes];
+    for (const [i, { date, seconds }] of coverage.entries()) {
+      if (only && date !== only.date) continue;
+      const key = ticketDayKey(row.ticketId, date);
+      const held = byKey.get(key) ?? {
+        seconds: 0,
+        discardedSeconds: 0,
+        minutes: 0,
+        sessions: new Map(),
+      };
+      const minutes = parts[i];
+      held.seconds += seconds;
+      held.minutes += minutes;
+      if (row.discardedAt) held.discardedSeconds += seconds;
+      if (row.ticketKey) {
+        const sent = held.sessions.get(row.ticketKey) ?? { seconds: 0, minutes: 0 };
+        held.sessions.set(row.ticketKey, {
+          seconds: sent.seconds + seconds,
+          minutes: sent.minutes + minutes,
+        });
+      }
+      byKey.set(key, held);
     }
-    byKey.set(key, held);
   }
   return byKey;
 }
@@ -189,7 +206,7 @@ export async function recordEntry(
   userId,
   ticketId,
   date,
-  { redmineTimeEntryId, seconds, hours, timeLogId, ticketKey },
+  { redmineTimeEntryId, seconds, hours, timeLogId, ticketKey, coverage },
 ) {
   await RedmineTimeSyncs.insertAsync({
     userId,
@@ -198,6 +215,7 @@ export async function recordEntry(
     source: 'redmine',
     redmineTimeEntryId,
     syncedSeconds: seconds,
+    ...(coverage && { coverage }),
     syncedHours: hours,
     lastAttemptAt: new Date(),
     failureReason: null,
@@ -209,7 +227,12 @@ export async function recordEntry(
  * Record a session ticket-day its log (#981) gave no minutes as handled: its
  * `seconds` count as covered, with no entry in Redmine.
  */
-export function recordCovered(userId, ticketId, date, { seconds, timeLogId, ticketKey, at }) {
+export function recordCovered(
+  userId,
+  ticketId,
+  date,
+  { seconds, timeLogId, ticketKey, at, coverage },
+) {
   return RedmineTimeSyncs.insertAsync({
     userId,
     ticketId,
@@ -217,6 +240,7 @@ export function recordCovered(userId, ticketId, date, { seconds, timeLogId, tick
     source: 'redmine',
     redmineTimeEntryId: null,
     coveredAt: at,
+    ...(coverage && { coverage }),
     syncedSeconds: seconds,
     syncedHours: 0,
     lastAttemptAt: null,

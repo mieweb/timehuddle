@@ -7,14 +7,16 @@
  *   cutAt            null for the final period (up to clock-out); otherwise the
  *                    server time "Send time so far" was pressed
  *   entries          [{ key, minutes, github: [{ url, minutes }] }], null until saved;
- *                    `key` is the ticket's `source:ticketId`. Only a ticket added
- *                    without a timer has `manual: { date, issueId }`.
+ *                    `key` is normally `source:ticketId`. Relinked tickets keep
+ *                    that as `baseKey` and have a distinct editor key for each
+ *                    `redmineIssueId`. Tickets added without a timer carry
+ *                    `manual: { date, issueId }`.
  *   savedAt          when the entries were last saved
  *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
  *                    entries are frozen from then, and a cut sent is where the
  *                    session's next period starts
  *   shares           written with sendStartedAt: each Redmine ticket-day the
- *                    send covers, [{ key, issueId, date, seconds, minutes }]
+ *                    send covers, [{ key, baseKey?, issueId, date, seconds, minutes }]
  *                    (`datedShares`), reused by every retry so a timer edited
  *                    or deleted since can't change what goes
  *   sentToRedmineAt  when every entry for a Redmine issue had gone
@@ -50,16 +52,25 @@ import {
   roundingStepByShift,
   withPushLock,
 } from './redmine';
-import { manualTicket, readableManualKeys, resolveManualTicket } from './time-log-manual';
+import { manualTicket, resolveManualTicket } from './time-log-manual';
 import { onDefaultRedmine } from './redmine-client';
 import { buildPushRows, wholeMinutes } from './redmine-time-entries';
 import { RedmineTimeSyncs } from './collections';
 import { recordCovered } from './redmine-time-sync';
-import { normalizeSource, refKey, resolveTicketRefs, HUDDLE, REDMINE } from './ticket-refs';
+import { requireTicketPermission } from './permissions';
 import {
+  huddleDisplay,
+  normalizeSource,
+  refKey,
+  resolveTicketRefs,
+  HUDDLE,
+  REDMINE,
+} from './ticket-refs';
+import {
+  dayTicketSplit,
   earlierSends,
   entriesProblem,
-  evenSplit,
+  evenTicketSplit,
   handledOutsideLogs,
   handledSpans,
   ledgerSecondsIn,
@@ -70,6 +81,7 @@ import {
   periodTickets,
   ranIn,
   sentMinutesBefore,
+  shareKey,
   splitByDays,
   workedSeconds,
 } from './time-log-core';
@@ -81,7 +93,6 @@ export const timeLogDays = () => rawDb().collection('timelogdays');
 const clockEvents = () => rawDb().collection('clockevents');
 const timers = () => rawDb().collection('timers');
 const workItems = () => rawDb().collection('workitems');
-const tickets = () => rawDb().collection('tickets');
 
 const ERRORS = {
   'unknown-ticket': 'Choose each ticket once and add any missed tickets before saving.',
@@ -128,23 +139,40 @@ async function keysByWorkItem(workItemIds) {
 }
 
 /**
- * The open GitHub work each ticket links to, by key: from a TimeHuddle
- * ticket's description and the Redmine issue it is linked to, or from a
- * Redmine issue's own description (`github-work.js`).
+ * A historical timer or saved allocation is not authority to read today's
+ * title, description or links. Only use the document the permission check
+ * returned, including for work recorded before leaving a team.
  */
-async function githubByKey(userId, keys) {
-  const huddleIds = keys
-    .filter((key) => key.startsWith(`${HUDDLE}:`))
-    .map((key) => key.slice(HUDDLE.length + 1));
-  const rows = huddleIds.length
-    ? await tickets()
-        .find(
-          { _id: { $in: toObjectIds(huddleIds) } },
-          { projection: { description: 1, linkedIssue: 1 } },
-        )
-        .toArray()
-    : [];
-  const byKey = new Map(rows.map((row) => [refKey(HUDDLE, row._id.toHexString()), row]));
+async function logMetadata(userId, keys, account) {
+  const refs = keys.map((key) => {
+    const [source, ...id] = key.split(':');
+    return { source, ticketId: id.join(':') };
+  });
+  const byKey = new Map();
+  const display = await resolveTicketRefs(
+    userId,
+    refs.filter((ref) => ref.source === REDMINE),
+  );
+  await Promise.all(
+    refs
+      .filter((ref) => ref.source === HUDDLE)
+      .map(async ({ ticketId }) => {
+        try {
+          const ticket = await requireTicketPermission(userId, ticketId, 'read');
+          const key = refKey(HUDDLE, ticketId);
+          byKey.set(key, ticket);
+          display.set(key, huddleDisplay(ticket.title, ticketId));
+        } catch (error) {
+          if (error.error !== 'forbidden' && error.error !== 'not-found') throw error;
+        }
+      }),
+  );
+  const visible = keys.filter((key) => byKey.has(key) || key.startsWith(`${REDMINE}:`));
+  const github = account ? await githubByKey(userId, visible, byKey) : new Map();
+  return { display, github };
+}
+
+function githubByKey(userId, keys, byKey) {
   return linkedGithubWork(
     userId,
     keys.map((key) => {
@@ -238,6 +266,7 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
             startTime: 1,
             endTime: 1,
             date: 1,
+            tz: 1,
             durationSeconds: 1,
             redmineIssueId: 1,
           },
@@ -336,15 +365,25 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
   };
 }
 
+// An editor row's destination is significant only when a ticket was relinked.
+// Derive both fields from the recorded timers, never from a client-supplied key.
+const destinationFields = (ticket) =>
+  ticket?.baseKey ? { baseKey: ticket.baseKey, redmineIssueId: ticket.redmineIssueId } : {};
+
 /** The entries to show: as saved, else the budget split evenly. */
 function entriesOf(row, worked, even) {
   if (row?.entries) return row.entries;
-  return worked.map((ticket, i) => ({ key: ticket.key, minutes: even[i], github: [] }));
+  return worked.map((ticket, i) => ({
+    key: ticket.key,
+    ...destinationFields(ticket),
+    minutes: even[i],
+    github: [],
+  }));
 }
 
 /** The Redmine issue a period ticket's time goes to, or null for none. */
 function redmineIssueOf(ticket, account) {
-  const [source, ...id] = ticket.key.split(':');
+  const [source, ...id] = (ticket.baseKey ?? ticket.key).split(':');
   if (source === REDMINE) return id.join(':');
   // A link names an issue on the deployment's own Redmine (see `redmineStampFor`).
   return ticket.redmineIssueId && account && onDefaultRedmine(account)
@@ -369,8 +408,10 @@ export function datedShares(account, worked, entries) {
     const minutes = splitByDays(minutesOf.get(ticket.key) ?? 0, ticket.days);
     return ticket.days.map((day, i) => ({
       key: ticket.key,
+      ...(ticket.baseKey && { baseKey: ticket.baseKey }),
       issueId,
       date: day.date,
+      ...(day.coverage && { coverage: day.coverage }),
       seconds: day.seconds,
       minutes: minutes[i],
     }));
@@ -378,7 +419,7 @@ export function datedShares(account, worked, entries) {
 }
 
 /**
- * The push dialog's row (`buildPushRows`) for each share, by `key|date`, and
+ * The push dialog's row (`buildPushRows`) for each share, by `shareKey`, and
  * one per ticket for the send dialog (`byTicket`, its whole minutes on its
  * first day), which shows a ticket as one line.
  */
@@ -418,9 +459,6 @@ export async function redmineRowsFor(userId, account, shares) {
   };
 }
 
-/** How a log's ticket-day is named among what its sends handled. */
-export const shareKey = ({ key, date }) => `${key}|${date}`;
-
 /**
  * The ticket-days (`shareKey`) a log's sends (its row id, hex) have handled:
  * put in Redmine, or covered with no minutes.
@@ -436,9 +474,11 @@ export async function handledShares(timeLogId) {
         { coveredByEntryId: { $type: 'number' } },
       ],
     },
-    { fields: { ticketKey: 1, date: 1 } },
+    { fields: { ticketKey: 1, ticketId: 1, date: 1 } },
   ).fetchAsync();
-  return new Set(rows.map((row) => shareKey({ key: row.ticketKey, date: row.date })));
+  return new Set(
+    rows.map((row) => shareKey({ key: row.ticketKey, issueId: row.ticketId, date: row.date })),
+  );
 }
 
 /**
@@ -452,8 +492,9 @@ export async function coverZeroShares(userId, timeLogId, shares, at) {
     if (share.minutes > 0 || !share.seconds || handled.has(shareKey(share))) continue;
     await recordCovered(userId, share.issueId, share.date, {
       seconds: share.seconds,
+      coverage: share.coverage,
       timeLogId,
-      ticketKey: share.key,
+      ticketKey: share.baseKey ?? share.key,
       at: new Date(at),
     });
   }
@@ -467,6 +508,20 @@ async function eligibleTickets(userId, log, entries, tz) {
     budget: log.budget,
   });
   if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  // A stale prompt may know only the original ticket, or its first destination
+  // may have changed while its editor key stayed the same. Require even zero
+  // rows for a relinked ticket before freezing any of its timer seconds.
+  const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+  if (
+    log.worked.some(
+      (ticket) => ticket.baseKey && byKey.get(ticket.key)?.redmineIssueId !== ticket.redmineIssueId,
+    )
+  ) {
+    throw new Meteor.Error(
+      'ticket-changed',
+      'The ticket destination changed. Check the split again.',
+    );
+  }
   if (!added.length) return log.worked;
   if (entries.reduce((sum, entry) => sum + entry.minutes, 0) !== log.budget) {
     throw new Meteor.Error('bad-minutes', 'Allocate the full time before saving.');
@@ -485,14 +540,26 @@ async function eligibleTickets(userId, log, entries, tz) {
   return eligible;
 }
 
+/** "Save split" must never create an entry, even after a concurrent send
+ * or a change to the account's Redmine destination. Check before freezing too.
+ */
+export function checkLocalSplit(localOnly, shares) {
+  if (localOnly && shares.some((share) => share.minutes > 0)) {
+    throw new Meteor.Error('day-changed', 'This split now includes Redmine time. Review it again.');
+  }
+}
+
 /** Only the fields a log entry has, in whole minutes. */
-const cleanEntries = (entries) =>
-  entries.map((entry) => ({
+function cleanEntries(entries, eligible) {
+  const byKey = new Map(eligible.map((ticket) => [ticket.key, ticket]));
+  return entries.map((entry) => ({
     key: entry.key,
+    ...destinationFields(byKey.get(entry.key)),
     minutes: entry.minutes,
     ...(entry.manual && { manual: { date: entry.manual.date, issueId: entry.manual.issueId } }),
     github: (entry.github ?? []).map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
+}
 
 /**
  * Saves a period's entries after checking them against the period, with any
@@ -500,17 +567,23 @@ const cleanEntries = (entries) =>
  * from then the entries are what Redmine was told.
  * @returns the period's row as written
  */
-export async function writeEntries(userId, period, entries, fields, tz) {
+export async function writeEntries(userId, period, entries, fields, tz, localOnly = false) {
   if (period.row?.sendStartedAt != null || (await sentByDay(userId, period))) {
     throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
   }
   const eligible = await eligibleTickets(userId, period, entries, tz);
   const frozen =
     fields.sendStartedAt != null ? { shares: datedShares(period.account, eligible, entries) } : {};
+  if (frozen.shares) checkLocalSplit(localOnly, frozen.shares);
   return timeLogs().findOneAndUpdate(
     { userId, clockEventId: period.clockEventId, cutAt: period.cutAt },
     {
-      $set: { entries: cleanEntries(entries), teamId: period.session.teamId, ...fields, ...frozen },
+      $set: {
+        entries: cleanEntries(entries, eligible),
+        teamId: period.session.teamId,
+        ...fields,
+        ...frozen,
+      },
       $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
     },
     { upsert: true, returnDocument: 'after' },
@@ -604,7 +677,7 @@ async function settleEmptyPeriod(userId, period, now) {
  * ended in the last week, oldest first: `{clockEventId, cutAt, date}`. They are
  * offered on their own, so one stays retryable whatever happens to its day.
  */
-async function unfinishedCuts(userId, now) {
+async function unfinishedCuts(userId, now, reserve) {
   const rows = await timeLogs()
     .find(
       { userId, sendStartedAt: { $ne: null }, sentToRedmineAt: null },
@@ -627,6 +700,7 @@ async function unfinishedCuts(userId, now) {
       .filter((row) => endedIds.has(row.clockEventId))
       .map(async (row) => {
         const period = await loadPeriod(userId, row.clockEventId, row.cutAt);
+        reserve(period.row?.shares ?? datedShares(period.account, period.worked, []));
         return {
           clockEventId: row.clockEventId,
           cutAt: row.cutAt,
@@ -638,23 +712,27 @@ async function unfinishedCuts(userId, now) {
 }
 
 /**
- * The days with clocked-out time not sent yet, oldest first: `{date, sessions}`.
+ * The days with clocked-out time not sent yet, oldest first: `{date, sessions, clockEventIds}`.
  * A day whose send started and didn't finish stands for its date until it does.
  */
-async function unsentDays(userId, now) {
+async function unsentDays(userId, now, reserve) {
   const [started, periods] = await Promise.all([
     timeLogDays().find({ userId, sentToRedmineAt: null }).toArray(),
     unsentPeriods(userId, now),
   ]);
-  const byDate = new Map(started.map((day) => [day.date, day.clockEventIds.length]));
+  const byDate = new Map(started.map((day) => [day.date, day.clockEventIds]));
+  for (const day of started) reserve(day.shares ?? []);
   for (const period of periods) {
+    reserve(datedShares(period.account, period.worked, []));
     if (!started.some((day) => day.date === period.date)) {
-      byDate.set(period.date, (byDate.get(period.date) ?? 0) + 1);
+      const ids = byDate.get(period.date) ?? [];
+      ids.push(period.clockEventId);
+      byDate.set(period.date, ids);
     }
   }
   return [...byDate]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, sessions]) => ({ date, sessions }));
+    .map(([date, clockEventIds]) => ({ date, sessions: clockEventIds.length, clockEventIds }));
 }
 
 /**
@@ -683,12 +761,7 @@ export async function loadDay(userId, date, now, options) {
     budget: periods.reduce((sum, period) => sum + period.budget, 0),
     // The default split keeps each session's own: its budget split evenly
     // across its tickets, a ticket's shares added up over the day.
-    even: worked.map((ticket) =>
-      periods.reduce((sum, period) => {
-        const at = period.worked.findIndex((each) => each.key === ticket.key);
-        return at < 0 ? sum : sum + evenSplit(period.budget, period.worked.length)[at];
-      }, 0),
-    ),
+    even: dayTicketSplit(periods, worked),
     account: periods[0]?.account ?? (await findRedmineAccount(userId)),
   };
 }
@@ -735,7 +808,7 @@ export async function startDaySend(userId, day, entries, now, shown) {
     userId,
     date: day.date,
     clockEventIds: day.periods.map((period) => period.clockEventId),
-    entries: cleanEntries(entries),
+    entries: cleanEntries(entries, eligible),
     // Frozen with the entries: what each ticket-day is sent as on every retry.
     shares: datedShares(day.account, eligible, entries),
     savedAt: now,
@@ -743,6 +816,7 @@ export async function startDaySend(userId, day, entries, now, shown) {
     sentToRedmineAt: null,
     createdAt: now,
   };
+  checkLocalSplit(shown.localOnly, row.shares);
   const { insertedId } = await timeLogDays().insertOne(row);
   return { ...row, _id: insertedId };
 }
@@ -762,20 +836,22 @@ function withFrozenTickets(worked, row) {
   if (row?.sendStartedAt == null || !row.entries) return worked;
   // Only what was frozen: a ticket worked now but not in the entries (a work
   // entry moved to it since) has no share to send, and would block the rest.
-  const frozen = new Set(row.entries.map((entry) => entry.key));
-  const live = worked.filter((ticket) => frozen.has(ticket.key));
-  const present = new Set(live.map((ticket) => ticket.key));
-  const gone = row.entries
-    .filter((entry) => !present.has(entry.key))
-    .map((entry) => ({
+  const live = new Map(worked.map((ticket) => [ticket.key, ticket]));
+  return row.entries.map((entry) => {
+    const ticket = live.get(entry.key);
+    if (ticket && (!entry.baseKey || entry.redmineIssueId === ticket.redmineIssueId)) {
+      return { ...ticket, ...destinationFields(entry) };
+    }
+    return {
       key: entry.key,
       timerSeconds: 0,
       days: (row.shares ?? [])
         .filter((share) => share.key === entry.key)
         .map((share) => ({ date: share.date, seconds: share.seconds })),
       redmineIssueId: null,
-    }));
-  return [...live, ...gone];
+      ...destinationFields(entry),
+    };
+  });
 }
 
 async function logView(userId, { worked: live, budget, row, account, even: given }) {
@@ -791,46 +867,49 @@ async function logView(userId, { worked: live, budget, row, account, even: given
     [...live.filter((ticket) => !manualKeys.has(ticket.key)), ...manual],
     row,
   );
-  const keys = worked.map((ticket) => ticket.key);
-  const readable = await readableManualKeys(userId, manual);
-  const displayKeys = keys.filter((key) => !manualKeys.has(key) || readable.has(key));
-  const even = given && !manual.length ? given : evenSplit(budget, worked.length);
+  const displayKeys = [...new Set(worked.map((ticket) => ticket.baseKey ?? ticket.key))];
+  const even =
+    given && !manual.length && row?.sendStartedAt == null ? given : evenTicketSplit(budget, worked);
   const entries = entriesOf(row, worked, even);
   const shares = account ? (row?.shares ?? datedShares(account, worked, entries)) : [];
-  const [display, github, redmine, handled] = await Promise.all([
-    resolveTicketRefs(
-      userId,
-      displayKeys.map((key) => {
-        const [source, ...id] = key.split(':');
-        return { source, ticketId: id.join(':') };
-      }),
-    ),
-    // Only the Redmine prompt lists them; the GitHub card has no sub-rows.
-    account ? githubByKey(userId, displayKeys) : new Map(),
+  const [{ display, github }, redmine, handled] = await Promise.all([
+    logMetadata(userId, displayKeys, account),
     redmineRowsFor(userId, account, shares),
     handledShares(row?._id.toHexString()),
   ]);
-  // A ticket is sent once every day of it is.
-  const sentKeys = new Set(
-    keys.filter((key) => {
-      const own = shares.filter((share) => share.key === key);
-      return own.length > 0 && own.every((share) => handled.has(shareKey(share)));
-    }),
-  );
+  // Show each outgoing date for an overnight run. A retry uses the
+  // frozen dates and minutes even if its timers were later changed.
+  const byDate = new Map();
+  for (const share of shares) {
+    const days = byDate.get(share.key) ?? [];
+    days.push({
+      date: share.date,
+      seconds: share.seconds,
+      minutes: share.minutes,
+      sent: share.minutes > 0 && handled.has(shareKey(share)),
+    });
+    byDate.set(share.key, days);
+  }
   return {
     interface: account ? 'redmine' : 'github',
     budget,
-    tickets: worked.map((ticket, i) => ({
-      key: ticket.key,
-      timerSeconds: ticket.timerSeconds,
-      ...(ticket.manual && { manual: ticket.manual }),
-      evenMinutes: even[i],
-      title: display.get(ticket.key)?.title ?? null,
-      url: display.get(ticket.key)?.url ?? null,
-      github: github.get(ticket.key) ?? [],
-      redmine: redmine.byTicket.get(ticket.key) ?? null,
-      sent: sentKeys.has(ticket.key),
-    })),
+    tickets: worked.map((ticket, i) => {
+      const dates = byDate.get(ticket.key) ?? [];
+      const positive = dates.filter((day) => day.minutes > 0);
+      return {
+        key: ticket.key,
+        ...destinationFields(ticket),
+        timerSeconds: ticket.timerSeconds,
+        ...(ticket.manual && { manual: ticket.manual }),
+        evenMinutes: even[i],
+        title: display.get(ticket.baseKey ?? ticket.key)?.title ?? null,
+        url: display.get(ticket.baseKey ?? ticket.key)?.url ?? null,
+        github: github.get(ticket.baseKey ?? ticket.key) ?? [],
+        redmine: redmine.byTicket.get(ticket.key) ?? null,
+        ...(dates.length > 1 && { redmineDays: dates }),
+        sent: positive.length > 0 && positive.every((day) => day.sent),
+      };
+    }),
     entries,
     savedAt: row?.savedAt ?? null,
     sendStartedAt: row?.sendStartedAt ?? null,
@@ -890,8 +969,22 @@ Meteor.methods({
     const { userId } = await requireIdentity(this);
     if (!(await findRedmineAccount(userId))) return { days: [], cuts: [] };
     const now = Date.now();
-    const [days, cuts] = await Promise.all([unsentDays(userId, now), unfinishedCuts(userId, now)]);
-    return { days, cuts };
+    // The older dialog operates on entire issue-days. Only offer independent
+    // rows there, even when a session spans several recorded work dates.
+    const reserved = new Map();
+    const reserve = (shares) => {
+      for (const share of shares) {
+        for (const { date, seconds } of share.coverage ?? [share]) {
+          if (seconds > 0)
+            reserved.set(`${share.issueId}|${date}`, { ticketId: share.issueId, date });
+        }
+      }
+    };
+    const [days, cuts] = await Promise.all([
+      unsentDays(userId, now, reserve),
+      unfinishedCuts(userId, now, reserve),
+    ]);
+    return { days, cuts, reservedEntries: [...reserved.values()] };
   },
 
   /**
@@ -906,7 +999,7 @@ Meteor.methods({
       date,
       sessions: periods.length,
       // Sent back with the day's first send, so a day that changed since is refused.
-      clockEventIds: periods.map((period) => period.clockEventId),
+      clockEventIds: day.row?.clockEventIds ?? periods.map((period) => period.clockEventId),
       clockEventId: null,
       cutAt: null,
       start: periods[0]?.bounds.start ?? day.row.sendStartedAt,
@@ -981,6 +1074,47 @@ Meteor.methods({
       sendStartedAt: null,
     });
     return { cancelled: deletedCount === 1 };
+  },
+
+  /**
+   * Resolve an uncertain response without sending anything. Wait for the
+   * writer's lock and identify the exact log, even after a completed day has
+   * left the queue or later sessions have ended on the same date.
+   */
+  async 'timeLog.sendStatus'({ clockEventId, cutAt = null, date, clockEventIds } = {}) {
+    const { userId } = await requireIdentity(this);
+    enforceRedmineLimit(accountLimiter, userId);
+    let collection, selector;
+    if (date != null) {
+      if (
+        typeof date !== 'string' ||
+        !DATE.test(date) ||
+        !Array.isArray(clockEventIds) ||
+        !clockEventIds.length ||
+        !clockEventIds.every((id) => typeof id === 'string' && isValidId(id)) ||
+        new Set(clockEventIds).size !== clockEventIds.length
+      )
+        throw new Meteor.Error('bad-request', 'Provide the day and its clock sessions.');
+      collection = timeLogDays();
+      selector = {
+        userId,
+        date,
+        clockEventIds: { $all: clockEventIds, $size: clockEventIds.length },
+      };
+    } else {
+      if (typeof clockEventId !== 'string' || !isValidId(clockEventId)) {
+        throw new Meteor.Error('bad-request', 'Provide a clock session.');
+      }
+      collection = timeLogs();
+      selector = { userId, clockEventId, cutAt: cutTime(cutAt) };
+    }
+    return withPushLock(userId, async () => {
+      const log = await collection.findOne(selector, {
+        projection: { sendStartedAt: 1, sentToRedmineAt: 1 },
+      });
+      if (log?.sentToRedmineAt != null) return { state: 'complete' };
+      return { state: log?.sendStartedAt == null ? 'not-started' : 'partial' };
+    });
   },
 
   /** Preview only. No timer, work item, post, or allocation is written. */

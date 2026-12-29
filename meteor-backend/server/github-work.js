@@ -72,10 +72,10 @@ export async function openGithubWork(userId, items, { timeoutMs } = {}) {
 }
 
 /**
- * The descriptions of Redmine issues `issueIds`, by id, read with the member's
- * key. Issues on another server than the member's are skipped: `host` is the
- * issue's server, null for the deployment's own.
- * @param {{ id: string, host?: string | null }[]} issues
+ * Omitted host means a direct issue on the member's Redmine. A team link
+ * explicitly uses null for the deployment's server. Keep the requesting key
+ * when supplied so the same number on a skipped host cannot inherit a match.
+ * @param {{ id: string, host?: string | null, key?: string }[]} issues
  */
 export async function redmineDescriptions(userId, issues, { timeoutMs } = {}) {
   if (!issues.length) return new Map();
@@ -83,13 +83,19 @@ export async function redmineDescriptions(userId, issues, { timeoutMs } = {}) {
   if (!account) return new Map();
   const ownHost = hostOf(account.baseUrl);
   const defaultHost = hostOf(optionalRedmineBaseUrl());
-  const ids = issues
-    .filter((issue) => (issue.host ?? defaultHost) === ownHost)
-    .map((issue) => String(issue.id));
-  if (!ids.length) return new Map();
+  const matching = issues.filter(
+    ({ host }) => host === undefined || (host ?? defaultHost) === ownHost,
+  );
+  if (!matching.length) return new Map();
   try {
-    const found = await listIssuesByIds(account, [...new Set(ids)], { timeoutMs });
-    return new Map(found.map((issue) => [String(issue.id), issue.description ?? '']));
+    const ids = [...new Set(matching.map((issue) => String(issue.id)))];
+    const found = await listIssuesByIds(account, ids, { timeoutMs });
+    const byId = new Map(found.map((issue) => [String(issue.id), issue.description ?? '']));
+    const descriptions = new Map();
+    for (const { key, id } of matching) {
+      if (byId.has(String(id))) descriptions.set(key ?? String(id), byId.get(String(id)));
+    }
+    return descriptions;
   } catch {
     return new Map();
   }
@@ -105,15 +111,12 @@ export async function redmineDescriptions(userId, issues, { timeoutMs } = {}) {
 export async function linkedGithubWork(userId, tickets, { timeoutMs } = {}) {
   const descriptions = await redmineDescriptions(
     userId,
-    tickets.map((ticket) => ticket.redmineIssue).filter(Boolean),
+    tickets.flatMap(({ key, redmineIssue }) => (redmineIssue ? [{ ...redmineIssue, key }] : [])),
     { timeoutMs },
   );
   const linked = tickets.map((ticket) => [
     ticket.key,
-    githubWork([
-      ticket.description,
-      ticket.redmineIssue ? descriptions.get(String(ticket.redmineIssue.id)) : null,
-    ]),
+    githubWork([ticket.description, descriptions.get(ticket.key)]),
   ]);
   // Each item is asked once, however many tickets link it.
   const all = [
