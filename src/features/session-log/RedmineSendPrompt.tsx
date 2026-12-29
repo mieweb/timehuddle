@@ -66,11 +66,14 @@ interface Choice {
   billableValue?: RedmineBillable['value'];
 }
 
-/** Why the server won't send a row, other than having no minutes (the split decides those). */
-const blockedOf = (row: SessionLogRow) =>
-  row.redmine?.blockedReason && row.redmine.blockedReason !== 'too-short'
-    ? row.redmine.blockedReason
-    : null;
+/** The preview checks hours first. A zero-minute share can hide a second
+ * blocker that still applies after the user moves time onto this issue. */
+function blockedOf({ redmine }: SessionLogRow) {
+  if (!redmine) return null;
+  if (redmine.issueMissing) return 'issue-unavailable';
+  if (redmine.activityId == null) return 'no-activity';
+  return redmine.blockedReason === 'too-short' ? null : redmine.blockedReason;
+}
 
 interface RedmineSendPromptProps {
   log: SessionLog;

@@ -151,14 +151,85 @@ describe('Clock page Redmine reviews', () => {
     await waitFor(() => expect(review(next.result.current)?.log.period?.date).toBe(overnight));
   });
 
-  it('retries the same day from the card when the initial review failed to load', async () => {
+  it('retries the same day after an outage even if a newer day is also pending', async () => {
     api.forDay.mockRejectedValueOnce(new Error('offline'));
-    const { result } = renderHook(() => useUnsentRedmineDays('day'));
+    const { result } = renderHook(() => useUnsentRedmineDays('night'));
     await waitFor(() => expect(api.forDay).toHaveBeenCalledTimes(1));
     expect(result.current.prompt).toBeNull();
     act(() => result.current.open());
+    await waitFor(() => expect(review(result.current)?.log.period?.date).toBe(overnight));
+    expect(api.forDay.mock.calls).toEqual([[overnight], [overnight]]);
+    expect(api.days).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the remaining day only on request if another device sent the clock-out day', async () => {
+    api.forDay.mockRejectedValueOnce(new Error('not-found'));
+    api.days.mockResolvedValueOnce(unsent).mockResolvedValue({ ...unsent, days: [unsent.days[0]] });
+    const { result } = renderHook(() => useUnsentRedmineDays('day'));
+    await waitFor(() => expect(api.forDay).toHaveBeenCalledTimes(1));
+    expect(result.current.prompt).toBeNull();
+    expect(api.days).toHaveBeenCalledTimes(1);
+    expect(api.forDay.mock.calls).toEqual([[latest]]);
+
+    act(() => {
+      result.current.open();
+      result.current.open();
+    });
+    await waitFor(() => expect(review(result.current)?.log.period?.date).toBe(overnight));
+    expect(result.current.dates).toEqual([overnight]);
+    expect(api.days).toHaveBeenCalledTimes(2);
+    expect(api.forDay.mock.calls).toEqual([[latest], [overnight]]);
+  });
+
+  it('checks the queue before the first manual open and skips a day already sent elsewhere', async () => {
+    const { result } = renderHook(() => useUnsentRedmineDays(null));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.dates).toEqual([overnight, latest]);
+    api.days.mockResolvedValue({ days: [unsent.days[0]], cuts: [], reservedEntries: [] });
+    act(() => result.current.open());
+    await waitFor(() => expect(review(result.current)?.log.period?.date).toBe(overnight));
+    expect(result.current.reservedEntries).toEqual([]);
+    expect(api.forDay.mock.calls).toEqual([[overnight]]);
+  });
+
+  it('drops the stale queue without retrying a day if nothing remains', async () => {
+    const { result } = renderHook(() => useUnsentRedmineDays(null));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    api.days.mockResolvedValue({ days: [], cuts: [], reservedEntries: [] });
+    act(() => result.current.open());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.dates).toEqual([]);
+    expect(result.current.prompt).toBeNull();
+    expect(api.days).toHaveBeenCalledTimes(2);
+    expect(api.forDay).not.toHaveBeenCalled();
+    expect(api.forPeriod).not.toHaveBeenCalled();
+  });
+
+  it('opens the unfinished cut if the last queued day was sent elsewhere', async () => {
+    const { result } = renderHook(() => useUnsentRedmineDays(null));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const cut = { clockEventId: 'night', cutAt: 123 };
+    api.days.mockResolvedValue({ days: [], cuts: [{ ...cut, date: overnight }] });
+    api.forPeriod.mockResolvedValue({ ...period(overnight, []), ...cut, date: undefined });
+    act(() => result.current.open());
+    await waitFor(() => expect(review(result.current)?.log.period?.cutAt).toBe(cut.cutAt));
+    expect(api.forDay).not.toHaveBeenCalled();
+    expect(api.forPeriod.mock.calls).toEqual([[cut]]);
+  });
+
+  it('keeps a manual open pending through a queue outage and retry', async () => {
+    const { result } = renderHook(() => useUnsentRedmineDays(null));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    api.days.mockRejectedValueOnce(new Error('offline'));
+    act(() => result.current.open());
+    await waitFor(() => expect(result.current.prompt).not.toBeNull());
+    expect(result.current.ready).toBe(false);
+    expect(api.forDay).not.toHaveBeenCalled();
+    render(result.current.prompt);
+    fireEvent.click(screen.getByRole('button', { name: text.retryDays }));
     await waitFor(() => expect(review(result.current)?.log.period?.date).toBe(latest));
-    expect(api.forDay.mock.calls).toEqual([[latest], [latest]]);
+    expect(api.days).toHaveBeenCalledTimes(3);
+    expect(api.forDay.mock.calls).toEqual([[latest]]);
   });
 
   it('keeps the push panel gated and offers a retry when reservations failed to load', async () => {

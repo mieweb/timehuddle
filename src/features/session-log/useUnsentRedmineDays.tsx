@@ -50,7 +50,6 @@ export function useUnsentRedmineDays(promptFor: string | null | undefined) {
   const result = loaded?.request === request ? loaded.result : undefined;
   const days = result?.days ?? [];
   const cuts = result?.cuts ?? [];
-  const latest = days.at(-1)?.date ?? null;
   const [selected, setSelected] = useState<Selection | null>(null);
   const date = selected?.date ?? null;
   // An earlier mid-session send that didn't finish, reopened to send again:
@@ -59,6 +58,11 @@ export function useUnsentRedmineDays(promptFor: string | null | undefined) {
     null,
   );
   const log = useSessionLog(retrying ?? (date ? { date } : null));
+  // Only a deliberate card click can fall back to a different pending day.
+  const reopening = useRef<{ date: string | null; retrying: typeof retrying } | null>(null);
+  useEffect(() => {
+    reopening.current = null;
+  }, [userId, connected, promptFor]);
 
   useEffect(() => {
     setSelected(null);
@@ -70,7 +74,26 @@ export function useUnsentRedmineDays(promptFor: string | null | undefined) {
     let current = true;
     timeLogApi
       .days()
-      .then((result) => current && setLoaded({ request, result }))
+      .then((result) => {
+        if (!current) return;
+        setLoaded({ request, result });
+        const previous = reopening.current;
+        if (!previous) return;
+        reopening.current = null;
+
+        // Retry the failed read if it's still pending. Another device may
+        // have finished it, leaving only older days or an unfinished cut.
+        const sameCut = result.cuts?.find(
+          (cut) =>
+            cut.clockEventId === previous.retrying?.clockEventId &&
+            cut.cutAt === previous.retrying?.cutAt,
+        );
+        const sameDay = result.days.find((day) => day.date === previous.date);
+        const day = sameDay ?? (sameCut ? null : result.days.at(-1));
+        const cut = sameCut ?? (day ? null : result.cuts?.[0]);
+        if (day) setSelected({ date: day.date });
+        if (cut) setRetrying({ clockEventId: cut.clockEventId, cutAt: cut.cutAt });
+      })
       .catch(() => current && setLoaded({ request, result: null }));
     return () => {
       current = false;
@@ -156,12 +179,13 @@ export function useUnsentRedmineDays(promptFor: string | null | undefined) {
     ].sort(),
     /** Opens the prompt on the latest unsent day, else on an unfinished send. */
     open: () => {
-      // A failed forDay/forPeriod read keeps its reference. Setting that same
-      // reference again would otherwise leave the review impossible to reopen.
-      log.reload();
-      if (retrying || (date && !period)) return;
-      if (latest || !cuts[0]) return pickDay(latest);
-      setRetrying({ clockEventId: cuts[0].clockEventId, cutAt: cuts[0].cutAt });
+      if (!result || reopening.current) return;
+      // Clear the old reference while refreshing. Even choosing the same
+      // date again after an outage now starts exactly one fresh log read.
+      reopening.current = { date, retrying };
+      setSelected(null);
+      setRetrying(null);
+      setReads((n) => n + 1);
     },
     prompt:
       result === null ? (

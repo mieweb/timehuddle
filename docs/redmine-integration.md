@@ -46,15 +46,23 @@ You can review timer history on the Work page, under the shift in your Dashboard
 
 ![On returning to Clock, the latest session opens for review with a Later button.](./pr-assets/983/review/return-after-desktop.png)
 
-If the list fails to load, choose **Try again**. If a particular day doesn’t open, select **Send work entries to Redmine** again to reload it.
+If the list fails to load, choose **Try again**. If a particular day doesn’t open, select **Send work entries to Redmine** again. TimeHuddle refreshes the list. If you already sent that day from another device, the next available day opens.
 
 ![A warning above Recent sessions offers Try again.](./pr-assets/983/review/retry-after-desktop.png)
+
+Check the date at the top of the review. In this example, December 28 was sent from a second device, so reopening the review brings up December 27.
+
+![The remaining December 27 review shows two hours waiting for confirmation.](./pr-assets/983/review/stale-after-mobile.png)
 
 **During a shift**, choose **Send time so far** on the Clock page. You can review time up to that moment while the clock and ticket timers continue. **Later** drops that draft and leaves the time available. After a successful send, you’ll see the amount and time under the button.
 
 ![The Clock page shows 1 hour 15 minutes sent to Redmine beneath Send time so far.](./pr-assets/981/clock-sent-so-far.png)
 
 **Before sending**, [check the split and add any missed tickets](./time-allocation.md). Review each issue, the hours, the project’s allowed **Activity**, and the **Comment**. If you assign minutes under **Linked GitHub work**, they count toward that issue’s share and fill in its comment unless you write your own. A ticket without a Redmine issue keeps its share in TimeHuddle.
+
+If Redmine can’t load an issue or its project has no activity available, you can’t send minutes for that issue. Check that you have access and that the project allows time entries. Choose **Later** to close the review without sending. Leave the issue at zero only if that matches the work you did.
+
+![The 30-minute issue is unavailable, so Send is disabled and the shares are still editable.](./pr-assets/983/review/missing-after-desktop.png)
 
 - **Billable.** Choose a status when required. TimeHuddle uses the most recent status it can find on the issue, in the project or on your own entries as a starting point. Redmine exposes the full list of choices only to administrators. Until an administrator previews time, choices may be limited to values visible on recent entries.
 - **Rounding.** Organization owners can set a 5-, 10- or 15-minute step for each server under **Settings → Organization → Ticket IDs**. TimeHuddle rounds each session’s worked total up to that step, subtracts prior sends, then adds the remaining amounts for the day. For example, three consecutive 7-minute tickets in one 21-minute session give you 30 minutes to divide at a 15-minute step.

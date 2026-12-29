@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TimeLogPeriod } from '../../lib/api';
+import { BLOCKED_TEXT } from '../clock/redminePushStrings';
 import { RedmineSendPrompt } from './RedmineSendPrompt';
 import { sessionLogText as text } from './sessionLogStrings';
 import { type LogRef, useSessionLog } from './useSessionLog';
@@ -45,8 +46,8 @@ function period(ref: LogRef): TimeLogPeriod {
       hours: 0.5,
       trackerName: null,
       issueMissing: false,
-      activityId: null,
-      activityName: null,
+      activityId: 9,
+      activityName: 'Development',
       activityReason: 'named',
       activityOptions: [],
       billable: null,
@@ -109,6 +110,46 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
+});
+
+describe('moving time onto an initially empty Redmine issue', () => {
+  it.each([
+    { issueMissing: true, activityId: null, reason: 'issue-unavailable' },
+    { issueMissing: false, activityId: null, reason: 'no-activity' },
+    { issueMissing: false, activityId: 9, reason: null },
+  ])(
+    'checks issue and activity even when the preview said too-short ($reason)',
+    async ({ issueMissing, activityId, reason }) => {
+      const draft = period(day);
+      draft.entries[0].minutes = 0;
+      draft.entries[1].minutes = 60;
+      Object.assign(draft.tickets[0].redmine!, {
+        issueMissing,
+        activityId,
+        blockedReason: 'too-short',
+        hours: 0,
+      });
+      api.forDay.mockResolvedValue(draft);
+      render(<Prompt target={day} />);
+      const send = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Send .*entr/ });
+      await screen.findByRole('button', { name: /^Send 1 entry/ });
+      expect(send().disabled).toBe(false);
+      const edit = (value: string) => {
+        fireEvent.change(time(), { target: { value } });
+        fireEvent.blur(time());
+      };
+      edit('0:15');
+      expect(send().disabled).toBe(Boolean(reason));
+      if (reason) {
+        expect(screen.getByText(BLOCKED_TEXT[reason])).toBeTruthy();
+        fireEvent.click(send());
+        fireEvent.keyDown(time(), { key: 'Enter', ctrlKey: true });
+        expect(api.sendDay).not.toHaveBeenCalled();
+        edit('0:00');
+        expect(send().disabled).toBe(false);
+      }
+    },
+  );
 });
 
 describe('reconciling Redmine sends', () => {
