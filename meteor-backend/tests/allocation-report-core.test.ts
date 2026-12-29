@@ -239,4 +239,37 @@ describe('reviewed allocations in reports', () => {
       { key: issue, allocatedSeconds: 0, localDelta: 0 },
     ]);
   });
+
+  it('leaves a run the older dialog handled out of the log’s coverage', () => {
+    // 30 minutes on one ticket. The dialog sent the first 15 before the log
+    // was saved, and the log shares only the other 15.
+    const handled = { startTime: 0, endTime: 15 * minute, durationSeconds: 900, handledAt: 20 * minute };
+    const own = { startTime: 15 * minute, endTime: 30 * minute, durationSeconds: 900 };
+    const entries = [{ key, minutes: 15 }];
+    const periods = [{ start: 0, end: 30 * minute, entries, log: { entries }, local: true }];
+    const [row] = reportForShift(periods, new Map([[key, [handled, own]]]));
+    expect(row.allocatedSeconds).toBe(1800);
+    expect(row.parts).toMatchObject([
+      { reviewedSeconds: 900, unreviewed: [{ start: 0, end: 15 * minute }] },
+    ]);
+  });
+
+  it('keeps a handled run in a cut that froze before the dialog acted', () => {
+    // The cut was sent at minute 10 and already included the first minutes of
+    // the run. The dialog handled the run at minute 20, so only what came after
+    // the cut is the dialog's.
+    const run = { startTime: 0, endTime: 15 * minute, durationSeconds: 900, handledAt: 20 * minute };
+    const entries = [{ key, minutes: 10 }];
+    const cut = {
+      start: 0,
+      end: 10 * minute,
+      entries,
+      log: { entries, sendStartedAt: 10 * minute },
+    };
+    const [row] = reportForShift([cut], new Map([[key, [run]]]));
+    expect(row.allocatedSeconds).toBe(900);
+    expect(row.parts).toMatchObject([
+      { reviewedSeconds: 600, unreviewed: [{ start: 10 * minute, end: 15 * minute }] },
+    ]);
+  });
 });

@@ -399,6 +399,61 @@ describe('reporting reviewed local time', () => {
     });
   });
 
+  it('keeps a run the older dialog sent beside the time a saved split covers', async () => {
+    const db = await getDb();
+    const issue = '7301';
+    const start = at(7, 0);
+    const end = at(7, 30);
+    const clockEventId = await addSession(start, end);
+    const { insertedId } = await db
+      .collection('workitems')
+      .insertOne({ userId, teamId, source: 'redmine', ticketId: issue, date, createdAt: new Date() });
+    for (const [from, to] of [
+      [at(7, 0), at(7, 15)],
+      [at(7, 15), at(7, 30)],
+    ]) {
+      await db.collection('timers').insertOne({
+        workItemId: insertedId.toHexString(),
+        userId,
+        clockEventId,
+        date,
+        startTime: from,
+        endTime: to,
+        durationSeconds: (to - from) / 1000,
+      });
+    }
+    // The push dialog sent the first run before the session log was saved.
+    const dialogEntry = (Date.now() % 1_000_000_000) + 600_000_000;
+    await db.collection('redmine_time_syncs').insertOne({
+      userId,
+      ticketId: issue,
+      date,
+      redmineTimeEntryId: dialogEntry,
+      syncedSeconds: 900,
+      syncedHours: 0.25,
+      lastAttemptAt: new Date(at(7, 20)),
+    });
+
+    const key = `redmine:${issue}`;
+    const period = await wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
+    expect(period.result.budget).toBe(15);
+    expect(
+      (await wormhole('timeLog.save', { clockEventId, entries: [{ key, minutes: 15 }] }, jwt)).ok,
+    ).toBe(true);
+
+    const sheet = await wormhole<{
+      sessions: {
+        ticketAllocations: { ticketId: string; allocatedSeconds: number }[];
+      }[];
+    }>('clock.timesheet', { userId, startMs: start, endMs: start }, jwt);
+    const allocation = sheet.result.sessions[0].ticketAllocations.find(
+      (each) => each.ticketId === issue,
+    );
+    // 15 minutes the dialog sent, plus the 15 the split covers.
+    expect(allocation?.allocatedSeconds).toBe(1800);
+    await db.collection('redmine_time_syncs').deleteOne({ redmineTimeEntryId: dialogEntry });
+  });
+
   it('replaces parallel timer totals, preserves the raw runs and counts a missed ticket once', async () => {
     const db = await getDb();
     const ids: string[] = [];

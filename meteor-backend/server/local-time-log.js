@@ -4,6 +4,8 @@ import { MongoInternals } from 'meteor/mongo';
 import { legacyDayAllocations, reportForShift } from './allocation-report-core';
 import { isObjectIdHex, rawDb } from './collections';
 import { readableTeamIds } from './permissions';
+import { findRedmineAccount } from './redmine-account';
+import { onDefaultRedmine } from './redmine-client';
 import { HUDDLE, REDMINE, huddleDisplay, refKey } from './ticket-refs';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -43,6 +45,57 @@ async function affectedShifts(db, userId, ticketIds, timedShifts) {
   return [...new Set([...periods, ...days])];
 }
 
+/**
+ * Mark each ended run the older push dialog already handled (sent, or marked
+ * "Never send") with the time of the action that took it: the first one after
+ * the run ended, as `loadPeriod` counts it. A log leaves those runs out of its
+ * split, so a report must not treat them as covered by it. Linked tickets use
+ * the same rule as the log: only on the deployment's own Redmine.
+ */
+async function markDialogHandled(db, userId, timers, keyOf) {
+  const account = await findRedmineAccount(userId).catch(() => null);
+  const linked = Boolean(account && onDefaultRedmine(account));
+  const issueOf = (timer) => {
+    const key = keyOf(timer);
+    if (!key || timer.endTime == null) return null;
+    if (key.startsWith(`${REDMINE}:`)) return key.slice(REDMINE.length + 1);
+    return linked ? (timer.redmineIssueId ?? null) : null;
+  };
+  const days = new Map();
+  for (const timer of timers) {
+    const issue = issueOf(timer);
+    if (issue) days.set(`${issue}|${timer.date}`, { ticketId: String(issue), date: timer.date });
+  }
+  if (!days.size) return;
+  const rows = await db
+    .collection('redmine_time_syncs')
+    .find(
+      {
+        userId,
+        timeLogId: { $exists: false },
+        $and: [
+          { $or: [{ redmineTimeEntryId: { $type: 'number' } }, { discardedAt: { $type: 'date' } }] },
+          { $or: [...days.values()] },
+        ],
+      },
+      { projection: { ticketId: 1, date: 1, lastAttemptAt: 1, discardedAt: 1 } },
+    )
+    .toArray();
+  // A row with no time recorded (from before times were kept) counts as the latest.
+  const actions = new Map();
+  for (const row of rows) {
+    const day = `${row.ticketId}|${row.date}`;
+    const at = (row.discardedAt ?? row.lastAttemptAt)?.getTime() ?? Infinity;
+    actions.set(day, [...(actions.get(day) ?? []), at]);
+  }
+  for (const timer of timers) {
+    const at = (actions.get(`${issueOf(timer)}|${timer.date}`) ?? [])
+      .sort((a, b) => a - b)
+      .find((each) => each >= timer.endTime);
+    if (at !== undefined) timer.handledAt = at;
+  }
+}
+
 async function shiftRuns(db, userId, ids) {
   const timers = await db
     .collection('timers')
@@ -71,6 +124,7 @@ async function shiftRuns(db, userId, ids) {
   const byItem = new Map(
     items.map((item) => [String(item._id), refKey(item.source ?? HUDDLE, item.ticketId)]),
   );
+  await markDialogHandled(db, userId, timers, (timer) => byItem.get(timer.workItemId));
   const byShift = new Map();
   for (const timer of timers) {
     const key = byItem.get(timer.workItemId);

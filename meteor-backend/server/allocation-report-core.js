@@ -84,7 +84,10 @@ function addTimer(row, timer) {
   };
   let cursor = 0;
   // Periods are in cut order, followed by the final split if it was reviewed.
-  for (const { start, end, hasLocal, issues } of row.periods) {
+  for (const { start, end, hasLocal, issues, frozenAt } of row.periods) {
+    // A run the older dialog handled before this period froze isn't the log's
+    // to cover: the log left it out, so it stays as recorded time.
+    if (timer.handledAt != null && timer.handledAt <= (frozenAt ?? Infinity)) continue;
     // Editing clock-out to before a frozen cut leaves no final interval.
     if (end <= start) continue;
     const from = upTo(start);
@@ -147,7 +150,13 @@ export function reportForShift(periods, runs) {
       const saved = original.get(entry.key) ?? entry;
       const key = keyOf(saved);
       const row = report.get(key) ?? { key, localDelta: 0, parts: new Map(), periods: [] };
-      const period = grouped.get(key) ?? { start, end, hasLocal: false, issues: new Set() };
+      const period = grouped.get(key) ?? {
+        start,
+        end,
+        hasLocal: false,
+        issues: new Set(),
+        frozenAt: log.sendStartedAt ?? null,
+      };
       const share = ledger.get(entry.key);
       // Single-destination local saves have no stored issue. Use the timer
       // stamp in that case, preserving explicitly unlinked and manual rows.
