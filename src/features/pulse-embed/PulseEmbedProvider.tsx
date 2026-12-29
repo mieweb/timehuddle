@@ -51,7 +51,7 @@ import {
 } from './clockFlows';
 import { getPulse } from './client';
 import { createGrants } from './grants';
-import { PULSE_HOST_ID, staleNamespaces } from './namespaces';
+import { owedPurges, PULSE_HOST_ID, settlePurge, staleNamespaces } from './namespaces';
 import { createNavigationQueue, type Navigate } from './navigationQueue';
 import { placeData } from './place';
 import { PULSE_EMBED_TEXT } from './pulseEmbedStrings';
@@ -310,6 +310,20 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     return true;
   }, [readUsage]);
 
+  /** Deleted accounts' videos still on this phone (signOut.ts): purged now, each until it goes. */
+  const purgeOwed = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c) return;
+    for (const namespace of owedPurges()) {
+      try {
+        await c.purge({ namespace });
+        settlePurge(namespace);
+      } catch (error) {
+        console.warn('[pulse-embed] owed purge:', error);
+      }
+    }
+  }, []);
+
   /** Once per sign-in, when background work is allowed: purge stale namespaces (§6.4). */
   const purgeStale = useCallback(async (userId: string) => {
     const c = clientRef.current;
@@ -490,10 +504,11 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     }
     setStatus('ready');
     void (async () => {
+      await purgeOwed();
       await drainInbox();
       if (await syncServer()) await purgeStale(accountId);
     })();
-  }, [accountId, drainInbox, syncServer, purgeStale]);
+  }, [accountId, drainInbox, syncServer, purgeStale, purgeOwed]);
 
   // ── Back in the foreground: results that ended meanwhile, and the outbox ──
   useEffect(() => {

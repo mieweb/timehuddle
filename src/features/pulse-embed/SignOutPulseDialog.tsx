@@ -43,6 +43,7 @@ import {
   SIGN_OUT_TEXT,
   subscribePulseSignOutNotice,
 } from './signOut';
+import { namespaceOf, owePurge, settlePurge } from './namespaces';
 import { usePulseEmbed } from './usePulseEmbed';
 
 // ─── The dialog ───────────────────────────────────────────────────────────────
@@ -203,6 +204,8 @@ export interface UsePulseSignOutOptions {
   online?: () => boolean;
   /** How long Sign out waits for a fresh count before it uses the last one. Default 2 s. */
   usageWaitMs?: number;
+  /** How long deleting the account waits for Pulse to start before leaving the purge owed. Default 10 s. */
+  purgeWaitMs?: number;
 }
 
 export interface PulseSignOut {
@@ -220,6 +223,8 @@ interface Asking {
   step: SignOutDialogStep;
   error: string | null;
 }
+
+const PURGE_POLL_MS = 200;
 
 const navigatorOnline = () => (typeof navigator === 'undefined' ? true : navigator.onLine);
 
@@ -246,6 +251,7 @@ export function usePulseSignOut({
   signOut,
   online = navigatorOnline,
   usageWaitMs = 2000,
+  purgeWaitMs = 10_000,
 }: UsePulseSignOutOptions): PulseSignOut {
   const embed = usePulseEmbed();
   const client = embed.status === 'ready' ? embed.client : null;
@@ -270,8 +276,17 @@ export function usePulseSignOut({
   const [asking, setAsking] = useState<Asking | null>(null);
   // Pulse is on this phone but not ready yet (at launch): its videos can't be read.
   const starting = embed.status === 'starting';
-  const live = useRef({ client, shared, starting, knownUnsent, signOut, online, usageWaitMs });
-  live.current = { client, shared, starting, knownUnsent, signOut, online, usageWaitMs };
+  const live = useRef({
+    userId,
+    client,
+    shared,
+    starting,
+    knownUnsent,
+    signOut,
+    online,
+    usageWaitMs,
+  });
+  live.current = { userId, client, shared, starting, knownUnsent, signOut, online, usageWaitMs };
 
   const finish = useCallback(async () => {
     setAsking(null);
@@ -313,16 +328,19 @@ export function usePulseSignOut({
   }, [finish]);
 
   const purgeDeletedAccount = useCallback(async () => {
+    // Pulse may still be starting (at launch): give it a moment.
+    for (let waited = 0; !live.current.client && live.current.starting; waited += PURGE_POLL_MS) {
+      if (waited >= purgeWaitMs) break;
+      await new Promise((resolve) => setTimeout(resolve, PURGE_POLL_MS));
+    }
     const c = live.current.client;
-    const plan = decideSignOut({
-      initiator: 'accountDeleted',
-      available: c !== null,
-      shared: live.current.shared,
-      unsent: null,
-      online: true,
-    });
-    if (plan.kind === 'purge' && c) await deleteUnsent(c);
-  }, []);
+    const uid = live.current.userId;
+    const namespace = uid ? namespaceOf(uid) : null;
+    // Owed until a purge succeeds: the account can't sign in again to do it,
+    // so the next start of Pulse on this phone does (PulseEmbedProvider).
+    if (namespace) owePurge(namespace);
+    if (c && (await deleteUnsent(c, namespace)) && namespace) settlePurge(namespace);
+  }, [purgeWaitMs]);
 
   const onSendNow = useCallback(async () => {
     if (asking?.step === 'starting') {

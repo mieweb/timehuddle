@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { orgApi, type PulseTeamSettings } from '../../lib/api';
 import { SessionProvider, useSession } from '../../lib/useSession';
+import { owedPurges, rememberNamespace } from './namespaces';
 import {
   noteSessionExpired,
   rememberPulseForSignOut,
@@ -474,6 +475,25 @@ describe('usePulseSignOut', () => {
     mount({ status: 'off', client: { purge } as unknown as PulseClient });
     await act(() => api.purgeDeletedAccount());
     expect(purge).not.toHaveBeenCalled();
+  });
+
+  it('deleting the account leaves the purge owed when Pulse refuses it or never starts', async () => {
+    rememberNamespace('u1', 'com.mieweb.timehuddle-u1');
+    const purge = vi.fn().mockRejectedValue(new Error('busy'));
+    mount({ status: 'ready', client: { purge } as unknown as PulseClient });
+    await act(() => api.purgeDeletedAccount());
+    expect(purge).toHaveBeenCalledWith({ namespace: 'com.mieweb.timehuddle-u1' });
+    expect(owedPurges()).toEqual(['com.mieweb.timehuddle-u1']);
+    cleanup();
+
+    localStorage.removeItem('pulse.purgeOwed');
+    render(
+      <PulseEmbedContext.Provider value={{ ...PULSE_EMBED_OFF, status: 'starting' }}>
+        <SignOutButton userId="u1" signOut={signOut} purgeWaitMs={20} />
+      </PulseEmbedContext.Provider>,
+    );
+    await act(() => api.purgeDeletedAccount());
+    expect(owedPurges()).toEqual(['com.mieweb.timehuddle-u1']);
   });
 
   it('a shared phone whose session ends mid-take discards it and says so on the sign-in screen', async () => {

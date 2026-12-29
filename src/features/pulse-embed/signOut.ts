@@ -77,9 +77,8 @@ export const SIGN_OUT_TEXT = {
  * - `user`: the person tapped Sign out (the user menu, Settings);
  * - `programmatic`: the app signed out (a password change, the username gate);
  * - `expiry`: the session ended without this page asking (expired, revoked);
- * - `accountDeleted`: the person deleted their account.
  */
-export type SignOutInitiator = 'user' | 'programmatic' | 'expiry' | 'accountDeleted';
+export type SignOutInitiator = 'user' | 'programmatic' | 'expiry';
 
 export interface SignOutFacts {
   initiator: SignOutInitiator;
@@ -101,17 +100,13 @@ export type SignOutPlan =
   /** Ask first (the dialog). `unsent` is null only on a shared phone whose count couldn't be read. */
   | { kind: 'ask'; variant: 'personal' | 'shared'; unsent: number | null; sendNow: SendNowMode }
   /** Shared phone, session ended: discard an open take and delete the unsent videos. */
-  | { kind: 'discard' }
-  /** Account deleted: purge this account's videos from the phone. */
-  | { kind: 'purge' };
+  | { kind: 'discard' };
 
 export const sendNowMode = (online: boolean): SendNowMode => (online ? 'queue' : 'offline');
 
 export function decideSignOut(facts: SignOutFacts): SignOutPlan {
   if (!facts.available) return { kind: 'signOut' };
   switch (facts.initiator) {
-    case 'accountDeleted':
-      return { kind: 'purge' };
     case 'programmatic':
       return { kind: 'signOut' };
     case 'expiry':
@@ -219,10 +214,13 @@ export async function sendUnsent(client: SendClient): Promise<{ notSent: number 
   return { notSent: plan.stuck + refused.length };
 }
 
-/** Deletes this account's videos from the phone. Resolves whether it did. */
-export async function deleteUnsent(client: Pick<PulseClient, 'purge'>): Promise<boolean> {
+/** Deletes this account's videos (or `namespace`'s) from the phone. Resolves whether it did. */
+export async function deleteUnsent(
+  client: Pick<PulseClient, 'purge'>,
+  namespace?: string | null,
+): Promise<boolean> {
   try {
-    await client.purge();
+    await client.purge(namespace ? { namespace } : undefined);
     return true;
   } catch (error) {
     console.warn('[pulse-embed] purge at sign-out failed:', error);

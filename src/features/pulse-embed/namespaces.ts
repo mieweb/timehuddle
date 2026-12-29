@@ -32,3 +32,51 @@ export function staleNamespaces(
     )
     .map((ns) => ns.namespace);
 }
+
+// ─── A deleted account's videos (owed purges) ─────────────────────────────────
+
+const NAMESPACE_KEY = (userId: string) => `pulse.namespace.${userId}`;
+const OWED_KEY = 'pulse.purgeOwed';
+
+function read<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : (JSON.parse(raw) as T);
+  } catch {
+    return fallback;
+  }
+}
+
+function write(key: string, value: unknown): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage full or off: the purge is tried now only.
+  }
+}
+
+/** The Pulse namespace `setAccount` gave `userId` on this phone, kept for purging it later. */
+export function rememberNamespace(userId: string, namespace: string): void {
+  write(NAMESPACE_KEY(userId), namespace);
+}
+
+export function namespaceOf(userId: string): string | null {
+  return read<string | null>(NAMESPACE_KEY(userId), null);
+}
+
+/** Namespaces of deleted accounts still to purge: each stays until a purge of it succeeds. */
+export function owedPurges(): string[] {
+  const owed = read<unknown>(OWED_KEY, []);
+  return Array.isArray(owed) ? owed.filter((ns): ns is string => typeof ns === 'string') : [];
+}
+
+export function owePurge(namespace: string): void {
+  const owed = owedPurges();
+  if (!owed.includes(namespace)) write(OWED_KEY, [...owed, namespace]);
+}
+
+export function settlePurge(namespace: string): void {
+  const owed = owedPurges().filter((ns) => ns !== namespace);
+  write(OWED_KEY, owed.length ? owed : null);
+}

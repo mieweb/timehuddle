@@ -4,7 +4,7 @@ import { rawDb, isObjectIdHex, isValidId } from './collections';
 import { resolveToken, requireIdentity } from './auth-bridge';
 import { requireProfileAccess } from './profile-access';
 import { artifactIsEvidenceUnderReview } from './timesheet-change-requests';
-import { discardVideo, removeVideoArtifacts } from './pulsevault';
+import { discardVideo, removeVideoArtifacts, removeVideoArtifactsDurably } from './pulsevault';
 // The backend's videoIdOf: a legacy post's full URL counts, whatever its host.
 import { CANONICAL_ITEM, cleanVideoName, listedVideoName, titleRowOf, videoIdOf, videoNamesFor } from './video-names.js';
 import { excludingPostMedia, ownUploadsAmong, uploadIdsOf, uploadPathPatterns, uploadUrlsIn } from './media-library-core.js';
@@ -312,8 +312,9 @@ async function removePulseVideos(db, userId) {
     .collection('mediaitems')
     .find(plan.videoItems, { projection: { _id: 1, videoid: 1, url: 1, thumbnail: 1 } })
     .toArray();
-  // removeVideoArtifacts is best-effort and never throws.
-  for (const videoid of artifactsToRemove(rows, items)) await removeVideoArtifacts(videoid);
+  // Owed before the records that name them go: a failed removal is retried
+  // later (pulsevault.js) rather than leaving the video playable.
+  await removeVideoArtifactsDurably(artifactsToRemove(rows, items));
   for (const item of items) {
     // Only a file under /uploads/media is ours to unlink; a Pulse video's is PulseVault's, removed above.
     unlinkSafe(resolveUploadPath(item.url, '/uploads/media/', MEDIA_DIR));

@@ -490,5 +490,9 @@ describe('account deletion', () => {
     expect(await db.collection('attachments').countDocuments({ addedBy: leaverId, type: 'video' })).toBe(0);
     expect(await db.collection('pulseUploads').countDocuments({ userId: leaverId })).toBe(0);
     expect(await served()).toBe(404);
+    // Removed, so nothing is left owed for the retry (a failure would stay queued).
+    expect(
+      await db.collection('pulseArtifactRemovals').countDocuments({ _id: delivered.result.artifactId as unknown as ObjectId }),
+    ).toBe(0);
   });
 });

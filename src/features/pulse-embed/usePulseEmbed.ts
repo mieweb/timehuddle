@@ -20,6 +20,7 @@ import type {
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
 import { METEOR_API_BASE, type PulseTeamSettings, type PulseUploadTypeInfo } from '../../lib/api';
+import { rememberNamespace } from './namespaces';
 import { closeForSignOut, type Navigate, type NavigationQueue } from './navigationQueue';
 
 // ─── The provider's state ─────────────────────────────────────────────────────
@@ -219,7 +220,10 @@ function sync(): Promise<void> {
     // first (the take is kept), then forgets the account (§5.3).
     if (account === null) await closeForSignOut(b.client, b.queue);
     try {
-      await b.client.setAccount(account);
+      const state = await b.client.setAccount(account);
+      // Kept so this account's videos can still be purged if it is deleted
+      // while Pulse isn't ready (signOut.ts).
+      if (account && state?.namespace) rememberNamespace(account.userId, state.namespace);
       waitingForFlow = false;
       appliedFor.set(b.client, key);
       appliedWithError.delete(b.client);

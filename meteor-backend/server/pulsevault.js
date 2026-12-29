@@ -158,10 +158,55 @@ export async function removeVideoArtifacts(videoid) {
   try {
     for await (const related of storage.listRelated(videoid)) await storage.remove(related.artifactId);
     await storage.remove(videoid);
+    return true;
   } catch (err) {
     console.error(`[pulsevault] removing video ${videoid} failed:`, err);
+    return false;
   }
 }
+
+/**
+ * Videos that must go even though nothing points at them any more (a deleted
+ * account's): written before their records are, and kept until removal
+ * succeeds, so a failure is retried rather than leaving the video playable.
+ */
+const artifactRemovals = () => rawDb().collection('pulseArtifactRemovals');
+
+/** Remove each of `videoids`, keeping any that fails for {@link retryArtifactRemovals}. */
+export async function removeVideoArtifactsDurably(videoids) {
+  if (!videoids.length) return;
+  const queuedAt = new Date();
+  await artifactRemovals().bulkWrite(
+    videoids.map((_id) => ({
+      updateOne: { filter: { _id }, update: { $setOnInsert: { queuedAt } }, upsert: true },
+    })),
+  );
+  for (const videoid of videoids) {
+    if (await removeVideoArtifacts(videoid)) await artifactRemovals().deleteOne({ _id: videoid });
+  }
+}
+
+/** Try again every removal still owed; says how many went. */
+export async function retryArtifactRemovals() {
+  let removed = 0;
+  for (const { _id } of await artifactRemovals().find({}, { projection: { _id: 1 } }).limit(500).toArray()) {
+    if (await removeVideoArtifacts(_id)) {
+      await artifactRemovals().deleteOne({ _id });
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+const ARTIFACT_REMOVAL_RETRY_MS = 60 * 60 * 1000;
+Meteor.startup(() => {
+  const retry = () =>
+    retryArtifactRemovals()
+      .then((n) => n && console.log(`[pulsevault] removed ${n} owed video(s)`))
+      .catch((err) => console.error('[pulsevault] retrying owed removals failed:', err));
+  void retry();
+  Meteor.setInterval(retry, ARTIFACT_REMOVAL_RETRY_MS);
+});
 
 /**
  * Take back a video `userId` uploaded but didn't send (removed from a

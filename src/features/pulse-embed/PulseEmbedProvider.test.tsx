@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PulseUploadTypesList } from '../../lib/api';
 import { useHuddleRefreshRequests } from '../../lib/huddleRefresh';
 import { RouterProvider, useRouter } from '../../ui/router';
+import { namespaceOf, owePurge, owedPurges } from './namespaces';
 import { pulsePlace } from './place';
 import { cssColorToHex, PulseEmbedProvider, pulseConfigureOptions } from './PulseEmbedProvider';
 import {
@@ -196,6 +197,21 @@ describe('PulseEmbedProvider', () => {
     expect(methods(fake)).not.toContain('setAccount');
     expect(methods(fake)).not.toContain('listDrafts');
     expect(status()).toBe('starting');
+  });
+
+  it("purges a deleted account's videos it still owes, at the next start, and forgets the debt", async () => {
+    localStorage.clear();
+    owePurge('com.mieweb.timehuddle-gone');
+    const fake = fakePulse();
+    void setPulseAccount('u1');
+    mount(fake.client);
+    await vi.waitFor(() => expect(owedPurges()).toEqual([]));
+    expect(fake.calls).toContainEqual({
+      method: 'purge',
+      args: { namespace: 'com.mieweb.timehuddle-gone' },
+    });
+    // setAccount's namespace is remembered, for a later deletion of this account.
+    expect(namespaceOf('u1')).toEqual(expect.any(String));
   });
 
   it('a kept take says "Saved to Unsent videos" with View, which opens the Media page', async () => {

@@ -92,18 +92,6 @@ describe('decideSignOut', () => {
       { initiator: 'expiry', shared: true, online: false },
       { kind: 'discard' },
     ],
-    // Deleting the account purges.
-    ['account deleted', { initiator: 'accountDeleted' }, { kind: 'purge' }],
-    [
-      'account deleted, nothing unsent',
-      { initiator: 'accountDeleted', unsent: 0 },
-      { kind: 'purge' },
-    ],
-    [
-      'account deleted, shared phone',
-      { initiator: 'accountDeleted', shared: true },
-      { kind: 'purge' },
-    ],
     // Without Pulse on this phone every sign-out is as it was.
     ['no Pulse, user', { available: false }, signOut],
     ['no Pulse, user, shared phone', { available: false, shared: true }, signOut],
@@ -112,7 +100,6 @@ describe('decideSignOut', () => {
       { available: false, initiator: 'expiry', shared: true },
       signOut,
     ],
-    ['no Pulse, account deleted', { available: false, initiator: 'accountDeleted' }, signOut],
   ])('%s', (_, over, plan) => {
     expect(decideSignOut(facts(over))).toEqual(plan);
   });
