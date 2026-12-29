@@ -519,7 +519,7 @@ and choosing **Export → Send** produced one playable post in that standup.
 <img src="images/pulse-embed/huddle-post.png" width="210" alt="One video in the new standup above the ribbon and Pulse app shortcut" />
 <img src="images/pulse-embed/huddle-playback.png" width="210" alt="Video playing three seconds into the ten-second post" />
 
-The shared [capture ribbon API](https://github.com/mieweb/ui/blob/d4f2e26c567a7f5c1ad97b4cbd4633eabab7d6ec/README.md#put-record-video-on-a-capture-ribbon)
+The shared [capture ribbon API](https://github.com/mieweb/ui/blob/e539e6b24c56671d21d545c874cbb4098cfc61d4/README.md#put-record-video-on-a-capture-ribbon)
 supplies the action. `useHuddlePulseCapture` passes it through
 `composerProps.captureRibbon.extraCaptures`. TimeHuddle owns the selected conversation,
 permission prompt, PulseKit session and delivery. Changing conversations or losing write
