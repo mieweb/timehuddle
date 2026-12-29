@@ -216,7 +216,7 @@ describe('timeLog.save', () => {
     expect(saved.ok).toBe(true);
     const period = (await wormhole<Period>('timeLog.forPeriod', { clockEventId: ended }, jwt))
       .result;
-    expect(period.entries).toEqual(entries);
+    expect(period.entries).toEqual(entries.map((entry) => ({ ...entry, redmineIssueId: null })));
     expect(period.savedAt).toBe(saved.result.savedAt);
     const logs = (await getDb()).collection('timelogs');
     const key = { userId, clockEventId: ended, cutAt: null };
@@ -343,6 +343,60 @@ describe('reporting reviewed local time', () => {
     expect(reopened.result.entries).toMatchObject([{ key: original, minutes: 60 }]);
     expect((await save(moved)).ok).toBe(true);
     expect(await list(tickets)).toEqual({ totals: { [moved]: 3600 } });
+  });
+
+  it('keeps the issue of a saved single-destination ticket after its timer moves away', async () => {
+    const db = await getDb();
+    const tickets: { source: string; ticketId: string }[] = [];
+    for (const title of ['Linked once', 'Never linked', 'Timer moves here']) {
+      const { insertedId } = await db.collection('tickets').insertOne({ teamId, title });
+      tickets.push({ source: 'huddle', ticketId: insertedId.toHexString() });
+    }
+    const [linked, plain, target] = tickets;
+    const start = at(5, 0);
+    const end = at(6, 0);
+    const clockEventId = await addSession(start, end);
+    const linkedTimer = await addTimer(clockEventId, linked.ticketId, start, at(5, 30));
+    await addTimer(clockEventId, plain.ticketId, at(5, 30), end);
+    await db
+      .collection('timers')
+      .updateOne({ clockEventId, startTime: start }, { $set: { redmineIssueId: '101' } });
+    const entries = [linked, plain].map(({ ticketId }) => ({
+      key: `huddle:${ticketId}`,
+      minutes: 30,
+      github: [],
+    }));
+    expect((await wormhole('timeLog.save', { clockEventId, entries }, jwt)).ok).toBe(true);
+
+    // Each saved row names the issue it went to, or null when unlinked, so that
+    // later changes to the timers cannot decide where the minutes belong.
+    const row = await db.collection('timelogs').findOne({ userId, clockEventId, cutAt: null });
+    expect(row?.entries).toMatchObject([
+      { key: entries[0].key, redmineIssueId: '101' },
+      { key: entries[1].key, redmineIssueId: null },
+    ]);
+
+    const move = await wormhole(
+      'timers.updateEntry',
+      { entryId: linkedTimer, ticketId: target.ticketId },
+      jwt,
+    );
+    expect(move.ok).toBe(true);
+    const sheet = await wormhole<{
+      sessions: {
+        ticketAllocations: {
+          ticketId: string;
+          parts: { redmineIssueId: string | null; reviewedSeconds: number }[];
+        }[];
+      }[];
+    }>('clock.timesheet', { userId, startMs: start, endMs: start }, jwt);
+    const original = sheet.result.sessions[0].ticketAllocations.find(
+      (each) => each.ticketId === linked.ticketId,
+    );
+    expect(original?.parts.find((part) => part.reviewedSeconds > 0)).toMatchObject({
+      redmineIssueId: '101',
+      reviewedSeconds: 1800,
+    });
   });
 
   it('replaces parallel timer totals, preserves the raw runs and counts a missed ticket once', async () => {

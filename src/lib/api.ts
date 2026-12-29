@@ -3530,7 +3530,7 @@ export interface TimeLogEntry {
   key: string;
   /** Present only for a ticket the user added without a timer. Rechecked at save/send. */
   manual?: { date: string; issueId: string | null };
-  /** The destination reviewed when the same ticket was relinked. */
+  /** The destination reviewed when the ticket was relinked; else the issue the server recorded when the split was saved (null if unlinked). */
   redmineIssueId?: string | null;
   minutes: number;
   github: { url: string; minutes: number }[];

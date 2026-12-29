@@ -418,6 +418,17 @@ export async function loadPeriod(
 const destinationFields = (ticket) =>
   ticket?.baseKey ? { baseKey: ticket.baseKey, redmineIssueId: ticket.redmineIssueId } : {};
 
+/**
+ * What a saved split records of a ticket's destination. A relinked ticket names
+ * its issue (above). Any other worked ticket records the issue its timers had,
+ * or null when unlinked, so reports still find the minutes after those timers
+ * move to another ticket. A direct Redmine ticket and a manual row carry theirs.
+ */
+const savedDestination = (ticket) =>
+  !ticket || ticket.baseKey || ticket.manual || ticket.key.startsWith(`${REDMINE}:`)
+    ? destinationFields(ticket)
+    : { redmineIssueId: ticket.redmineIssueId ?? null };
+
 /** The entries to show: as saved, else the budget split evenly. */
 function entriesOf(row, worked, even) {
   if (row?.entries) return row.entries;
@@ -610,7 +621,7 @@ function cleanEntries(entries, eligible) {
   const byKey = new Map(eligible.map((ticket) => [ticket.key, ticket]));
   return entries.map((entry) => ({
     key: entry.key,
-    ...destinationFields(byKey.get(entry.key)),
+    ...savedDestination(byKey.get(entry.key)),
     minutes: entry.minutes,
     ...(entry.manual && { manual: { date: entry.manual.date, issueId: entry.manual.issueId } }),
     github: (entry.github ?? []).map((item) => ({ url: item.url, minutes: item.minutes })),
