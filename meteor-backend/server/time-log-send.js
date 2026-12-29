@@ -78,11 +78,17 @@ const clearAttempt = (collection, log, share) =>
 
 /**
  * Looks in Redmine for the entry an earlier attempt may have created: the
- * caller's own entry on that issue and day with the hours and comment that were
- * posted, created since the attempt began and not already in the ledger.
+ * caller's own entry on exactly that issue and day (a lookup by issue also
+ * returns its subtasks') with the hours and comment that were posted, created
+ * since the attempt began and not already in the ledger.
+ *
+ * It only ever answers when it can prove it. Anything unclear holds the share
+ * back instead of posting again or recording an entry that may not be ours.
  * @returns {Promise<object|null>} the one entry that matches, null when Redmine
- *   has none, or `{reason}` when that can't be settled: Redmine couldn't be
- *   asked (`send-check-failed`) or several entries match (`send-unconfirmed`)
+ *   has none, or `{reason}` when that can't be settled: Redmine couldn't give a
+ *   complete, readable list (`send-check-failed`), or an entry can't be told
+ *   from this attempt's: several match, or one has no creation time
+ *   (`send-unconfirmed`)
  */
 async function findLostEntry(userId, account, row, attempt) {
   let entries;
@@ -91,25 +97,30 @@ async function findLostEntry(userId, account, row, attempt) {
   } catch {
     return { reason: 'send-check-failed' };
   }
-  const since = attempt.at - CLOCK_SKEW_MS;
-  const matching = entries.filter((entry) => {
-    const created = Date.parse(entry?.created_on);
-    return (
-      entry?.id != null &&
+  const same = entries.filter(
+    (entry) =>
+      Number(entry.issue.id) === Number(row.ticketId) &&
+      entry.spent_on === row.date &&
       hoursAgree(attempt.hours, Number(entry.hours)) &&
-      (entry.comments ?? '') === attempt.comment &&
-      (Number.isNaN(created) || created >= since)
-    );
-  });
-  if (!matching.length) return null;
-  const known = await RedmineTimeSyncs.find(
-    { userId, redmineTimeEntryId: { $in: matching.map((entry) => entry.id) } },
-    { fields: { redmineTimeEntryId: 1 } },
-  ).fetchAsync();
+      (entry.comments ?? '') === attempt.comment,
+  );
+  const known = same.length
+    ? await RedmineTimeSyncs.find(
+        { userId, redmineTimeEntryId: { $in: same.map((entry) => entry.id) } },
+        { fields: { redmineTimeEntryId: 1 } },
+      ).fetchAsync()
+    : [];
   const recorded = new Set(known.map((each) => each.redmineTimeEntryId));
-  const unrecorded = matching.filter((entry) => !recorded.has(entry.id));
-  if (unrecorded.length === 1) return unrecorded[0];
-  return unrecorded.length ? { reason: 'send-unconfirmed' } : null;
+  const unrecorded = same
+    .filter((entry) => !recorded.has(entry.id))
+    .map((entry) => ({ entry, at: Date.parse(entry.created_on) }));
+  // An entry that can't be shown to be newer than the attempt can't be told
+  // from an older one with the same hours.
+  if (unrecorded.some(({ at }) => Number.isNaN(at))) return { reason: 'send-unconfirmed' };
+  const since = attempt.at - CLOCK_SKEW_MS;
+  const after = unrecorded.filter(({ at }) => at >= since);
+  if (after.length === 1) return after[0].entry;
+  return after.length ? { reason: 'send-unconfirmed' } : null;
 }
 
 /**

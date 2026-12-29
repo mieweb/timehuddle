@@ -62,7 +62,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
   /** Issues whose entry is created but whose reply never arrives, or whose request never does. */
   const losingReply = new Set<number>();
   const losingRequest = new Set<number>();
-  let lookupFails = false;
+  /** How the stand-in answers a lookup of one issue's entries. */
+  let lookup: 'ok' | 'failing' | 'malformed' | 'incomplete' = 'ok';
+  /** Subtask issues by parent: Redmine's issue filter includes their entries. */
+  const subtasks = new Map<number, number[]>();
   type Stored = {
     id: number;
     issue: { id: number };
@@ -115,12 +118,23 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
           // Only a lookup of one issue's entries sees what was stored.
           const issue = Number(url.searchParams.get('issue_id'));
           if (!issue) return json(200, { time_entries: [] });
-          if (lookupFails) return json(500, {});
+          if (lookup === 'failing') return json(500, {});
+          if (lookup === 'malformed') return json(200, { time_entries: 'none' });
           const day = url.searchParams.get('spent_on');
+          const limit = Number(url.searchParams.get('limit') ?? 25);
+          const offset = Number(url.searchParams.get('offset') ?? 0);
+          if (lookup === 'incomplete') {
+            return json(200, { time_entries: [], total_count: 500, limit, offset });
+          }
+          const issues = [issue, ...(subtasks.get(issue) ?? [])];
+          const matching = stored
+            .filter((each) => issues.includes(each.issue.id) && (!day || each.spent_on === day))
+            .sort((a, b) => b.id - a.id);
           return json(200, {
-            time_entries: stored.filter(
-              (each) => each.issue.id === issue && (!day || each.spent_on === day),
-            ),
+            time_entries: matching.slice(offset, offset + limit),
+            total_count: matching.length,
+            limit,
+            offset,
           });
         }
         const singleIssue = url.pathname.match(/^\/issues\/(\d+)\.json$/);
@@ -273,7 +287,8 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     stored.length = 0;
     losingReply.clear();
     losingRequest.clear();
-    lookupFails = false;
+    lookup = 'ok';
+    subtasks.clear();
     beforeIssueReply = undefined;
     refusing.clear();
     refusingDates.clear();
@@ -494,16 +509,84 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       await attempt();
       losingReply.clear();
 
-      lookupFails = true;
+      lookup = 'failing';
       const blocked = await attempt();
       expect(blocked.result.results[0]).toMatchObject({ ok: false, reason: 'send-check-failed' });
       expect(blocked.result.sentToRedmineAt).toBeNull();
       expect(created).toHaveLength(1);
 
-      lookupFails = false;
+      lookup = 'ok';
       const retry = await attempt();
       expect(created).toHaveLength(1);
       expect(retry.result.results[0]).toMatchObject({ ok: true, entryId: stored[0].id });
+    });
+
+    it.each(['malformed', 'incomplete'] as const)(
+      'holds a retry back when the lookup answer is %s',
+      async (answer) => {
+        const attempt = await sendHour('period', 1405);
+        losingReply.add(1405);
+        await attempt();
+        losingReply.clear();
+
+        lookup = answer;
+        const blocked = await attempt();
+        expect(blocked.result.results[0]).toMatchObject({ ok: false, reason: 'send-check-failed' });
+        expect(created).toHaveLength(1);
+        expect(await ledger({ ticketId: '1405' })).toHaveLength(0);
+      },
+    );
+
+    it('finds the entry when it is on a later page of the lookup', async () => {
+      const attempt = await sendHour('period', 1406);
+      losingReply.add(1406);
+      await attempt();
+      losingReply.clear();
+      const lost = stored[0];
+      // 120 newer entries, none of them ours, push the lost one to the second page.
+      for (let i = 1; i <= 120; i++) {
+        stored.push({ ...lost, id: lost.id + i, hours: 0.25, comments: 'Other' });
+      }
+
+      const retry = await attempt();
+      expect(created).toHaveLength(1);
+      expect(retry.result.results[0]).toMatchObject({ ok: true, entryId: lost.id });
+    });
+
+    it('holds a retry back when a matching entry has no creation time', async () => {
+      const attempt = await sendHour('period', 1408);
+      losingReply.add(1408);
+      await attempt();
+      losingReply.clear();
+      stored[0].created_on = '';
+
+      const blocked = await attempt();
+      expect(blocked.result.results[0]).toMatchObject({ ok: false, reason: 'send-unconfirmed' });
+      expect(created).toHaveLength(1);
+      expect(await ledger({ ticketId: '1408' })).toHaveLength(0);
+    });
+
+    it('does not take a subtask’s entry for the parent’s', async () => {
+      const attempt = await sendHour('period', 14070);
+      // The request never reached Redmine, but a subtask has an entry that looks the same.
+      losingRequest.add(14070);
+      await attempt();
+      losingRequest.clear();
+      subtasks.set(14070, [14071]);
+      const child = {
+        id: lastEntryId + 5_000,
+        issue: { id: 14071 },
+        spent_on: date,
+        hours: 1,
+        comments: 'Logged by TimeHuddle',
+        created_on: new Date().toISOString(),
+      };
+      stored.push(child);
+
+      const retry = await attempt();
+      expect(created.map((row) => row.issue_id)).toEqual([14070]);
+      expect(retry.result.results[0]).toMatchObject({ ok: true });
+      expect(retry.result.results[0].entryId).not.toBe(child.id);
     });
 
     it('does not guess between several matching entries', async () => {

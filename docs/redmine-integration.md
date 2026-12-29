@@ -104,7 +104,7 @@ If Redmine can’t load an issue or its project has no activity available, you c
 
 If the connection drops, TimeHuddle checks whether the send started. Choose **Check send status** if it still can’t tell. This check sends no time. If the send never started, you can keep editing. If only some entries went through, the original amounts and saved GitHub links stay in place for the retry. **Finish send** closes a log that already has all its receipts. Check any unconfirmed entries in Redmine. If you switch Redmine servers, reconnect to the original server to finish a partial send. The same issue number can mean different things on different servers.
 
-If TimeHuddle sent an entry but never heard back, the next send looks in Redmine for it before sending again. It records an entry it finds and sends nothing twice. If TimeHuddle can’t ask Redmine, or finds more than one entry that could be it, that entry waits. Check Redmine, delete any extra copy, then send again.
+If TimeHuddle sent an entry but never heard back, the next send looks in Redmine for it before sending again. It records an entry it finds and sends nothing twice. If TimeHuddle can’t get a complete answer from Redmine, or can’t tell for sure which entry is yours, that entry waits. Check Redmine, delete any extra copy, then send again.
 
 ![The split is read-only while the result is unknown. Check send status checks for receipts.](./pr-assets/983/review/network-after-desktop.png)
 

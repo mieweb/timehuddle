@@ -43,7 +43,7 @@ const FAILURE_TEXT: Record<string, string> = {
   'send-check-failed':
     'Not sent again: TimeHuddle could not check whether Redmine already has this entry. Try again once Redmine is reachable',
   'send-unconfirmed':
-    'Not sent again: Redmine has more than one entry that could be this one. Delete any extra copy in Redmine, then send again',
+    'Not sent again: Redmine has an entry that could be this one, and TimeHuddle cannot tell for sure. Check Redmine, delete any extra copy, then send again',
   'hours-mismatch': 'Redmine stored different hours than we sent',
   'no-entry-id': 'Redmine did not return an entry id',
   unconfirmed: 'Sent, but Redmine did not let us confirm it',
