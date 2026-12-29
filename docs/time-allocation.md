@@ -24,6 +24,8 @@ If the session log fails to load after clock-out, check your connection and choo
 
 Each session starts with an equal split. If you worked two hours, ran A’s timer for 90 minutes and B’s for 10 minutes, and worked 20 minutes without a timer, the starting estimate is **1:00 each**. You decide how much of those two hours belongs to each ticket.
 
+The starting split is the same whether or not your organization runs several timers at once. When timers can’t overlap, their lengths are accurate, but they still don’t set the shares. After a session of 3 hours 5 minutes with 3 hours on A and 5 minutes on B, each ticket starts at about **1:33**. Type `3:00` for A and B takes the remaining time. TimeHuddle never assumes the equal split is right: check it before you save or send.
+
 ![The recovered two-hour session shows one hour on each ticket, with editable durations and a Save time log button.](./pr-assets/983/review/session-recovered-desktop.png)
 
 Redmine’s day view adds each ticket’s shares across unsent sessions with Redmine work. For example, an hour shared between A and B followed by a separate 30-minute session on A gives **1:00 for A and 0:30 for B**.
