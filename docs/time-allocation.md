@@ -1,0 +1,54 @@
+# How to split your time across tickets
+
+After clock-out, open **Clock** to review your time. With Redmine, you can also choose **Send time so far** during a shift. Your clock and timers keep running while you review the time up to that point.
+
+**You’re always responsible for the accuracy of your time log.** When you multitask, use the timers as reminders and estimate how much attention each ticket took. A build running in the background may need only a few minutes of your time.
+
+## Check the time available
+
+Each session runs from clock-in to clock-out. TimeHuddle subtracts meal breaks and includes work without a ticket timer. Two timers running together for an hour still leave one hour to divide.
+
+Without Redmine, you divide the worked time in whole minutes. If your organization rounds Redmine time, TimeHuddle rounds up each session’s running total and subtracts earlier sends.
+
+For example, with 15-minute rounding, sending after **1:05** of work uses **1:15**. If you clock out after **2:05** of work, the rounded total is **2:15**. That leaves **1:00** to divide.
+
+## Adjust the split
+
+Each session starts with an equal split. If you worked two hours, ran A’s timer for 90 minutes and B’s for 10 minutes, and worked 20 minutes without a timer, the starting estimate is **1:00 each**. You decide how much of those two hours belongs to each ticket.
+
+Redmine’s day view adds each ticket’s shares across unsent sessions with Redmine work. For example, an hour shared between A and B followed by a separate 30-minute session on A gives **1:00 for A and 0:30 for B**.
+
+- Drag a slider or type a duration such as `0:30` or `30m`. Press Enter or leave the field to apply it. The other shares adjust to keep the total unchanged.
+- **Split evenly** divides the total across the visible tickets when the log includes a manually added ticket. Otherwise it restores the original per-session split.
+
+## Add a missed ticket
+
+Use **Add missed ticket** to search by title, ticket ID or link. Choose a ticket you have permission to use. On the Clock page, you can do this for today’s latest completed session even if you ran no timers.
+
+![The Clock page offers Add missed ticket for a two-hour session with no timers.](./pr-assets/983/untimed-github-desktop.png)
+
+Suppose you only ran the timer for **Update the clock page**, but spent half an hour reviewing release notes during a build. Search for “release” and select **Review the release notes**.
+
+![The search lists two matching tickets and shows their team and ticket numbers.](./pr-assets/983/search-github-desktop.png)
+
+The first ticket in an empty log gets all the available time. Each additional ticket starts at zero. Enter **0:30** for the review. The other ticket drops to **1:30**. **Remove** takes a manually added ticket out of the split and redistributes its minutes. These edits leave your clock history, timers and Huddle posts unchanged.
+
+![The two-hour total stays fixed. The review has 30 minutes and a Remove button, while the first ticket has 90 minutes.](./pr-assets/983/after-github-desktop.png)
+
+## Save or send
+
+**GitHub and other work without Redmine.** Choose **Save time log** on the **Log your session’s time** card. Look for **Saved at**. You can revise the split and save again. It stays in TimeHuddle.
+
+![Saved at 11:05 AM confirms the corrected split was saved in TimeHuddle.](./pr-assets/983/saved-github-desktop.png)
+
+**Redmine.** If you added the session’s first Redmine issue on the Clock card, choose **Review for Redmine**. This opens a review of that session alone. You still need to confirm the send.
+
+![Review for Redmine is available after adding the first issue to a session with no timers.](./pr-assets/983/untimed-added-redmine-desktop.png)
+
+Check the day, issues, hours, activity, Billable status and comments before you choose **Send**. Only shares assigned to Redmine issues go to Redmine. Choose **Later** to close without sending. You can reopen a waiting day from **Send work entries to Redmine** on the Clock page.
+
+A missed ticket uses the date of the day you’re reviewing. In a single session, it uses the earliest timer date in the period, or the local date the period began if no timer ran.
+
+![The Redmine review shows two entries totaling two hours, with Later and Send actions.](./pr-assets/983/after-redmine-desktop.png)
+
+The first send locks the split, even if Redmine rejects an entry. Review any warnings before retrying. Make corrections to submitted entries in Redmine. See [Sending time to Redmine](./redmine-integration.md#6-send-your-time-to-redmine) for details.

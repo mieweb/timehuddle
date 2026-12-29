@@ -63,7 +63,8 @@ A **period** is the stretch of a session logged in one go: from the session's st
   - Example: send at noon after 3h 5m → 3:15 sent. Clock out at 8h 5m → 8:15 − 3:15 = **5:00** to share.
 - Worked time = span minus deducted (≥ 20-minute) breaks, in whole minutes.
 - Header (prompt or card): "Dec 21 · 12:00 PM–4:47 PM · 4h 17m worked", then the rounding line: "Session so far: 8h 5m worked, rounded up to 8:15 (15-minute steps). 4:00 already sent, so 4:15 is left to share." Earlier sends are listed ("4:00 sent to Redmine at 12:00 PM").
-- Tickets: those whose timers ran in the period, in the order first worked, each with its own timer time in the period for reference.
+- Start with tickets whose timers ran in the period, in the order first worked. Include worked time without a timer in the total. The user can add permitted tickets they missed, even if no timer ran. Adding a ticket creates no timer or Huddle post.
+- The split helps people estimate how they divided their attention while multitasking. Each person remains responsible for checking and correcting their own time. See [How to split your time across tickets](./time-allocation.md).
 - Progress bar ("6:30 of 8:15 logged"), and the **split bar**: neutral segments with "RM-4512 · 33%" inside; hover or focus shows the full name, share and time.
 - **Equal split** by default; **sliders** keep the total at the budget (raising one lowers the others in proportion, whole minutes, 5-minute steps); **typed times** (`1:30`, `1.5`, `90m`, `1h 30m`, `2h`) apply on Enter or blur and rebalance the same way; **Split evenly** resets.
 - Validation: "Enter a time like 1:30"; "The tickets add up to 1:15 more than the session." Send/Save stay disabled while anything is invalid.
@@ -99,7 +100,7 @@ The **Send time to Redmine** prompt keeps what it has today (title, `RedmineEntr
 ### 8. Data Model and API
 
 - **Timers:** shape unchanged; several open timers per user become valid when the org allows it. Each keeps its `huddlePostId`.
-- **New `timelogs` collection,** one row per period: `{ userId, clockEventId, teamId, cutAt, entries: [{ key, minutes, github: [{ url, minutes }] }], savedAt, sentToRedmineAt }`. `cutAt` is the period's end (`null` for the clock-out period until the session ends). Unique on `userId` + `clockEventId` + `cutAt`. Titles, budgets, percentages and timer totals are computed at read time.
+- **New `timelogs` collection,** one row per period: `{ userId, clockEventId, teamId, cutAt, entries: [{ key, minutes, manual?: { date, issueId }, github: [{ url, minutes }] }], savedAt, sentToRedmineAt }`. `cutAt` is the period's end (`null` for the clock-out period until the session ends). Unique on `userId` + `clockEventId` + `cutAt`. Titles, budgets, percentages and timer totals are computed at read time.
 - **Ledger:** `redmine-time-sync` rows gain `timeLogId`; minutes already sent from a session are summed from them.
 - **Methods** (exposed over the Wormhole REST bridge): `timeLog.forPeriod({ clockEventId, cutAt? })`, `timeLog.cut()` (server stamps `cutAt`), `timeLog.save({ id, entries })`, `timeLog.send({ id, entries: [{ key, activityId, billableValue?, comment }] })`, `timeLog.cancelCut({ id })`.
 - **The server re-checks** every save and send: the period is closed, only tickets worked in it, whole non-negative minutes, sum ≤ budget, GitHub items ≤ their ticket, not already sent.
@@ -180,6 +181,7 @@ Order: 1 → 2 → 3 → 4 deliver per-session logging to everyone; 5 → 6 add 
 - [ ] Day totals, Work week, usage and timesheets count overlapping timer time once.
 - [ ] Three starts at different times post three "Working on …" updates in time order; discarding a short stint removes its post.
 - [ ] A break pauses all timers; Resume restarts them all, each with its own post.
+- [ ] A two-hour session with one timer can be corrected to 90 minutes on that ticket and 30 minutes on a missed ticket. No timer or Huddle post is added.
 - [ ] After clock-out the prompt (Redmine) or card (GitHub) shares the period's budget equally across its tickets.
 - [ ] Sliders and typed times rebalance the other tickets so the total equals the budget; Split evenly restores the equal split.
 - [ ] Hovering or focusing a split-bar segment shows the ticket's name, percentage and time; segments have no per-ticket colours.
