@@ -40,6 +40,10 @@ const FAILURE_TEXT: Record<string, string> = {
   'no-log-time-permission': 'Your Redmine role is missing “Log spent time”',
   'rejected-by-redmine': 'Redmine rejected the entry',
   unreachable: 'Could not reach Redmine',
+  'send-check-failed':
+    'Not sent again: TimeHuddle could not check whether Redmine already has this entry. Try again once Redmine is reachable',
+  'send-unconfirmed':
+    'Not sent again: Redmine has more than one entry that could be this one. Delete any extra copy in Redmine, then send again',
   'hours-mismatch': 'Redmine stored different hours than we sent',
   'no-entry-id': 'Redmine did not return an entry id',
   unconfirmed: 'Sent, but Redmine did not let us confirm it',

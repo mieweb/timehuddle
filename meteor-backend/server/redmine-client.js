@@ -433,6 +433,23 @@ export async function listTimeEntryIssueIds(account, { from, timeoutMs } = {}) {
 }
 
 /**
+ * The caller's own time entries on one issue and day, as Redmine stores them.
+ * A session send reads them to tell whether an entry whose answer was lost was
+ * created. Throws when Redmine can't be asked, which the caller must not take
+ * for "there are none".
+ */
+export async function listIssueDayTimeEntries(account, { issueId, spentOn }) {
+  const params = new URLSearchParams({
+    issue_id: String(issueId),
+    spent_on: spentOn,
+    user_id: 'me',
+    limit: '100',
+  });
+  const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
+  return Array.isArray(data?.time_entries) ? data.time_entries : [];
+}
+
+/**
  * The Billable field on the newest time entry matching `params` (`issue_id`,
  * `project_id` or `user_id`), or null when every entry of that scope was read
  * and none has it. Each entry is reduced to that one field as it arrives; see

@@ -59,6 +59,19 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
   const created: Created[] = [];
   /** Issues the stand-in refuses entries on, as Redmine refuses a bad one. */
   const refusing = new Set<number>();
+  /** Issues whose entry is created but whose reply never arrives, or whose request never does. */
+  const losingReply = new Set<number>();
+  const losingRequest = new Set<number>();
+  let lookupFails = false;
+  type Stored = {
+    id: number;
+    issue: { id: number };
+    spent_on: string;
+    hours: number;
+    comments?: string;
+    created_on: string;
+  };
+  const stored: Stored[] = [];
   let beforeIssueReply: (() => Promise<void>) | undefined;
   const refusingDates = new Set<string>();
   let lastEntryId = (Date.now() % 1_000_000_000) + 500_000_000;
@@ -78,9 +91,19 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
           const entry = JSON.parse(raw).time_entry as Created;
           if (refusing.has(entry.issue_id) || refusingDates.has(entry.spent_on))
             return json(422, { errors: ['Refused'] });
+          if (losingRequest.has(entry.issue_id)) return req.socket.destroy();
           created.push(entry);
           const id = ++lastEntryId;
           hoursById.set(id, entry.hours);
+          stored.push({
+            id,
+            issue: { id: entry.issue_id },
+            spent_on: entry.spent_on,
+            hours: entry.hours,
+            comments: entry.comments,
+            created_on: new Date().toISOString(),
+          });
+          if (losingReply.has(entry.issue_id)) return req.socket.destroy();
           return json(201, { time_entry: { id, hours: entry.hours } });
         }
         const readBack = url.pathname.match(/^\/time_entries\/(\d+)\.json$/);
@@ -88,7 +111,18 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
           const id = Number(readBack[1]);
           return json(200, { time_entry: { id, hours: hoursById.get(id) } });
         }
-        if (url.pathname === '/time_entries.json') return json(200, { time_entries: [] });
+        if (url.pathname === '/time_entries.json') {
+          // Only a lookup of one issue's entries sees what was stored.
+          const issue = Number(url.searchParams.get('issue_id'));
+          if (!issue) return json(200, { time_entries: [] });
+          if (lookupFails) return json(500, {});
+          const day = url.searchParams.get('spent_on');
+          return json(200, {
+            time_entries: stored.filter(
+              (each) => each.issue.id === issue && (!day || each.spent_on === day),
+            ),
+          });
+        }
         const singleIssue = url.pathname.match(/^\/issues\/(\d+)\.json$/);
         if (singleIssue) {
           const id = singleIssue[1];
@@ -236,6 +270,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
   // without sharing it (or outstanding days and ledger rows) across scenarios.
   beforeEach(async () => {
     created.length = 0;
+    stored.length = 0;
+    losingReply.clear();
+    losingRequest.clear();
+    lookupFails = false;
     beforeIssueReply = undefined;
     refusing.clear();
     refusingDates.clear();
@@ -407,6 +445,79 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       await rows[0].deleteOne({ userId, ...period });
       await rows[1].deleteOne({ userId, ...shown });
     }
+  });
+
+  describe('when Redmine’s answer to a send is lost', () => {
+    /** One hour on one issue, sent as a period or as its day. */
+    async function sendHour(kind: 'period' | 'day', issue: number) {
+      const id = await session(at(9, 0), at(10, 0), [[`redmine:${issue}`, at(9, 0), at(10, 0)]]);
+      const entries = [{ key: `redmine:${issue}`, minutes: 60 }];
+      const shown = { clockEventIds: [id], budget: 60 };
+      return () => (kind === 'day' ? sendDay(date, entries, [], shown) : send(id, entries));
+    }
+
+    it.each(['period', 'day'] as const)(
+      'finds the entry a lost reply left in Redmine instead of sending a %s again',
+      async (kind) => {
+        const attempt = await sendHour(kind, 1401);
+        losingReply.add(1401);
+        const first = await attempt();
+        expect(first.result.sentToRedmineAt).toBeNull();
+        expect(first.result.results[0]).toMatchObject({ ok: false, reason: 'unreachable' });
+        expect(created).toHaveLength(1);
+
+        losingReply.clear();
+        const retry = await attempt();
+        expect(created).toHaveLength(1);
+        expect(retry.result.results[0]).toMatchObject({ ok: true, entryId: stored[0].id });
+        expect(retry.result.sentToRedmineAt).toEqual(expect.any(Number));
+        expect(await ledger({ ticketId: '1401' })).toHaveLength(1);
+      },
+    );
+
+    it('sends again when Redmine never received the first request', async () => {
+      const attempt = await sendHour('period', 1402);
+      losingRequest.add(1402);
+      const first = await attempt();
+      expect(first.result.results[0]).toMatchObject({ ok: false, reason: 'unreachable' });
+      expect(created).toHaveLength(0);
+
+      losingRequest.clear();
+      const retry = await attempt();
+      expect(created).toHaveLength(1);
+      expect(retry.result.results[0]).toMatchObject({ ok: true });
+    });
+
+    it('holds a retry back until Redmine can say whether the entry exists', async () => {
+      const attempt = await sendHour('period', 1403);
+      losingReply.add(1403);
+      await attempt();
+      losingReply.clear();
+
+      lookupFails = true;
+      const blocked = await attempt();
+      expect(blocked.result.results[0]).toMatchObject({ ok: false, reason: 'send-check-failed' });
+      expect(blocked.result.sentToRedmineAt).toBeNull();
+      expect(created).toHaveLength(1);
+
+      lookupFails = false;
+      const retry = await attempt();
+      expect(created).toHaveLength(1);
+      expect(retry.result.results[0]).toMatchObject({ ok: true, entryId: stored[0].id });
+    });
+
+    it('does not guess between several matching entries', async () => {
+      const attempt = await sendHour('period', 1404);
+      losingReply.add(1404);
+      await attempt();
+      losingReply.clear();
+      stored.push({ ...stored[0], id: stored[0].id + 1_000 });
+
+      const blocked = await attempt();
+      expect(blocked.result.results[0]).toMatchObject({ ok: false, reason: 'send-unconfirmed' });
+      expect(created).toHaveLength(1);
+      expect(await ledger({ ticketId: '1404' })).toHaveLength(0);
+    });
   });
 
   it('sends one entry per Redmine ticket, records it, and leaves nothing for the push dialog', async () => {

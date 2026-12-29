@@ -29,10 +29,13 @@ import {
   requireComment,
   requireShownBillable,
   sendRow,
+  settleCreated,
   withPushLock,
 } from './redmine';
 import { requireRedmineAccount } from './redmine-account';
 import { bustUserCaches } from './redmine-cache';
+import { listIssueDayTimeEntries } from './redmine-client';
+import { hoursAgree, PUSH_COMMENT } from './redmine-time-entries';
 import {
   checkLocalSplit,
   coverZeroShares,
@@ -50,6 +53,78 @@ import { datedGithubComments, shareKey } from './time-log-core';
 
 /** Why an entry can't go from a log: the push dialog already handled its time. */
 const HANDLED_BY_DIALOG = new Set(['sent-from-panel', 'discarded-from-panel']);
+
+/**
+ * Outcomes that leave it unknown whether Redmine created the entry: the answer
+ * was lost, or came back without an id. Anything else is a refusal or success.
+ */
+const UNKNOWN_OUTCOME = new Set(['unreachable', 'no-entry-id']);
+
+/** How far Redmine's clock may differ from ours when matching a lost entry. */
+const CLOCK_SKEW_MS = 10 * 60_000;
+
+/**
+ * What a share's send is about to post, kept on the log before the request is
+ * made. If the answer never comes back, the next send reads it to look for the
+ * entry in Redmine before posting again, even after a restart.
+ */
+async function recordAttempt(collection, log, attempt) {
+  await collection.updateOne({ _id: log._id }, { $pull: { attempts: { share: attempt.share } } });
+  await collection.updateOne({ _id: log._id }, { $push: { attempts: attempt } });
+}
+
+const clearAttempt = (collection, log, share) =>
+  collection.updateOne({ _id: log._id }, { $pull: { attempts: { share } } });
+
+/**
+ * Looks in Redmine for the entry an earlier attempt may have created: the
+ * caller's own entry on that issue and day with the hours and comment that were
+ * posted, created since the attempt began and not already in the ledger.
+ * @returns {Promise<object|null>} the one entry that matches, null when Redmine
+ *   has none, or `{reason}` when that can't be settled: Redmine couldn't be
+ *   asked (`send-check-failed`) or several entries match (`send-unconfirmed`)
+ */
+async function findLostEntry(userId, account, row, attempt) {
+  let entries;
+  try {
+    entries = await listIssueDayTimeEntries(account, { issueId: row.ticketId, spentOn: row.date });
+  } catch {
+    return { reason: 'send-check-failed' };
+  }
+  const since = attempt.at - CLOCK_SKEW_MS;
+  const matching = entries.filter((entry) => {
+    const created = Date.parse(entry?.created_on);
+    return (
+      entry?.id != null &&
+      hoursAgree(attempt.hours, Number(entry.hours)) &&
+      (entry.comments ?? '') === attempt.comment &&
+      (Number.isNaN(created) || created >= since)
+    );
+  });
+  if (!matching.length) return null;
+  const known = await RedmineTimeSyncs.find(
+    { userId, redmineTimeEntryId: { $in: matching.map((entry) => entry.id) } },
+    { fields: { redmineTimeEntryId: 1 } },
+  ).fetchAsync();
+  const recorded = new Set(known.map((each) => each.redmineTimeEntryId));
+  const unrecorded = matching.filter((entry) => !recorded.has(entry.id));
+  if (unrecorded.length === 1) return unrecorded[0];
+  return unrecorded.length ? { reason: 'send-unconfirmed' } : null;
+}
+
+/**
+ * Settles a share whose earlier send ended without an answer, before anything
+ * is posted again: records the entry Redmine kept, or holds the share back when
+ * that can't be told. Null when Redmine has no such entry, so it can be sent.
+ */
+async function settleEarlierAttempt(userId, account, stillHeld, row, attempt, ledger) {
+  const found = await findLostEntry(userId, account, row, attempt);
+  if (found === null) return null;
+  const failure = { ticketId: row.ticketId, date: row.date, ok: false };
+  if (found.reason) return { ...failure, reason: found.reason };
+  if (!(await stillHeld())) return { ...failure, reason: 'push-interrupted' };
+  return settleCreated(userId, account, row, found, ledger);
+}
 
 /** What the user confirmed for each ticket, by key, checked before anything is sent. */
 function requireChoices(sends) {
@@ -122,7 +197,7 @@ async function handledOutsideLog(userId, since, rows) {
  * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
  *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
  */
-async function sendLog(userId, account, stillHeld, { log, worked, choices, localOnly }) {
+async function sendLog(userId, account, stillHeld, { log, worked, choices, localOnly, collection }) {
   const timeLogId = log._id.toHexString();
   // As frozen at the first send; a log frozen before shares were kept works them out.
   const shares = log.shares ?? datedShares(account, worked, log.entries);
@@ -165,14 +240,35 @@ async function sendLog(userId, account, stillHeld, { log, worked, choices, local
       continue;
     }
     const choice = choices.get(share.key) ?? { comment: '' };
+    const comment = comments.get(share) ?? choice.comment;
+    const ledger = { timeLogId, ticketKey: share.baseKey ?? share.key, coverage: share.coverage };
+    const id = shareKey(share);
+    // An earlier send of this share may have reached Redmine without an answer
+    // coming back. Look there before posting it again.
+    const earlier = log.attempts?.find((each) => each.share === id);
+    if (earlier) {
+      const settled = await settleEarlierAttempt(userId, account, stillHeld, row, earlier, ledger);
+      if (settled) {
+        if (settled.entryId != null) await clearAttempt(collection, log, id);
+        results.push({ key: share.key, ...settled });
+        continue;
+      }
+    }
+    await recordAttempt(collection, log, {
+      share: id,
+      at: Date.now(),
+      hours: row.hours,
+      comment: comment || PUSH_COMMENT,
+    });
     const outcome = await sendRow(
       userId,
       account,
       row,
       stillHeld,
-      { ...choice, comment: comments.get(share) ?? choice.comment },
-      { timeLogId, ticketKey: share.baseKey ?? share.key, coverage: share.coverage },
+      { ...choice, comment },
+      ledger,
     );
+    if (!UNKNOWN_OUTCOME.has(outcome.reason)) await clearAttempt(collection, log, id);
     results.push({ key: share.key, ...outcome });
   }
 
@@ -221,6 +317,7 @@ Meteor.methods({
         worked: period.worked,
         choices,
         localOnly,
+        collection: timeLogs(),
       });
       if (sentToRedmineAt) {
         await timeLogs().updateOne({ _id: log._id }, { $set: { sentToRedmineAt } });
@@ -276,6 +373,7 @@ Meteor.methods({
         worked: day.worked,
         choices,
         localOnly,
+        collection: timeLogDays(),
       });
       if (sentToRedmineAt) {
         await timeLogDays().updateOne({ _id: log._id }, { $set: { sentToRedmineAt } });

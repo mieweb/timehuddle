@@ -817,13 +817,25 @@ async function pushOneEntry(userId, account, row, activityId, comment, customFie
         : err?.status === 422
           ? 'rejected-by-redmine'
           : 'unreachable';
-    // Nothing was created, so nothing is recorded: the time stays unsent and
-    // is offered again on the next push. A 422 carries Redmine's own validation
+    // A refusal (403, 422) created nothing, so nothing is recorded: the time
+    // stays unsent and is offered again on the next push. `unreachable` is not
+    // that certain: Redmine may have created the entry before the answer was
+    // lost. A session send keeps an attempt for it and looks in Redmine before
+    // sending again (`time-log-send.js`). A 422 carries Redmine's own validation
     // messages ("Activity is not included in the list"), which say what to fix.
     const detail = reason === 'rejected-by-redmine' && err?.errors?.length ? err.errors : undefined;
     return { ...base, ok: false, reason, ...(detail ? { detail } : {}) };
   }
 
+  return settleCreated(userId, account, row, created, ledger);
+}
+
+/**
+ * Record an entry Redmine created, then read it back to check what it stored.
+ * Shared by a fresh write and by an entry found after its answer was lost.
+ */
+export async function settleCreated(userId, account, row, created, ledger) {
+  const base = { ticketId: row.ticketId, date: row.date, hours: row.hours };
   const entryId = created?.id ?? null;
   if (entryId == null) {
     return { ...base, ok: false, reason: 'no-entry-id' };
