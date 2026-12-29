@@ -68,7 +68,13 @@ Check the date at the top of the review. In this example, December 28 was sent f
 
 ![The Clock page shows 1 hour 15 minutes sent to Redmine beneath Send time so far.](./pr-assets/981/clock-sent-so-far.png)
 
-If only some entries went through, choose **Send again** beside that attempt. If the review doesn’t open, check your connection and choose **Send again** once more. Opening the review sends no time.
+If the review fails to load, choose **Try again**. TimeHuddle keeps the original cutoff. For example, retrying at 11:15 AM still opens the review through 11 AM. The next 15 minutes remain available for a later review. **Later** dismisses the new draft without sending anything.
+
+![A warning identifies the 11 AM cutoff and offers Later and Try again.](./pr-assets/983/review/newcut-after-mobile.png)
+
+![After retrying, the review still covers the two hours from 9 AM to 11 AM.](./pr-assets/983/review/newcut-recovered-desktop.png)
+
+If only some entries went through, choose **Send again** beside that attempt. If the review doesn’t open, check your connection and choose **Try again**. Opening the review sends no time.
 
 ![The Clock page offers Send again beside the unfinished 11 AM send.](./pr-assets/983/review/cut-retry-mobile.png)
 

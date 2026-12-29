@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TimeLogPeriod } from '../../lib/api';
 import { BLOCKED_TEXT } from '../clock/redminePushStrings';
+import { ticketTimerText } from '../timers/ticketTimerStrings';
 import { RedmineSendPrompt } from './RedmineSendPrompt';
 import { SendTimeSoFar } from './SendTimeSoFar';
 import { sessionLogText as text } from './sessionLogStrings';
@@ -11,6 +12,8 @@ import { type LogRef, useSessionLog } from './useSessionLog';
 const { api, toast, done } = vi.hoisted(() => ({
   api: {
     forPeriod: vi.fn(),
+    cut: vi.fn(),
+    cancelCut: vi.fn(),
     sends: vi.fn(),
     forDay: vi.fn(),
     send: vi.fn(),
@@ -116,6 +119,83 @@ afterEach(() => {
 });
 
 describe('Send time so far', () => {
+  beforeEach(() => {
+    api.sends.mockResolvedValue({ sends: [] });
+    api.cut.mockResolvedValue({ cutAt: cut.cutAt });
+    api.cancelCut.mockResolvedValue({ cancelled: true });
+  });
+
+  it('keeps the original cutoff while loading and across repeated preview failures', async () => {
+    let fail!: (error: Error) => void;
+    api.forPeriod
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+      .mockRejectedValueOnce(new Error('still offline'));
+    render(<SendTimeSoFar clockEventId={cut.clockEventId} onBreak={false} />);
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: text.sendSoFar });
+    fireEvent.click(start);
+    await waitFor(() => expect(api.forPeriod).toHaveBeenCalledWith(cut));
+    expect(start.disabled).toBe(true);
+    fireEvent.click(start);
+    await act(async () => fail(new Error('offline')));
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        text.cutLoadFailed(cut.cutAt),
+      );
+      expect(start.disabled).toBe(true);
+      fireEvent.click(start);
+      fireEvent.click(screen.getByRole('button', { name: text.retryCutLabel(cut.cutAt) }));
+    }
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: text.retryCutLabel(cut.cutAt) })).toBeNull();
+    expect(api.cut.mock.calls).toEqual([[cut.clockEventId]]);
+    expect(api.forPeriod.mock.calls).toEqual([[cut], [cut], [cut]]);
+    expect(api.cancelCut).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it('offers Later to drop a failed draft before starting a new review', async () => {
+    const later = { ...cut, cutAt: 2000 };
+    api.sends.mockResolvedValue({
+      sends: [{ ...cut, cutAt: 0, sentAt: 0, minutes: 15, unfinished: true }],
+    });
+    api.cut.mockResolvedValueOnce(cut).mockResolvedValueOnce(later);
+    api.forPeriod.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(period(later));
+    render(<SendTimeSoFar clockEventId={cut.clockEventId} onBreak={false} />);
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: text.sendSoFar });
+    const previous = { name: text.retrySendLabel(0) };
+    await screen.findByRole('button', previous);
+    fireEvent.click(start);
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', previous)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: ticketTimerText.redmineSendLater }));
+    expect(api.cancelCut.mock.calls).toEqual([[cut.clockEventId, cut.cutAt]]);
+    expect(screen.getByRole('button', previous)).toBeTruthy();
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(api.forPeriod.mock.calls).toEqual([[cut], [later]]);
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unfinished send available after Later on a failed preview', async () => {
+    api.sends.mockResolvedValue({
+      sends: [{ ...cut, sentAt: 2, minutes: 60, unfinished: true }],
+    });
+    api.forPeriod.mockRejectedValueOnce(new Error('offline'));
+    render(<SendTimeSoFar clockEventId={cut.clockEventId} onBreak={false} />);
+    const earlier = { name: text.retrySendLabel(2) };
+    fireEvent.click(await screen.findByRole('button', earlier));
+    fireEvent.click(await screen.findByRole('button', { name: ticketTimerText.redmineSendLater }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', earlier));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(api.forPeriod.mock.calls).toEqual([[cut], [cut]]);
+    expect(api.cancelCut).not.toHaveBeenCalled();
+    expect(api.cut).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
   it('retries a failed preview of the same cut, but leaves pending and open reviews alone', async () => {
     api.sends.mockResolvedValue({
       sends: [{ ...cut, sentAt: 2, minutes: 60, unfinished: true }],

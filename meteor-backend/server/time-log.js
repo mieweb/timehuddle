@@ -12,6 +12,8 @@
  *                    `redmineIssueId`. Tickets added without a timer carry
  *                    `manual: { date, issueId }`.
  *   savedAt          when the entries were last saved
+ *   localReview      { issueIds } for a complete, locally approved split,
+ *                    null for a draft or send. No Redmine receipts are created.
  *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
  *                    entries are frozen from then, and a cut sent is where the
  *                    session's next period starts
@@ -670,6 +672,29 @@ export async function writeEntries(
   }
   const sending = fields.sendStartedAt != null;
   const eligible = await eligibleTickets(userId, period, entries, { tz, sending });
+  // Record what this save means while we know which destinations were
+  // available. Connecting or disconnecting later must not reclassify it.
+  const local =
+    !sending &&
+    period.cutAt == null &&
+    (!period.account || !eligible.some((ticket) => redmineIssueOf(ticket, period.account))) &&
+    entries.reduce((sum, entry) => sum + entry.minutes, 0) === period.budget;
+  const savedEntries = cleanEntries(entries, eligible);
+  let localReview = null;
+  if (local) {
+    const included = new Set(entries.map((entry) => entry.key));
+    const issueIds = new Set();
+    for (const ticket of eligible) {
+      const issue = ticket.redmineIssueId ?? redmineIssueOf(ticket, period.account);
+      if (issue) issueIds.add(issue);
+      // Omitted direct issues receive zero. Do not infer this from every
+      // timer on the shift, since an older push may already cover some.
+      if (ticket.key.startsWith(REDMINE + ':') && !included.has(ticket.key)) {
+        savedEntries.push({ key: ticket.key, minutes: 0, github: [] });
+      }
+    }
+    localReview = { issueIds: [...issueIds] };
+  }
   const frozen = sending
     ? {
         redmineBaseUrl: destinationOf(period.account),
@@ -692,7 +717,8 @@ export async function writeEntries(
         { ...key, sendStartedAt: null },
         {
           $set: {
-            entries: cleanEntries(entries, eligible),
+            entries: savedEntries,
+            localReview,
             teamId: period.session.teamId,
             ...fields,
             ...frozen,

@@ -5,11 +5,12 @@
  * Closing the prompt without sending drops the cut. The session's earlier sends
  * are listed under the button, and one that didn't finish can be sent again.
  */
-import { Button, Text, useToast } from '@mieweb/ui';
+import { Alert, AlertDescription, Button, ButtonGroup, Text, useToast } from '@mieweb/ui';
 import React, { useEffect, useState } from 'react';
 
 import { timeLogApi, type TimeLogPeriod } from '../../lib/api';
 import { useRedmineStatus } from '../../lib/useRedmineStatus';
+import { ticketTimerText } from '../timers/ticketTimerStrings';
 import { RedmineSendPrompt } from './RedmineSendPrompt';
 import { EarlierSends, type RetrySend } from './SessionLogParts';
 import { sessionLogText as text } from './sessionLogStrings';
@@ -41,6 +42,9 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
 
   if (!connected) return null;
 
+  // A new cut replaces any unsent draft. Keep this one selected until the
+  // user reviews it or chooses Later, even if its preview cannot load.
+  const draft = cutAt != null && !sends.some((send) => send.cutAt === cutAt);
   const start = async () => {
     setStarting(true);
     try {
@@ -60,8 +64,7 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
 
   const done = (sent: boolean) => {
     // A new cut closed unsent is dropped; one whose send started stays to retry.
-    const started = sends.some((send) => send.cutAt === cutAt);
-    if (!sent && !started && cutAt != null) {
+    if (!sent && draft && !log.locked) {
       void timeLogApi.cancelCut(clockEventId, cutAt).catch(() => {});
     }
     setCutAt(null);
@@ -75,8 +78,8 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
           variant="outline"
           size="sm"
           onClick={() => void start()}
-          isLoading={starting}
-          disabled={onBreak}
+          isLoading={starting || (draft && !log.period && !log.loadFailed)}
+          disabled={onBreak || cutAt != null}
         >
           {text.sendSoFar}
         </Button>
@@ -86,7 +89,22 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
           </Text>
         )}
       </div>
-      <EarlierSends sends={sends} onRetry={retry} />
+      {cutAt != null && log.loadFailed && (
+        <Alert variant="warning">
+          <AlertDescription>
+            {text.cutLoadFailed(cutAt)} {draft && text.cutLaterHint}
+          </AlertDescription>
+          <ButtonGroup className="mt-2">
+            <Button variant="outline" size="sm" onClick={() => done(false)}>
+              {ticketTimerText.redmineSendLater}
+            </Button>
+            <Button size="sm" aria-label={text.retryCutLabel(cutAt)} onClick={log.reload}>
+              {text.retrySession}
+            </Button>
+          </ButtonGroup>
+        </Alert>
+      )}
+      <EarlierSends sends={sends} onRetry={starting || draft ? undefined : retry} />
       {cutAt != null && log.period && <RedmineSendPrompt log={log} onDone={done} />}
     </div>
   );

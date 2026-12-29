@@ -93,6 +93,9 @@ export const sessionLogText = {
   sendSoFar: 'Send time so far',
   sendSoFarOnBreak: 'Resume from your break to send time so far',
   sendSoFarFailed: 'Couldn’t start sending time so far.',
+  cutLoadFailed: (cutAt: number) => `Couldn’t load the time log up to ${clock(cutAt)}.`,
+  cutLaterHint: 'Choose Later to review this time with the rest of your shift.',
+  retryCutLabel: (cutAt: number) => `Try again to load the time log up to ${clock(cutAt)}`,
   overnight: 'For overnight work, Redmine gets a separate entry for each date with allocated time.',
   datedMinutes: (date: string, minutes: number, sent: boolean) =>
     `${dayText(date)} · ${formatHmm(minutes)}${sent ? ' · Sent' : ''}`,

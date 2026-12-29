@@ -86,7 +86,7 @@ import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
 import { HUDDLE, refKey } from './ticket-refs';
 import { redmineTicketDaysFor } from './timer-core';
-import { localSendAdjustment } from './local-time-log';
+import { localIssueAllocations, localSendAdjustment } from './local-time-log';
 
 /**
  * Count this call against `limiter` (see rate-limit.js), or refuse it with
@@ -390,24 +390,27 @@ function* sentSessionShares(ledger) {
  * `issueIds` are returned.
  */
 export async function roundedIssueSeconds(userId, issueIds) {
+  if (!issueIds.length) return new Map();
   const account = await findRedmineAccount(userId);
-  if (!account || !issueIds.length) return new Map();
   const wanted = new Set(issueIds.map(String));
-  const totals = (
-    await redmineTicketDaysFor(userId, { includeLinked: onDefaultRedmine(account) })
-  ).filter((total) => wanted.has(String(total.ticketId)));
-  const [steps, ledger] = await Promise.all([
-    roundingStepsFor(totals, account),
+  const includeLinked = !account || onDefaultRedmine(account);
+  // Disconnected users still own their approved allocations and receipts.
+  // Only unreviewed time takes the current account's rounding.
+  const [days, { reviewed, coverage }, ledger] = await Promise.all([
+    redmineTicketDaysFor(userId, { includeLinked }),
+    localIssueAllocations(userId, wanted, includeLinked),
     pushLedgerFor(userId),
   ]);
-  const byIssue = new Map();
+  const totals = days.filter((total) => wanted.has(String(total.ticketId)));
+  const steps = account ? await roundingStepsFor(totals, account) : new Map();
+  const byIssue = reviewed;
   const timedDays = new Set();
   for (const total of totals) {
     const key = ticketDayKey(total.ticketId, total.date);
     timedDays.add(key);
     const held = ledger.get(key);
     const seconds = loggedDaySeconds(
-      total.seconds,
+      Math.max(0, total.seconds - (coverage.get(key) ?? 0)),
       held?.discardedSeconds ?? 0,
       steps.get(key),
       held && sessionsHeld(held.sessions),

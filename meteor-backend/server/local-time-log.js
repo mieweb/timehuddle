@@ -4,7 +4,7 @@ import { MongoInternals } from 'meteor/mongo';
 import { legacyDayAllocations, reportForShift } from './allocation-report-core';
 import { isObjectIdHex, rawDb } from './collections';
 import { readableTeamIds } from './permissions';
-import { HUDDLE, huddleDisplay, refKey } from './ticket-refs';
+import { HUDDLE, REDMINE, huddleDisplay, refKey } from './ticket-refs';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 const objectIds = (ids) => [...new Set(ids)].filter(isObjectIdHex).map((id) => new ObjectId(id));
@@ -86,7 +86,7 @@ async function shiftRuns(db, userId, ids) {
 
 /** A day replaces only the final periods of its sessions. Each earlier
  * frozen cut retains its own split, including while a retry is pending. */
-async function reviewedShifts(db, userId, ids) {
+async function reviewedShifts(db, userId, ids, { localOnly = false } = {}) {
   if (!ids.length) return new Map();
   const days = await db
     .collection('timelogdays')
@@ -112,7 +112,7 @@ async function reviewedShifts(db, userId, ids) {
         savedAt: { $ne: null },
         $or: [{ cutAt: null }, { sendStartedAt: { $ne: null } }],
       },
-      { projection: { ...projected, clockEventId: 1, cutAt: 1, sendStartedAt: 1 } },
+      { projection: { ...projected, clockEventId: 1, cutAt: 1, sendStartedAt: 1, localReview: 1 } },
     )
     .sort({ cutAt: 1 })
     .toArray();
@@ -141,9 +141,12 @@ async function reviewedShifts(db, userId, ids) {
   }
   for (const row of periods) {
     if (row.cutAt != null || byDay.has(row.clockEventId)) continue;
-    // A draft with Redmine issues has not been approved yet.
-    if (row.sendStartedAt == null && row.entries.some((e) => !e.key.startsWith(HUDDLE + ':')))
-      continue;
+    // Only legacy saves lack an explicit decision. Preserve their old rule.
+    const approved =
+      row.localReview === undefined
+        ? row.entries.every((e) => e.key.startsWith(HUDDLE + ':'))
+        : row.localReview != null;
+    if (row.sendStartedAt == null && !approved) continue;
     append(
       row.clockEventId,
       row,
@@ -161,9 +164,41 @@ async function reviewedShifts(db, userId, ids) {
   const reports = new Map();
   for (const id of ids) {
     if (!ranges.has(id)) continue;
-    reports.set(id, reportForShift(ranges.get(id), runs.get(id) ?? new Map()));
+    // Compute the final period's start from earlier cuts first. Their own
+    // minutes are already accounted for in the Redmine ledger.
+    const periods = localOnly ? ranges.get(id).filter((p) => p.local) : ranges.get(id);
+    if (periods.length) reports.set(id, reportForShift(periods, runs.get(id) ?? new Map()));
   }
   return reports;
+}
+
+/** For issue totals only. Never turn a local review into a push receipt. */
+export async function localIssueAllocations(userId, wanted, includeLinked) {
+  const db = rawDb();
+  const ids = await db.collection('timelogs').distinct('clockEventId', {
+    userId,
+    cutAt: null,
+    sendStartedAt: null,
+    'localReview.issueIds': { $in: [...wanted] },
+  });
+  const reviewed = new Map();
+  const coverage = new Map();
+  const shifts = await reviewedShifts(db, userId, ids, { localOnly: true });
+  for (const rows of shifts.values()) {
+    for (const { key, parts, localCoverage } of rows) {
+      const [source, id] = key.split(':');
+      if (source !== REDMINE && !includeLinked) continue;
+      for (const part of parts) {
+        const issue = source === REDMINE ? id : part.redmineIssueId;
+        if (wanted.has(issue))
+          reviewed.set(issue, (reviewed.get(issue) ?? 0) + part.reviewedSeconds);
+      }
+      for (const [day, seconds] of localCoverage ?? []) {
+        coverage.set(day, (coverage.get(day) ?? 0) + seconds);
+      }
+    }
+  }
+  return { reviewed, coverage };
 }
 
 /** Include covered seconds even if the locally reviewed time equals the timer. */

@@ -96,8 +96,9 @@ function addTimer(row, timer) {
       row.localDelta -= seconds;
       // A local save has no Redmine receipt. Keep its raw coverage on the
       // original work-item date so reconnecting cannot round it a second time.
-      if (timer.redmineIssueId && seconds > 0) {
-        const day = ticketDayKey(timer.redmineIssueId, timer.date);
+      const issue = row.key.startsWith('redmine:') ? row.key.slice(8) : timer.redmineIssueId;
+      if (issue && seconds > 0) {
+        const day = ticketDayKey(issue, timer.date);
         row.localCoverage ??= new Map();
         row.localCoverage.set(day, (row.localCoverage.get(day) ?? 0) + seconds);
       }

@@ -1372,6 +1372,76 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       },
     );
 
+    it.each(['period', 'day'])(
+      'reports a local split with a direct issue until a %s send replaces it',
+      async (kind) => {
+        const issue = 'redmine:1141';
+        const clockEventId = await session(at(9, 0), at(10, 0), [
+          [issue, at(9, 0), at(9, 30)],
+          [HUDDLE_TICKET, at(9, 30), at(10, 0)],
+        ]);
+        const split = (minutes: number) => [
+          { key: issue, minutes },
+          { key: HUDDLE_TICKET, minutes: 60 - minutes },
+        ];
+        const save = (entries: unknown[]) =>
+          wormhole('timeLog.save', { clockEventId, entries }, jwt);
+        const check = async (minutes: number) => {
+          expect(await allocations(at(9, 0), at(10, 0))).toEqual({
+            [clockEventId]: { [issue]: minutes * 60, [HUDDLE_TICKET]: (60 - minutes) * 60 },
+          });
+          await expectLogged(HUDDLE_TICKET, 60 - minutes);
+          await expectLogged(issue, minutes);
+        };
+
+        // A draft intended for Redmine does not become a local approval on disconnect.
+        expect((await save(split(5))).ok).toBe(true);
+        expect((await wormhole('redmine.disconnect', {}, jwt)).ok).toBe(true);
+        await expectLogged(HUDDLE_TICKET, 30);
+        await expectLogged(issue, 30);
+        expect((await save(split(15))).ok).toBe(true);
+        await check(15);
+
+        expect((await wormhole('redmine.connect', { apiKey: 'not-a-real-key' }, jwt)).ok).toBe(
+          true,
+        );
+        await check(15);
+        expect(await ledger({})).toEqual([]);
+        expect(created).toHaveLength(0);
+        const sent =
+          kind === 'day' ? await sendDay(date, split(20)) : await send(clockEventId, split(20));
+        expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+        await check(20);
+        expect(created).toHaveLength(1);
+        expect((await wormhole('redmine.disconnect', {}, jwt)).ok).toBe(true);
+        await check(20);
+      },
+    );
+
+    it('keeps omitted issues at zero only for a complete local approval', async () => {
+      const issue = 'redmine:1142';
+      const clockEventId = await session(at(9, 0), at(10, 0), [
+        [issue, at(9, 0), at(9, 30)],
+        [HUDDLE_TICKET, at(9, 30), at(10, 0)],
+      ]);
+      const save = (minutes: number) =>
+        wormhole('timeLog.save', { clockEventId, entries: [{ key: HUDDLE_TICKET, minutes }] }, jwt);
+      expect((await wormhole('redmine.disconnect', {}, jwt)).ok).toBe(true);
+      expect((await save(60)).ok).toBe(true);
+      await expectLogged(issue, 0);
+      await expectLogged(HUDDLE_TICKET, 60);
+      expect((await save(10)).ok).toBe(true);
+      await expectLogged(issue, 30);
+      await expectLogged(HUDDLE_TICKET, 30);
+      expect((await save(60)).ok).toBe(true);
+      expect((await wormhole('redmine.connect', { apiKey: 'not-a-real-key' }, jwt)).ok).toBe(true);
+      await expectLogged(issue, 0);
+      // A Redmine draft is still a draft when the direct row was omitted.
+      expect((await save(60)).ok).toBe(true);
+      await expectLogged(issue, 30);
+      await expectLogged(HUDDLE_TICKET, 30);
+    });
+
     it('rounds only unreviewed linked time after reconnecting to Redmine', async () => {
       const db = await getDb();
       const { insertedId } = await db.collection('organizations').insertOne({
@@ -1401,6 +1471,7 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         const connected = await wormhole('redmine.connect', { apiKey: 'not-a-real-key' }, jwt);
         expect(connected.result).toMatchObject({ connected: true });
         await expectLogged(HUDDLE_TICKET, 10);
+        await expectLogged('redmine:1139', 10);
         expect(await allocations(at(8, 0), at(8, 10))).toEqual({
           [clockEventId]: { [HUDDLE_TICKET]: 600 },
         });
@@ -1409,9 +1480,11 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
         // run with a session receipt adds only its approved minutes.
         await timed(9, 7);
         await expectLogged(HUDDLE_TICKET, 25);
+        await expectLogged('redmine:1139', 25);
         const sent = await send(await timed(10, 15), [{ key: HUDDLE_TICKET, minutes: 15 }]);
         expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
         await expectLogged(HUDDLE_TICKET, 40);
+        await expectLogged('redmine:1139', 40);
       } finally {
         await db.collection('organizations').deleteOne({ _id: insertedId });
       }

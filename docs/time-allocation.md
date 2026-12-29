@@ -67,6 +67,10 @@ To check a saved split, expand the shift in your timesheet. The ticket totals us
 
 ![The expanded timesheet shows the 45 and 15 minutes allocated, with each one-hour timer underneath.](./pr-assets/983/review/sheet-after-desktop.png)
 
+If you disconnect Redmine before saving, the local split can still include a Redmine timer. Here both timers ran for 30 minutes. The timesheet shows the 15 minutes saved on issue #4101 and 45 minutes saved on the TimeHuddle ticket. Reconnecting sends nothing. Review the proposed split before sending to Redmine, since your confirmed send will replace the local amounts.
+
+![The timesheet shows 15 minutes on issue 4101 and 45 on Review the release notes, alongside the two 30-minute timers.](./pr-assets/983/review/direct-after-desktop.png)
+
 If you review several sessions together, the timesheet keeps each ticket’s original share in each session where possible. If you reduce a ticket, its minutes shrink proportionally across those sessions. TimeHuddle distributes any added minutes, including work on a missed ticket, across the time left in each session. If a ticket changed Redmine issues, its shares appear together on the original TimeHuddle ticket.
 
 Use **All sources** on your timesheet to check a ticket that was linked to Redmine for part of a shift. The ticket appears once and shows both source names. In this example, the person assigned 45 minutes to Redmine and kept 15 minutes in TimeHuddle.
