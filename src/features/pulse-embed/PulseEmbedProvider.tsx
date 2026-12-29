@@ -52,7 +52,7 @@ import {
 } from './clockFlows';
 import { getPulse } from './client';
 import { createGrants } from './grants';
-import { owedPurges, PULSE_HOST_ID, settlePurge, staleNamespaces } from './namespaces';
+import { namespaceOf, owedPurges, PULSE_HOST_ID, settlePurge, staleNamespaces } from './namespaces';
 import { createNavigationQueue, type Navigate } from './navigationQueue';
 import { placeData } from './place';
 import { PULSE_EMBED_TEXT } from './pulseEmbedStrings';
@@ -311,11 +311,21 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     return true;
   }, [readUsage]);
 
-  /** Deleted accounts' videos still on this phone (signOut.ts): purged now, each until it goes. */
-  const purgeOwed = useCallback(async () => {
+  /**
+   * Videos still owed a delete (a deleted account's, or a shared phone's
+   * session that ended; signOut.ts): purged now, each until it goes. The
+   * signed-in person's own are theirs again to send or delete, so their debt
+   * is dropped instead.
+   */
+  const purgeOwed = useCallback(async (userId: string) => {
     const c = clientRef.current;
     if (!c) return;
+    const own = namespaceOf(userId);
     for (const namespace of owedPurges()) {
+      if (namespace === own) {
+        settlePurge(namespace);
+        continue;
+      }
       try {
         await c.purge({ namespace });
         settlePurge(namespace);
@@ -514,7 +524,7 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
       await drainInbox();
       // Cleanup is background work: only once the server answered, unpaused.
       if (await syncServer()) {
-        await purgeOwed();
+        await purgeOwed(accountId);
         await purgeStale(accountId);
       }
     })();

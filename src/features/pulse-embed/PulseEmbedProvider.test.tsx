@@ -214,6 +214,22 @@ describe('PulseEmbedProvider', () => {
     expect(namespaceOf('u1')).toEqual(expect.any(String));
   });
 
+  it('drops the owed delete of the person who signs back in, and keeps their videos', async () => {
+    localStorage.clear();
+    const fake = fakePulse({ drafts: [{ id: 'd1', state: 'draft' } as never] });
+    void setPulseAccount('u1');
+    mount(fake.client);
+    await vi.waitFor(() => expect(namespaceOf('u1')).toEqual(expect.any(String)));
+    cleanup();
+    // Their shared-phone session ended and its delete failed: owed.
+    owePurge(namespaceOf('u1')!);
+    resetPulseAccount();
+    void setPulseAccount('u1');
+    mount(fake.client);
+    await vi.waitFor(() => expect(owedPurges()).toEqual([]));
+    expect(fake.calls.filter((c) => c.method === 'purge')).toEqual([]);
+  });
+
   it('a kept take says "Saved to Unsent videos" with View, which opens the Media page', async () => {
     const fake = fakePulse({ flows: [{ result: 'kept' }] });
     void setPulseAccount('u1');

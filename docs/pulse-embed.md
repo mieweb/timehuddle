@@ -124,12 +124,42 @@ corresponding **with Pulse** button still opens the separate app.
   the phone clock is off or the upload takes longer.
 - Both are idempotent per draft: a retry finishes only the steps that hadn't run and answers with
   what the first call recorded. A video over 500 MB is refused before anything changes.
-- If the clock call fails, nothing is clocked and the draft stays unsent in Pulse. Closing a
-  wrap-up with **Keep draft** leaves the person clocked in, and the toast offers **Clock out
-  now**.
+- If the server refuses the clock call, nothing is clocked and the draft stays unsent in Pulse.
+  Closing a wrap-up with **Keep draft** leaves the person clocked in, and the toast offers
+  **Clock out now**. If the answer is lost or late instead, the toast says it is checking, then
+  what the server recorded (or that it couldn't confirm), never "Still clocked in" by guess.
 - The video later lands on that post. 24 hours after Send without it, the post says "Wrap-up video
   hasn't arrived yet" (or "Plan video…") and the uploader gets one push. A video deleted or
   cancelled after Send turns the note into "…didn't arrive". A late video still attaches.
+
+## Rules for Failures and Retries
+
+A video passes through the phone, the network and the server, and any of them can stop between
+two steps. These rules decide every such case. A change, or a review comment, that breaks one is
+a bug. One that only finds a new place they apply is covered by them.
+
+1. **The server is the source of truth.** The phone never guesses what the server did. When an
+   answer is lost (a dropped connection, a gateway error, a timeout), the app reads the state again
+   from the server and says it couldn't confirm. Only the server's own refusal (a 4xx) means
+   nothing happened. Server times only (#959).
+2. **Every server action is idempotent per draft.** A retry of Send, `begin`, a clock call or a
+   move finishes only the steps that hadn't run and answers as the first call did. The unique key is
+   the draft (`userId` + `draftKey`), so two calls at once can't both act.
+3. **Cleanup that must happen is recorded before it runs, and runs again until it succeeds.**
+   The server queues a deleted account's videos in `pulseArtifactRemovals`; the phone keeps owed
+   deletes in `pulse.purgeOwed`; an overdue notice stays due until its post mark and push both go.
+   Nothing is dropped because one attempt failed.
+4. **Background work waits for the server.** Resuming uploads, prewarming and every cleanup run
+   only after the server has answered and Pulse isn't paused for everyone.
+5. **The owner decides about their own videos.** A shared phone deletes a person's unsent videos
+   when their session ends without them. If that delete fails and the same person signs back in,
+   the owed delete is dropped and their videos are theirs to send or delete again. Sending them to
+   their own account is an allowed outcome on a shared phone; it is never someone else's.
+6. **A video never lands where its sender can no longer post.** If the place is gone, or the
+   sender has left its team, the video is kept in the sender's library with the reason.
+
+Windows these rules don't close (a crash between two writes that each succeed on retry, two
+servers publishing at once) are follow-up work, not part of shipping the feature.
 
 ## What the Server Stores
 
@@ -237,7 +267,10 @@ the sign-out warning stay while the phone holds an unsent video, and queued vide
 On a personal phone, **Keep for next sign-in** preserves the draft. **Queue and sign out**
 queues it for delivery when the same person signs back in. Signing out pauses uploads.
 On a shared phone, **Send now** waits for delivery. **Delete and sign out** discards unsent
-videos. **Cancel** returns to the app on either phone.
+videos. **Cancel** returns to the app on either phone. A shared phone whose team settings or
+unsent count can't be read yet asks as a shared phone; while Pulse is still starting it offers
+**Check again** instead of signing out. Deleting an account deletes its videos on the phone too,
+and finishes that on the next start if it fails.
 
 <img src="images/pulse-embed/after-personal-phone.png" width="215" alt="Personal phone sign-out with separate Delete, Keep, Queue and Cancel buttons" />
 <img src="images/pulse-embed/after-shared-phone.png" width="215" alt="Shared phone sign-out with Delete and sign out, Send now and Cancel" />
