@@ -37,10 +37,15 @@ export interface ForcedUpdate {
   running: string;
 }
 
-/** The bundle actually running — falls back to the native build after a store install. */
-async function runningVersion(): Promise<string> {
+/**
+ * The bundle actually running (the native build after a store install), and
+ * the native build itself, which /ota/latest needs to answer with a bundle
+ * this shell can run.
+ */
+async function versions(): Promise<{ running: string; native: string }> {
   const { bundle, native } = await CapacitorUpdater.current();
-  return bundle?.version && bundle.version !== 'builtin' ? bundle.version : native;
+  const running = bundle?.version && bundle.version !== 'builtin' ? bundle.version : native;
+  return { running, native };
 }
 
 /**
@@ -51,9 +56,11 @@ export async function checkForcedUpdate(): Promise<ForcedUpdate | null> {
   if (!Capacitor.isNativePlatform() || !CHANNEL) return null;
 
   try {
+    const { running, native } = await versions();
+    const query = new URLSearchParams({ channel: CHANNEL, nativeBuild: native });
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
-    const res = await fetch(`${METEOR_BASE_URL}/ota/latest?channel=${CHANNEL}`, {
+    const res = await fetch(`${METEOR_BASE_URL}/ota/latest?${query}`, {
       signal: controller.signal,
     }).finally(() => clearTimeout(timeoutId));
     if (!res.ok) return null;
@@ -61,7 +68,6 @@ export async function checkForcedUpdate(): Promise<ForcedUpdate | null> {
     const latest = (await res.json()) as Partial<ForcedUpdate> & { minVersion?: string };
     if (!latest.minVersion || !latest.version || !latest.url) return null;
 
-    const running = await runningVersion();
     if (!isOlder(running, latest.minVersion)) return null;
 
     return {
