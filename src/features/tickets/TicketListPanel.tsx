@@ -115,6 +115,7 @@ export const TicketListPanel: React.FC<TicketListPanelProps> = ({
           tickets={view.sortedTickets}
           listKey={listKey}
           optionSource={view.tickets}
+          knownContainers={view.defaultContainers}
           loading={loading}
           sort={view.sort}
           onSortChange={view.onSortChange}
