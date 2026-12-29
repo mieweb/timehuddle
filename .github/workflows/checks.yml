@@ -228,6 +228,15 @@ jobs:
         if: failure()
         run: tail -n 300 "$RUNNER_TEMP/meteor.log" || true
 
+      # The whole log, for a failure the tail doesn't reach.
+      - name: Upload backend log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-integration-meteor-log
+          path: ${{ runner.temp }}/meteor.log
+          retention-days: 7
+
   backend:
     if: false # Disabled - Fastify backend removed, Meteor backend doesn't have these npm scripts
     name: Backend Checks
