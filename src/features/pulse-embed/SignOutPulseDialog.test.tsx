@@ -629,6 +629,15 @@ describe('SessionProvider and a shared phone', () => {
     expect(notice()).toBeNull();
   });
 
+  it('a refusal on a background reconnect signs out by itself, and cleans up the shared phone', async () => {
+    // No fetchSession follows: the reconnect only restored subscriptions.
+    await act(async () => refuseAuth());
+    expect(screen.getByTestId('who').textContent).toBe('none');
+    await settled();
+    expect(fake.calls.map((c) => c.method)).toContain('purge');
+    expect(notice()).toBe(SIGN_OUT_TEXT.deletedOnExpiry(1));
+  });
+
   it('a refused session deletes the unsent videos and says so, wherever the resume ran', async () => {
     // The server refused the resume login (here, on a background reconnect
     // before this fetch): the client says so, then answers null.

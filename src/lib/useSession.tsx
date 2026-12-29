@@ -139,7 +139,16 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Only the server refusing the stored session is an expiry, whenever that
   // resume runs (here or on a background reconnect); a network error keeps
   // the session's token and the drafts. Subscribed before the first fetch.
-  useEffect(() => getDdpClient().onAuthRefused(noteSessionExpired), []);
+  // The refusal itself signs out: a background reconnect that resumes
+  // subscriptions runs no fetchSession, so nothing else would clear the user.
+  useEffect(
+    () =>
+      getDdpClient().onAuthRefused(() => {
+        noteSessionExpired();
+        setUser(null);
+      }),
+    [],
+  );
 
   useEffect(() => {
     fetchSession();
