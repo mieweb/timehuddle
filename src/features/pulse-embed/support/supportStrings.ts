@@ -94,6 +94,9 @@ export const SUPPORT_TEXT = {
     'huddle.post': 'Post',
     'library.video': 'Library',
   } satisfies Record<PulseUploadTypeId, string>,
+  clockPlace: (team: string, kind: string) => `${team} · ${kind}`,
+  attachedToTicket: (title?: string) =>
+    title ? `Attached to ticket “${title}”` : 'Attached to ticket',
   unknownPerson: 'Unknown',
 
   // ── Report an Issue (ReportIssueModal) ──

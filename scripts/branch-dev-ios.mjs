@@ -85,9 +85,13 @@ export function createIosBuildPlan(config, { simulator = false } = {}) {
   // Select existing local signing assets only. Never ask Xcode to create a
   // profile, register an app ID or register a connected device remotely.
   if (!simulator && process.env.BRANCH_IOS_PROVISIONING_PROFILE) {
+    // Command-line settings reach every Swift package, including resource
+    // bundles that reject profiles. Resolve these per target in Xcode.
     xcodeArgs.push(
-      'CODE_SIGN_STYLE=Manual',
-      `PROVISIONING_PROFILE_SPECIFIER=${process.env.BRANCH_IOS_PROVISIONING_PROFILE}`,
+      'BRANCH_STYLE_App=Manual',
+      'CODE_SIGN_STYLE=$(BRANCH_STYLE_$(TARGET_NAME):default=Automatic)',
+      `BRANCH_PROFILE_App=${process.env.BRANCH_IOS_PROVISIONING_PROFILE}`,
+      'PROVISIONING_PROFILE_SPECIFIER=$(BRANCH_PROFILE_$(TARGET_NAME))',
     );
   }
   if (!simulator && process.env.BRANCH_IOS_DEVELOPMENT_TEAM) {

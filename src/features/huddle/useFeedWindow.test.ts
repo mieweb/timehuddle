@@ -43,6 +43,46 @@ describe('useFeedWindow', () => {
     expect(result.current.hasMore).toBeNull();
   });
 
+  it.each(['team-1', 'me'])('keeps the post-delivery refresh over a late %s response', (feed) => {
+    const { result } = renderHook(() => useFeedWindow(feed));
+    const before = result.current.beginRefresh();
+    const failed = result.current.beginRefresh();
+    const delivered = result.current.beginRefresh();
+    act(() => {
+      expect(delivered({ ok: true, hasMore: true })).toBe(true);
+      expect(before({ ok: true, hasMore: false })).toBe(false);
+      expect(failed({ ok: false })).toBe(false);
+    });
+    expect(result.current.hasMore).toBe(true);
+    expect(result.current.loadFailed).toBe(false);
+  });
+
+  it('still accepts an earlier read when the newer one failed', () => {
+    const { result } = renderHook(() => useFeedWindow('team-1'));
+    const first = result.current.beginRefresh();
+    const second = result.current.beginRefresh();
+    act(() => {
+      expect(second({ ok: false })).toBe(true);
+      expect(first({ ok: true, hasMore: true })).toBe(true);
+    });
+    expect(result.current.loadFailed).toBe(false);
+  });
+
+  it('rejects REST responses after widening the window or switching teams', () => {
+    const { result, rerender } = renderHook((feed: string) => useFeedWindow(feed), {
+      initialProps: 'team-1',
+    });
+    const firstWindow = result.current.beginRefresh();
+    act(() => result.current.settle('team-1', { ok: true, hasMore: true }));
+    act(() => result.current.loadOlder());
+    expect(firstWindow({ ok: true, hasMore: false })).toBe(false);
+    rerender('team-2');
+    const secondTeam = result.current.beginRefresh();
+    rerender('team-3');
+    expect(secondTeam({ ok: true, hasMore: true })).toBe(false);
+    expect(result.current.hasMore).toBeNull();
+  });
+
   it('does not widen until a fetch has reported older posts', () => {
     const { result } = renderHook(() => useFeedWindow('team-1'));
     act(() => result.current.loadOlder());

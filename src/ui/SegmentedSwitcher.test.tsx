@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SegmentedSwitcher } from './SegmentedSwitcher';
@@ -85,7 +85,8 @@ describe('SegmentedSwitcher', () => {
     const iconOnly = screen.getByRole('radio', { name: 'All Sources' });
     expect(iconOnly.textContent).toBe('');
     // On a wide screen its name shows in a tooltip, on focus as well as hover.
-    fireEvent.focus(iconOnly);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    act(() => iconOnly.focus());
     expect((await screen.findByRole('tooltip', { hidden: true })).textContent).toBe('All Sources');
     expect(screen.getByTestId('icon')).toBeTruthy();
     // The group keeps its name with the visible label hidden.
@@ -109,7 +110,8 @@ describe('SegmentedSwitcher', () => {
           onValueChange={vi.fn()}
         />,
       );
-      fireEvent.focus(screen.getByRole('radio', { name: 'All Sources' }));
+      fireEvent.keyDown(document, { key: 'Tab' });
+      act(() => screen.getByRole('radio', { name: 'All Sources' }).focus());
       expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
     } finally {
       window.matchMedia = wide;

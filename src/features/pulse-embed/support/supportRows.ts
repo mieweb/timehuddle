@@ -8,6 +8,7 @@ import type {
   PulseUploadMetrics,
   PulseUploadState,
   PulseUploadTypeId,
+  Team,
 } from '../../../lib/api';
 import { SUPPORT_TEXT as T } from './supportStrings';
 
@@ -114,35 +115,45 @@ const typeLabel = (type: string) => T.types[type as PulseUploadTypeId] ?? type;
 const stateLabel = (state: string) => T.states[state as PulseUploadState] ?? state;
 
 /** One upload as the support table shows it. */
-export function toSupportRow(upload: PulseUploadAdmin, now: number): SupportRow {
+export function toSupportRow(upload: PulseUploadAdmin, now: number, teamName: string): SupportRow {
+  const ticket = upload.type === 'ticket.video';
+  const clockPost = upload.type === 'clock.plan' || upload.type === 'clock.wrapup';
+  const kind = typeLabel(upload.type);
+  // The authorized row already carries the ticket title at Send. Its delivery
+  // note uses the internal id, and clock posts only carry a generic label.
+  const label = upload.label?.trim();
+  const place = clockPost
+    ? T.clockPlace(teamName, kind)
+    : label || (ticket ? kind : upload.targetKey);
+  const note = ticket && upload.state === 'delivered' ? T.attachedToTicket(label) : upload.note;
   const device = [upload.platform, upload.appVersion].filter(Boolean).join(' ');
   return {
     id: upload.id,
     sentAt: upload.sentAt ?? upload.createdAt ?? null,
     userName: upload.userName || T.unknownPerson,
-    type: typeLabel(upload.type),
-    place: upload.label || upload.targetKey,
+    type: kind,
+    place,
     state: stateLabel(upload.state),
     flags: supportFlags(upload, now).join(', '),
-    reason: upload.reason ?? upload.note ?? '',
+    reason: upload.reason ?? note ?? '',
     updatedAt: upload.updatedAt ?? null,
     device,
   };
 }
 
 /**
- * The rows of `uploads` in `teamId`. The query already asks for that team
+ * The rows of `uploads` in `team`. The query already asks for that team
  * only; this also keeps out the caller's own rows elsewhere from a server
  * that doesn't know the `teamId` filter yet.
  */
 export function supportRowsForTeam(
   uploads: PulseUploadAdmin[],
-  teamId: string,
+  team: Pick<Team, 'id' | 'name'>,
   now: number,
 ): SupportRow[] {
   return uploads
-    .filter((upload) => upload.teamId === teamId)
-    .map((upload) => toSupportRow(upload, now));
+    .filter((upload) => upload.teamId === team.id)
+    .map((upload) => toSupportRow(upload, now, team.name));
 }
 
 /**
@@ -153,11 +164,11 @@ export function supportRowsForTeam(
  */
 export function supportPage(
   uploads: PulseUploadAdmin[],
-  teamId: string,
+  team: Pick<Team, 'id' | 'name'>,
   now: number,
   limit = SUPPORT_LIMIT,
 ): { rows: SupportRow[]; incomplete: boolean } {
-  return { rows: supportRowsForTeam(uploads, teamId, now), incomplete: uploads.length >= limit };
+  return { rows: supportRowsForTeam(uploads, team, now), incomplete: uploads.length >= limit };
 }
 
 // ─── Metrics as text ──────────────────────────────────────────────────────────

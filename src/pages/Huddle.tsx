@@ -81,6 +81,7 @@ import {
   topicAcceptsPosts,
   topicIdOfThread,
   topicTitle,
+  withDeliveredClockVideo,
   withTodayConversation,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
@@ -502,33 +503,30 @@ export default function Huddle() {
   // empty feed, before its fetch effect runs.
   const [myPostsLoading, setMyPostsLoading] = useState(true);
   const [myPostsError, setMyPostsError] = useState<string | null>(null);
-  const { since: meSince, settle: settleMe } = meWindow;
-  const meSinceRef = useRef(meSince);
-  meSinceRef.current = meSince;
+  const { since: meSince, beginRefresh: beginMeRefresh } = meWindow;
   const meLoadedRef = useRef(false);
   // Resolves to the posts it loaded, or null when the fetch failed or was superseded.
   const refreshMyPosts = useCallback(async (): Promise<HuddlePost[] | null> => {
+    const finish = beginMeRefresh();
     try {
       const asOf = Date.now();
       const page = await huddleApi.getMyPosts(meSince);
+      if (!finish({ ok: true, hasMore: page.hasMore })) return null;
       // The server's names as of the fetch, newer than any rename made before it.
       noteVideoNames(postVideoNames(page.posts), asOf);
-      // Answered for a window that has since moved on; the newer fetch owns the state.
-      if (meSinceRef.current !== meSince) return null;
       setMyPosts(page.posts);
       setMyPostsError(null);
       meLoadedRef.current = true;
-      settleMe(ME_FEED_KEY, { ok: true, hasMore: page.hasMore });
       return page.posts;
     } catch (err) {
+      if (!finish({ ok: false })) return null;
       console.error('[Huddle] refreshMyPosts failed:', err);
       // Only the first load replaces the feed; a failed older window keeps what
       // is loaded and reports through the list footer's Retry.
       if (!meLoadedRef.current) setMyPostsError('Failed to load your posts.');
-      settleMe(ME_FEED_KEY, { ok: false });
       return null;
     }
-  }, [meSince, settleMe]);
+  }, [meSince, beginMeRefresh]);
   useEffect(() => {
     if (scope !== 'me') return;
     // No spinner here: a widened window or a return to Personal keeps the posts
@@ -597,10 +595,12 @@ export default function Huddle() {
           scheduleVersion: restPost.scheduleVersion,
         });
       }
+      const currentPost = byId.get(id)!;
+      const merged = withDeliveredClockVideo(currentPost, restPost);
+      if (merged !== currentPost) byId.set(id, merged);
       // Linking or stopping a timer doesn't touch its post either, and may come
       // on top of any merge above: fill a missing timer, and keep the stint's
       // closed time over an open one.
-      const merged = byId.get(id)!;
       if (
         restPost.timer &&
         (!merged.timer ||
@@ -633,37 +633,29 @@ export default function Huddle() {
   // Fetch the feed over REST and overlay it. Used by pull-to-refresh and as a
   // fallback when the live DDP socket is down (dropped while backgrounded for a
   // Pulse recording), so the feed still updates without a reconnect.
-  const selectedTeamIdRef = useRef(selectedTeamId);
-  selectedTeamIdRef.current = selectedTeamId;
-  const { since: teamSince, settle: settleTeam } = teamWindow;
-  const teamSinceRef = useRef(teamSince);
-  teamSinceRef.current = teamSince;
+  const { since: teamSince, settle: settleTeam, beginRefresh: beginTeamRefresh } = teamWindow;
   /** Resolves false when the fetch failed. */
   const refreshFeed = useCallback(async (): Promise<boolean> => {
     if (!selectedTeamId) return true;
+    const finish = beginTeamRefresh();
     try {
       const asOf = Date.now();
       const page = await huddleApi.getPosts(selectedTeamId, teamSince);
+      if (!finish({ ok: true, hasMore: page.hasMore })) return true;
       // The server's names as of the fetch, whichever copy of a post wins below.
       noteVideoNames(postVideoNames(page.posts), asOf);
-      // A refetch that outlived a team switch (e.g. the post-send retry loop)
-      // must not write the old team's snapshot over the new team's feed; the
-      // same goes for one answered for a window that has since widened.
-      if (selectedTeamIdRef.current !== selectedTeamId || teamSinceRef.current !== teamSince)
-        return true;
       restPostsRef.current = new Map(page.posts.map((post) => [post.id, post]));
       syncPosts();
       // A fetched snapshot is real data, even when it is empty.
       setLoading(false);
       setError(null);
-      settleTeam(teamFeedKey, { ok: true, hasMore: page.hasMore });
       return true;
     } catch (err) {
+      if (!finish({ ok: false })) return true;
       console.error('[Huddle] refreshFeed failed:', err);
-      settleTeam(teamFeedKey, { ok: false });
       return false;
     }
-  }, [selectedTeamId, teamSince, teamFeedKey, syncPosts, settleTeam]);
+  }, [selectedTeamId, teamSince, syncPosts, beginTeamRefresh]);
 
   const feedLoading = scope === 'me' ? myPostsLoading : loading;
   const feedError = scope === 'me' ? myPostsError : error;
@@ -2196,7 +2188,14 @@ export default function Huddle() {
                                   <PulseButton
                                     destination={{ kind: 'huddle', ...pulseTarget }}
                                     ariaLabel="Post a video with Pulse"
-                                    disabled={pulseDisabled}
+                                    disabled={pulseDisabled || (!topicsReady && !topicsFailed)}
+                                    prepare={
+                                      onScreen &&
+                                      pageVisible &&
+                                      conversationShown &&
+                                      topicsReady &&
+                                      !pulseDisabled
+                                    }
                                     onSettled={() => void refreshActiveScope()}
                                   />
                                   {pulseCapture && (

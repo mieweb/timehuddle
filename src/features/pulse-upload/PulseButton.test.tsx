@@ -35,6 +35,10 @@ function hover(can: boolean) {
 
 const LABEL = 'Record a video for Fix login with Pulse';
 const chip = () => screen.getByRole('button', { name: LABEL });
+function focusWithKeyboard() {
+  fireEvent.keyDown(document, { key: 'Tab' });
+  act(() => chip().focus());
+}
 // Until it has measured where to sit (a frame later) the tooltip is there but not yet visible.
 const tooltip = () => screen.queryByRole('tooltip', { hidden: true });
 const ERROR = 'Ticket not found';
@@ -58,7 +62,7 @@ describe('PulseChip, the logo alone on a row', () => {
   it('names itself in a tooltip on keyboard focus', () => {
     render(row(pulseWith()));
     expect(tooltip()).toBeNull();
-    fireEvent.focus(chip());
+    focusWithKeyboard();
     expect(tooltip()?.textContent).toBe('Record with Pulse');
   });
 
@@ -89,7 +93,7 @@ describe('PulseChip, the logo alone on a row', () => {
       act(() => vi.advanceTimersByTime(6000));
       expect(tooltip()).toBeNull();
       // Still there for whoever goes back to the chip.
-      fireEvent.focus(chip());
+      focusWithKeyboard();
       expect(tooltip()?.textContent).toBe(words);
     },
   );
@@ -97,7 +101,7 @@ describe('PulseChip, the logo alone on a row', () => {
   it('takes an alert down after its six seconds, whatever the pointer did meanwhile', () => {
     const { rerender } = render(row(pulseWith()));
     // Hovering: the chip names itself.
-    fireEvent.mouseEnter(chip().parentElement!);
+    fireEvent.pointerOver(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(200));
     expect(tooltip()?.textContent).toBe('Record with Pulse');
 
@@ -105,51 +109,51 @@ describe('PulseChip, the logo alone on a row', () => {
     fireEvent.click(chip());
     rerender(row(pulseWith({ error: ERROR })));
     expect(tooltip()?.textContent).toBe(ERROR);
-    fireEvent.mouseLeave(chip().parentElement!);
+    fireEvent.pointerOut(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(3000));
     expect(tooltip()?.textContent).toBe(ERROR);
 
     act(() => vi.advanceTimersByTime(3000));
     expect(tooltip()).toBeNull();
     // And it still answers to the pointer afterwards.
-    fireEvent.mouseEnter(chip().parentElement!);
+    fireEvent.pointerOver(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(200));
     expect(tooltip()?.textContent).toBe(ERROR);
-    fireEvent.mouseLeave(chip().parentElement!);
+    fireEvent.pointerOut(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(100));
     expect(tooltip()).toBeNull();
   });
 
   it('takes it down after the six seconds for a pointer still on the chip, until it comes back', () => {
     const { rerender } = render(row(pulseWith()));
-    fireEvent.mouseEnter(chip().parentElement!);
+    fireEvent.pointerOver(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(200));
     rerender(row(pulseWith({ error: ERROR })));
     act(() => vi.advanceTimersByTime(6000));
     expect(tooltip()).toBeNull();
 
-    fireEvent.mouseLeave(chip().parentElement!);
+    fireEvent.pointerOut(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(100));
-    fireEvent.mouseEnter(chip().parentElement!);
+    fireEvent.pointerOver(chip(), { pointerType: 'mouse' });
     act(() => vi.advanceTimersByTime(200));
     expect(tooltip()?.textContent).toBe(ERROR);
   });
 
   it('takes it down after the six seconds for keyboard focus still on the chip, until it comes back', () => {
     const { rerender } = render(row(pulseWith()));
-    act(() => chip().focus());
+    focusWithKeyboard();
     rerender(row(pulseWith({ error: ERROR })));
     act(() => vi.advanceTimersByTime(6000));
     expect(tooltip()).toBeNull();
 
     act(() => chip().blur());
-    act(() => chip().focus());
+    focusWithKeyboard();
     expect(tooltip()?.textContent).toBe(ERROR);
   });
 
   it('never shows over the QR window, opened by keyboard or by pointer', () => {
     const { rerender } = render(row(pulseWith()));
-    fireEvent.focus(chip());
+    focusWithKeyboard();
     expect(tooltip()?.textContent).toBe('Record with Pulse');
     // Enter: the window opens, and the chip may or may not be told it lost focus.
     rerender(row(pulseWith({ modalOpen: true, status: { state: 'waiting' } })));
@@ -159,9 +163,17 @@ describe('PulseChip, the logo alone on a row', () => {
   it('shows them where there is no hover too, and no tooltip for a tap', () => {
     hover(false);
     const { rerender } = render(row(pulseWith()));
-    // A tap's focus: the chip does not match :focus-visible.
-    fireEvent.mouseDown(chip());
+    // A tap can send compatibility mouse events and focus the trigger.
+    for (const type of ['pointerover', 'pointerdown', 'pointerup']) {
+      fireEvent(
+        chip(),
+        Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType: 'touch' }),
+      );
+    }
+    fireEvent.mouseOver(chip());
     act(() => chip().focus());
+    fireEvent.click(chip());
+    act(() => vi.advanceTimersByTime(250));
     expect(tooltip()).toBeNull();
     act(() => chip().blur());
 
@@ -174,11 +186,19 @@ describe('PulseChip, the logo alone on a row', () => {
   it('names itself on keyboard focus where there is no hover (a tablet with a keyboard)', () => {
     hover(false);
     render(row(pulseWith()));
-    // Tab: the focus that follows matches :focus-visible.
-    fireEvent.keyDown(document, { key: 'Tab' });
-    act(() => chip().focus());
+    focusWithKeyboard();
     expect(tooltip()?.textContent).toBe('Record with Pulse');
     act(() => chip().blur());
+    expect(tooltip()).toBeNull();
+  });
+
+  it('supports a mouse paired to a touch device and closes the hint on scroll', () => {
+    hover(false);
+    render(row(pulseWith()));
+    fireEvent.pointerOver(chip(), { pointerType: 'mouse' });
+    act(() => vi.advanceTimersByTime(200));
+    expect(tooltip()?.textContent).toBe('Record with Pulse');
+    fireEvent.scroll(document);
     expect(tooltip()).toBeNull();
   });
 
@@ -187,7 +207,7 @@ describe('PulseChip, the logo alone on a row', () => {
     rerender(row(pulseWith({ status: { state: 'expired' } })));
     expect(tooltip()).toBeNull();
     expect(screen.getByRole('status').className).toContain('sr-only');
-    fireEvent.focus(chip());
+    focusWithKeyboard();
     expect(tooltip()?.textContent).toBe(EXPIRED_MESSAGE);
   });
 });

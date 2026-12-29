@@ -79,11 +79,13 @@ describe('SignOutPulseDialog', () => {
     ...over,
   });
 
-  it('personal: says how many have not been sent, with Send now, Keep and Delete', () => {
+  it('personal: explains when queued uploads resume and offers to keep or delete instead', () => {
     const p = props();
     render(<SignOutPulseDialog {...p} />);
     expect(within(dialog()!).getByText("3 videos haven't been sent")).toBeTruthy();
-    fireEvent.click(button('Send now'));
+    expect(screen.getByText(/Signing out pauses uploads until you sign back in/)).toBeTruthy();
+    expect(queryButton('Send now')).toBeNull();
+    fireEvent.click(button('Queue and sign out'));
     fireEvent.click(button('Keep for next sign-in'));
     fireEvent.click(button('Delete'));
     expect(p.onSendNow).toHaveBeenCalledTimes(1);
@@ -104,6 +106,7 @@ describe('SignOutPulseDialog', () => {
       screen.getByText('This phone is shared, so 3 unsent videos will be deleted'),
     ).toBeTruthy();
     expect(queryButton('Keep for next sign-in')).toBeNull();
+    expect(queryButton('Queue and sign out')).toBeNull();
     fireEvent.click(button('Delete and sign out'));
     expect(p.onDelete).toHaveBeenCalledTimes(1);
     // Two ways to cancel: the footer's button and the header's close.
@@ -116,8 +119,8 @@ describe('SignOutPulseDialog', () => {
     render(<SignOutPulseDialog {...p} />);
     const status = screen.getByRole('status');
     expect(status.getAttribute('aria-live')).toBe('polite');
-    expect(status.textContent).toBe(SIGN_OUT_TEXT.offline);
-    expect(queryButton('Send now')).toBeNull();
+    expect(status.textContent).toContain('Sign back in to send them');
+    expect(queryButton('Queue and sign out')).toBeNull();
     fireEvent.click(button('Sign out'));
     expect(p.onKeep).toHaveBeenCalledTimes(1);
   });
@@ -127,9 +130,10 @@ describe('SignOutPulseDialog', () => {
     expect(screen.getByRole('alert').textContent).toBe(SIGN_OUT_TEXT.deleteFailed);
   });
 
-  it('while sending, every choice waits', () => {
+  it('while queuing, every choice waits', () => {
     const p = props({ step: 'sending' });
     render(<SignOutPulseDialog {...p} />);
+    expect(screen.getByText('Queuing…')).toBeTruthy();
     for (const b of within(dialog()!).getAllByRole('button')) {
       expect((b as HTMLButtonElement).disabled).toBe(true);
     }
@@ -274,10 +278,10 @@ describe('usePulseSignOut', () => {
     expect(screen.getByText("1 video hasn't been sent")).toBeTruthy();
   });
 
-  it('Send now queues each video, then signs out', async () => {
+  it('personal: queues each video, then signs out', async () => {
     mountFake([draft('d1', 'draft'), draft('d2', 'failed'), draft('d3', 'uploading')]);
     await tapSignOut();
-    await tap('Send now');
+    await tap('Queue and sign out');
     expect(signOut).toHaveBeenCalledTimes(1);
     const states = fake!.drafts().map((d) => d.state);
     expect(states.sort()).toEqual(['queued', 'queued', 'uploading']);
@@ -286,11 +290,11 @@ describe('usePulseSignOut', () => {
     expect(methods()).not.toContain('purge');
   });
 
-  it('Send now offline keeps the videos, says so, and signs out only when asked', async () => {
+  it('personal: offline keeps the videos, says so, and signs out only when asked', async () => {
     mountFake([draft('d1', 'draft')]);
     await tapSignOut();
     online = false;
-    await tap('Send now');
+    await tap('Queue and sign out');
     expect(screen.getByRole('status').textContent).toBe(SIGN_OUT_TEXT.offline);
     expect(methods()).not.toContain('upload');
     expect(signOut).not.toHaveBeenCalled();
@@ -300,11 +304,11 @@ describe('usePulseSignOut', () => {
     expect(fake!.drafts().map((d) => d.state)).toEqual(['draft']);
   });
 
-  it('Send now that cannot queue a video stays, says so, and keeps it', async () => {
+  it('personal: a failed queue attempt stays signed in, says so, and keeps the video', async () => {
     mountFake([draft('d1', 'draft')]);
     await tapSignOut();
     vi.spyOn(fake!.client, 'upload').mockRejectedValue({ code: 'host_misconfigured' });
-    await tap('Send now');
+    await tap('Queue and sign out');
     expect(signOut).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe(SIGN_OUT_TEXT.notSent(1));
     expect(button('Keep for next sign-in')).toBeTruthy();
@@ -354,14 +358,17 @@ describe('usePulseSignOut', () => {
     expect(signOut).toHaveBeenCalledTimes(1);
   });
 
-  it('shared phone: Cancel stays signed in and keeps everything', async () => {
-    mountFake([draft('d1', 'draft')], { t1: team({ pulseSharedDevice: true }) });
-    await tapSignOut();
-    await act(async () => fireEvent.click(within(dialog()!).getAllByText('Cancel')[0]));
-    expect(dialog()).toBeNull();
-    expect(signOut).not.toHaveBeenCalled();
-    expect(fake!.drafts()).toHaveLength(1);
-  });
+  it.each([false, true])(
+    'footer Cancel keeps drafts and stays signed in (shared=%s)',
+    async (shared) => {
+      mountFake([draft('d1', 'draft')], { t1: team({ pulseSharedDevice: shared }) });
+      await tapSignOut();
+      await act(async () => fireEvent.click(within(dialog()!).getAllByText('Cancel')[0]));
+      expect(dialog()).toBeNull();
+      expect(signOut).not.toHaveBeenCalled();
+      expect(fake!.drafts()).toHaveLength(1);
+    },
+  );
 
   it('shared phone: Send now waits for delivery before signing out', async () => {
     const queued = mountFake([draft('d1', 'ready')], { t1: team({ pulseSharedDevice: true }) });

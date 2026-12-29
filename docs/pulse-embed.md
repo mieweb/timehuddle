@@ -17,7 +17,9 @@ instead of repeating it.
 - **iPhone only.** On Android the plugin is a stub that reports Pulse unavailable, so every
   button keeps today's Pulse link. An iPad also keeps the link.
 - **Inside the app only.** In a browser nothing changes: a QR code or a file upload on a
-  computer, the Pulse-app link on a phone. TimeHuddle never calls Pulse from a browser.
+  computer, the Pulse-app link on a phone. A phone browser prepares one signed link once
+  the destination is known, so the tap can open Pulse directly. While waiting for that
+  upload, another tap reuses the link.
 - **500 MB per video**, the same cap as a video posted from the Huddle message box. Pulse shows
   "Too large to send to TimeHuddle" before Send, and the server refuses anything larger.
 - **Off by default.** Every team starts with the feature off; see
@@ -69,7 +71,9 @@ flowchart TD
    `/pulsevault` with the row's token, after Pulse has closed.
 5. **Delivery.** When the video lands, `meteor-backend/server/pulse-upload-delivery.js` attaches
    it where it was sent, or keeps it in the uploader's library when that place is gone, and
-   records the outcome. Pulse reads the outcome and marks the draft sent.
+   records the outcome. Pulse reads the outcome and marks the draft sent. That receipt
+   triggers a REST refresh of Huddle even if the live connection dropped under the recorder.
+   A plan or wrap-up video attaches to the clock post without changing its edit timestamp.
 
 The app shows each video on its way where it was sent: an "On this phone" row on the ticket's
 and the session's Videos, a note on a clock post ("Video on its way"), and the **Unsent videos**
@@ -228,7 +232,17 @@ In **Settings → Team**, select the team you manage. Turn off **Record with Pul
 Turning `pulseInApp` off never strands a video. The Media entry, the Unsent videos section and
 the sign-out warning stay while the phone holds an unsent video, and queued videos keep sending.
 
-Suggested order:
+### Sign out with an unsent video
+
+On a personal phone, **Keep for next sign-in** preserves the draft. **Queue and sign out**
+queues it for delivery when the same person signs back in. Signing out pauses uploads.
+On a shared phone, **Send now** waits for delivery. **Delete and sign out** discards unsent
+videos. **Cancel** returns to the app on either phone.
+
+<img src="images/pulse-embed/after-personal-phone.png" width="215" alt="Personal phone sign-out with separate Delete, Keep, Queue and Cancel buttons" />
+<img src="images/pulse-embed/after-shared-phone.png" width="215" alt="Shared phone sign-out with Delete and sign out, Send now and Cancel" />
+
+### Suggested rollout
 
 1. One pilot team: **Record with Pulse in the iPhone app** on. Tickets, sessions and posts.
 2. The same team: **Clock in and out with a Pulse video**, once videos land reliably (watch
@@ -347,6 +361,10 @@ Nothing on the phone means one of:
 
 A team admin or organization owner opens **Settings → Team → Pulse videos from the app** and
 finds the upload by **Person**, **Ticket** (paste its link) or **Clock session** (its id).
+Delivered ticket rows use the title recorded at Send when available. Plans and wrap-ups
+include the selected team's name.
+
+<img src="images/pulse-embed/after-admin.png" width="740" alt="Sample admin rows with the ticket title and team names for plan and wrap-up uploads" />
 
 | State                     | What it means                                                         | Next step                                                                                    |
 | ------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -463,6 +481,10 @@ npm run branch -- ios
 
 Check that the API address in the configuration is reachable from the phone. If needed,
 set `TIMEHUDDLE_DEV_HOST` to the Mac’s LAN address before starting both commands.
+For a locally installed manual development profile, replace the last command with
+`BRANCH_IOS_PROVISIONING_PROFILE="TH Branch Dev" npm run branch -- ios`, using your profile's
+name. Leave that variable unset for Xcode-managed profiles.
+
 Install the printed `App.app` using Xcode’s **Devices and Simulators** window. Sign in with
 **Enterprise Owner** on a local development server, then select **Dev Team** in the
 team picker. Quick login resets the selected account's roles at each sign-in. Using
@@ -497,11 +519,22 @@ and choosing **Export → Send** produced one playable post in that standup.
 <img src="images/pulse-embed/huddle-post.png" width="210" alt="One video in the new standup above the ribbon and Pulse app shortcut" />
 <img src="images/pulse-embed/huddle-playback.png" width="210" alt="Video playing three seconds into the ten-second post" />
 
-The shared [capture ribbon API](https://github.com/mieweb/ui/blob/100d8ff7107140d3e8b3b8b0419497864c6f5610/README.md#put-record-video-on-a-capture-ribbon)
+The shared [capture ribbon API](https://github.com/mieweb/ui/blob/d4f2e26c567a7f5c1ad97b4cbd4633eabab7d6ec/README.md#put-record-video-on-a-capture-ribbon)
 supplies the action. `useHuddlePulseCapture` passes it through
 `composerProps.captureRibbon.extraCaptures`. TimeHuddle owns the selected conversation,
 permission prompt, PulseKit session and delivery. Changing conversations or losing write
 access dismisses a pending prompt. The separate Pulse app shortcut uses `leadingSlot`.
+Tap the camera, then **Not now**. Undock and re-dock the ribbon. Check that a tooltip
+never covers the prompt or stays over the composer after returning from the recorder.
+
+On the iPhone 15 Pro simulator (iOS 17.5), a first tap on **Import video** opened Photos
+after granting full access. PulseKit 0.1.0 logged 4.0 seconds for conversion of a local
+ten-second 720 × 1280 test clip. The new post appeared without leaving the conversation.
+The Photos prompt and picker are system controls. Timing can vary with device and media.
+
+<img src="images/pulse-embed/ribbon-prompt.png" width="210" alt="First-use camera explanation with Not now and Continue unobstructed" />
+<img src="images/pulse-embed/ribbon-picker.png" width="210" alt="Photos picker with a ten-second local video after granting access" />
+<img src="images/pulse-embed/ribbon-delivered.png" width="210" alt="Delivered test video above the composer in the same open conversation" />
 
 #### Test a ticket
 
@@ -536,12 +569,21 @@ access dismisses a pending prompt. The separate Pulse app shortcut uses `leading
 #### Additional physical iPhone checks
 
 - Re-enable recording. Send from a session, a standup and a private conversation.
+  Stay in the open feed after Send. Confirm one post appears without navigating away.
   Check the audience and confirm a private video stays out of the shared standup.
+- Record speech without screen mirroring. Wait for captions before Send and verify both
+  audio and captions on playback.
+- With Photos permission undecided, tap **Import video** once, allow full access and check
+  whether the picker appears by itself. Time a local ten-second 720 × 1280 clip from
+  selection to export availability. If progress stalls, use **Report an Issue → Share the
+  Pulse log** to compare the import and conversion times. PulseKit owns the picker and conversion.
 - Enable **Clock in and out with a Pulse video**. Send a plan and a wrap-up while online.
-  Check the session times against the server posts. Keeping a draft must leave the clock alone.
+  Check the session times against the server posts. Verify that adding the video alone
+  never marks a new post as edited. Keeping a draft must leave the clock alone.
 - Send a ticket video offline, reconnect, then interrupt another upload and relaunch.
   Each should attach once. Check captions on a clip that has them.
-- Sign out with an unsent test clip. A personal phone can keep it for the next sign-in.
+- Sign out with an unsent test clip. Check [the actions on each phone](#sign-out-with-an-unsent-video).
+  On a personal phone, confirm a queued clip resumes when the same person signs back in.
   On a shared phone wait for delivery or explicitly delete it. Use disposable clips only.
 - Try both hands, larger text and VoiceOver. Check cancel, retry and back controls in
   recording, editing, media and sign-out, including with the keyboard open.

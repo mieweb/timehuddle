@@ -38,6 +38,7 @@ import {
   type PulseUploadTypesList,
 } from '../../lib/api';
 import { isNativeApp } from '../../lib/device';
+import { requestHuddleRefresh } from '../../lib/huddleRefresh';
 import { useTeam } from '../../lib/TeamContext';
 import { useRouter } from '../../ui/router';
 import { MEDIA_TEXT } from '../media/mediaStrings';
@@ -47,6 +48,7 @@ import { getPulse } from './client';
 import { createGrants } from './grants';
 import { PULSE_HOST_ID, staleNamespaces } from './namespaces';
 import { createNavigationQueue, type Navigate } from './navigationQueue';
+import { placeData } from './place';
 import { PULSE_EMBED_TEXT } from './pulseEmbedStrings';
 import { pulseErrorCopy } from './pulseErrors';
 import { EMBED_PLATFORMS } from './startPulse';
@@ -425,6 +427,32 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
 
   // ── Once the account is applied: the inbox, the server, the usage ──
   const accountId = account?.userId ?? null;
+  // Send closes the recorder while the upload is still queued. The receipt
+  // arrives after the server writes the post, even for a later outbox retry.
+  // Refresh the current feed via REST in case the native flow interrupted DDP.
+  useEffect(() => {
+    if (!client || !accountId) return;
+    const refreshed = new Set<string>();
+    let active = true;
+    const off = client.on('draftsChanged', async ({ ids }) => {
+      const drafts = await Promise.all(ids.map((id) => client.getDraft(id).catch(() => null)));
+      if (!active) return;
+      let refresh = false;
+      for (const draft of drafts) {
+        if (draft?.sent?.outcome !== 'done' || refreshed.has(draft.draftKey)) continue;
+        const type = placeData(draft.context)?.type;
+        if (type !== 'huddle.post' && type !== 'clock.plan' && type !== 'clock.wrapup') continue;
+        refreshed.add(draft.draftKey);
+        refresh = true;
+      }
+      if (refresh) requestHuddleRefresh();
+    });
+    return () => {
+      active = false;
+      off();
+    };
+  }, [client, accountId]);
+
   useEffect(() => {
     if (!configuredRef.current) return;
     if (!accountId) {

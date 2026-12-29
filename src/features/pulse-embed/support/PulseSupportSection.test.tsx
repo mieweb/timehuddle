@@ -149,6 +149,7 @@ describe('PulseSupportSection', () => {
     const rows = screen.getAllByTestId('support-row');
     // The caller's row in another team stays out.
     expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText('Support · Wrap-up')).toBeTruthy();
     expect(within(rows[0]).getByText(T.flags.overdue)).toBeTruthy();
     expect(within(rows[0]).getByText(T.states.uploading)).toBeTruthy();
     // Its state, and its flag.

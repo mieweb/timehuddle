@@ -48,13 +48,13 @@ import { usePulseEmbed } from './usePulseEmbed';
 export type SignOutDialogStep =
   /** The person chooses. */
   | 'choose'
-  /** Send now is queueing the videos. */
+  /** Pulse is queuing the videos. */
   | 'sending'
   /** Delete is removing them. */
   | 'deleting'
   /** On a shared phone, signing out must wait for delivery or explicit deletion. */
   | 'waiting'
-  /** Send now while offline. Only personal phones can keep videos and sign out. */
+  /** Tried to send while offline. Only personal phones can keep videos and sign out. */
   | 'offline';
 
 export interface SignOutPulseDialogProps {
@@ -88,16 +88,17 @@ export function SignOutPulseDialog({
   const title = shared ? SIGN_OUT_TEXT.sharedTitle(unsent) : SIGN_OUT_TEXT.title(unsent);
   const body = shared ? SIGN_OUT_TEXT.sharedBody : SIGN_OUT_TEXT.personalBody;
 
-  const sendNow = (
+  const sendLabel = shared ? SIGN_OUT_TEXT.sendNow : SIGN_OUT_TEXT.queueAndSignOut;
+  const send = (
     <Button
       type="button"
       variant="primary"
       onClick={onSendNow}
       disabled={busy}
       isLoading={step === 'sending'}
-      loadingText={SIGN_OUT_TEXT.sending}
+      loadingText={shared ? SIGN_OUT_TEXT.sending : SIGN_OUT_TEXT.queueing}
     >
-      {step === 'waiting' ? SIGN_OUT_TEXT.checkAgain : SIGN_OUT_TEXT.sendNow}
+      {step === 'waiting' ? SIGN_OUT_TEXT.checkAgain : sendLabel}
     </Button>
   );
   const remove = (
@@ -112,41 +113,7 @@ export function SignOutPulseDialog({
       {shared ? SIGN_OUT_TEXT.deleteAndSignOut : SIGN_OUT_TEXT.delete}
     </Button>
   );
-  const cancel = (
-    <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
-      {SIGN_OUT_TEXT.cancel}
-    </Button>
-  );
-
-  let actions: React.ReactNode;
-  if (step === 'offline' && !shared) {
-    actions = (
-      <>
-        {cancel}
-        <Button type="button" variant="primary" onClick={onKeep}>
-          {SIGN_OUT_TEXT.signOut}
-        </Button>
-      </>
-    );
-  } else if (shared) {
-    actions = (
-      <>
-        {cancel}
-        {remove}
-        {sendNow}
-      </>
-    );
-  } else {
-    actions = (
-      <>
-        {remove}
-        <Button type="button" variant="outline" onClick={onKeep} disabled={busy}>
-          {SIGN_OUT_TEXT.keep}
-        </Button>
-        {sendNow}
-      </>
-    );
-  }
+  const offlineSignOut = step === 'offline' && !shared;
 
   // On the body: the user menu sits in the sticky header, whose layer would
   // otherwise cover the dialog.
@@ -155,6 +122,7 @@ export function SignOutPulseDialog({
       open={open}
       onOpenChange={(next) => !next && !busy && onCancel()}
       size="md"
+      className="min-w-0 overflow-y-auto [overflow-wrap:anywhere]"
       closeOnOverlayClick={!busy}
       closeOnEscape={!busy}
     >
@@ -162,7 +130,8 @@ export function SignOutPulseDialog({
         <ModalTitle>{title}</ModalTitle>
         <ModalClose aria-label={SIGN_OUT_TEXT.cancel} disabled={busy} />
       </ModalHeader>
-      <ModalBody className="sign-out-pulse-dialog flex flex-col gap-3">
+      {/* At large text sizes, let the whole dialog scroll instead of squeezing the body away. */}
+      <ModalBody className="sign-out-pulse-dialog flex flex-none flex-col gap-3">
         <Text size="sm" variant="muted">
           {body}
         </Text>
@@ -184,7 +153,29 @@ export function SignOutPulseDialog({
         )}
       </ModalBody>
       <ModalFooter>
-        <ButtonGroup>{actions}</ButtonGroup>
+        <ButtonGroup
+          orientation="vertical"
+          className="w-full min-w-0 [&>button]:h-auto [&>button]:min-h-11 [&_[data-slot=button-label]]:whitespace-normal"
+        >
+          {offlineSignOut ? (
+            <Button type="button" variant="primary" onClick={onKeep}>
+              {SIGN_OUT_TEXT.signOut}
+            </Button>
+          ) : (
+            <>
+              {remove}
+              {!shared && (
+                <Button type="button" variant="outline" onClick={onKeep} disabled={busy}>
+                  {SIGN_OUT_TEXT.keep}
+                </Button>
+              )}
+              {send}
+            </>
+          )}
+          <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
+            {SIGN_OUT_TEXT.cancel}
+          </Button>
+        </ButtonGroup>
       </ModalFooter>
     </AppModal>,
     document.body,

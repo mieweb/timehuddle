@@ -203,6 +203,7 @@ export const ClockPage: React.FC = () => {
     activeClockEvent,
     currentTime,
     teamsReady,
+    clockReady,
     refetchClock,
   } = useTeam();
   const { navigate } = useRouter();
@@ -722,19 +723,32 @@ export const ClockPage: React.FC = () => {
   const todayStr = toDateString(new Date());
   const [postDate, setPostDate] = useState(todayStr);
   const [planTeamId, setPlanTeamId] = useState(gateTeamId ?? '');
-  // A plan link reserved before a shift that has since started is refused
-  // (clockInWithPlan), so one prepared ahead on a phone is replaced whenever
-  // you clock in or out.
+  // Only prepare the action currently offered, once its destination has caught
+  // up with the clock. An empty id or a closed wrap-up session is refused.
+  const prepareClock = teamsReady && clockReady && (!composerOwed || owedWrapUpOptional);
   const planPulse = usePulseUpload(
     { kind: 'clock-plan', teamId: planTeamId, postDate },
-    { onSettled: refreshClockFor(planDraftRef), prepareKey: activeClockEvent?.id ?? '' },
+    {
+      onSettled: refreshClockFor(planDraftRef),
+      // A shift starting invalidates any plan link prepared before it.
+      prepareKey: activeClockEvent?.id ?? '',
+      prepare:
+        prepareClock &&
+        !isClockedIn &&
+        isSelectedTeamMember &&
+        !!planTeamId &&
+        planTeamId === gateTeamId,
+    },
   );
   // The session a wrap-up is for, kept after it ends: the wrap-up landing is
   // what clocks you out, and its link must still be the one being watched.
   const [wrapUpSessionId, setWrapUpSessionId] = useState(activeClockEvent?.id ?? '');
   const wrapUpPulse = usePulseUpload(
     { kind: 'clock-wrapup', clockEventId: wrapUpSessionId, postDate },
-    { onSettled: refreshClockFor(wrapUpDraftRef) },
+    {
+      onSettled: refreshClockFor(wrapUpDraftRef),
+      prepare: prepareClock && !!wrapUpSessionId && wrapUpSessionId === activeClockEvent?.id,
+    },
   );
   const planLinkId = planPulse.link?.videoid;
   const wrapUpLinkId = wrapUpPulse.link?.videoid;

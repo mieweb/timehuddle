@@ -130,7 +130,7 @@ async function scriptFakePulse(
 }
 
 /** `pulseUploadTypes.list` as the server says it, with "Pulse in the app" as given for every team. */
-async function pulseInApp(page: Page, on: boolean): Promise<void> {
+async function pulseInApp(page: Page, on: boolean, shared = false): Promise<void> {
   await page.route('**/api/pulseUploadTypes_list*', async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as {
@@ -140,7 +140,7 @@ async function pulseInApp(page: Page, on: boolean): Promise<void> {
     const teams = Object.fromEntries(
       Object.keys(result.teams ?? {}).map((id) => [
         id,
-        { pulseInApp: on, pulseClockInOut: false, pulseSharedDevice: false },
+        { pulseInApp: on, pulseClockInOut: false, pulseSharedDevice: shared },
       ]),
     );
     await route.fulfill({
@@ -190,6 +190,56 @@ const menu = async (page: Page, name: string, item: string) => {
   await page.getByRole('button', { name: `More for ${name}` }).click();
   await page.getByRole('menuitem', { name: new RegExp(item) }).click();
 };
+
+test.describe('Sign out with unsent videos', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 402, height: 874 } });
+  for (const shared of [false, true]) {
+    test(`${shared ? 'shared' : 'personal'} phone actions fit and remain tappable`, async ({
+      page,
+    }) => {
+      await pulseInApp(page, true, shared);
+      await scriptFakePulse(page, {
+        drafts: [seed('a', 'Login demo', ticketContext(HEX('a'), 'Fix login'))],
+      });
+      await loginAs(page, TEST_USERS.owner1);
+      // Wait for the account and its shared-phone setting before signing out.
+      await expect.poll(() => fake(page).calls('prewarm')).not.toHaveLength(0);
+      await page.getByRole('button', { name: 'Account menu' }).tap();
+      await page.getByRole('menuitem', { name: 'Sign out' }).tap();
+
+      const dialog = page.getByRole('dialog');
+      const footer = dialog.locator('[data-slot="modal-footer"]');
+      const actions = shared
+        ? ['Delete and sign out', 'Send now', 'Cancel']
+        : ['Delete', 'Keep for next sign-in', 'Queue and sign out', 'Cancel'];
+      const checkActions = async () => {
+        for (const name of actions) {
+          const button = footer.getByRole('button', { name, exact: true });
+          // Probe the hit target without actually deleting or sending the draft.
+          await button.tap({ trial: true });
+          const label = button.locator('[data-slot="button-label"]');
+          expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        }
+        expect(
+          await dialog.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+          }),
+        ).toBe(true);
+      };
+      await checkActions();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.evaluate(() => {
+        document.documentElement.dir = 'rtl';
+        document.documentElement.style.fontSize = '125%';
+      });
+      await checkActions();
+      await footer.getByRole('button', { name: 'Cancel' }).tap();
+      await expect(dialog).toBeHidden();
+      expect(await fake(page).draftIds()).toEqual(['a']);
+    });
+  }
+});
 
 // ─── The redirect rule (§7.2, O1) ─────────────────────────────────────────────
 

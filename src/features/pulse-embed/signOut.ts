@@ -2,10 +2,9 @@
  * Unsent Pulse videos at sign-out (PLAN §5.1 Sign-out, Q4, O7, AD25; TH-9).
  *
  * - Only a sign-out the person starts (the user menu, Settings' Sign out)
- *   asks: "3 videos haven't been sent: Send now / Keep for next sign-in /
- *   Delete". On a shared phone (any of the person's teams has "Shared
- *   phones" on) it reads "This phone is shared, so 3 unsent videos will be
- *   deleted: Send now / Delete and sign out / Cancel".
+ *   asks about unsent videos. A personal phone can keep or queue them for
+ *   the next sign-in. A shared phone (any of the person's teams has "Shared
+ *   phones" on) must wait for delivery or explicit deletion.
  * - Every other sign-out (a password change, the username gate, the session
  *   expiring) keeps the drafts: Pulse closes from Huddle's side and the take
  *   is kept (usePulseEmbed's `setPulseAccount(null)`). On a shared phone a
@@ -29,10 +28,13 @@ const videos = (n: number) => (n === 1 ? '1 video' : `${n} videos`);
 /** Every word the sign-out warning and its notices say, kept together for translation. */
 export const SIGN_OUT_TEXT = {
   title: (n: number) => `${videos(n)} ${n === 1 ? "hasn't" : "haven't"} been sent`,
-  personalBody: 'Kept videos stay on this phone, and only you see them when you sign in again.',
+  personalBody:
+    'Signing out pauses uploads until you sign back in. Kept videos stay on this phone and only you can see them.',
   sharedTitle: (n: number) =>
     `This phone is shared, so ${n === 1 ? '1 unsent video' : `${n} unsent videos`} will be deleted`,
   sharedBody: 'Send them now to keep them.',
+  queueAndSignOut: 'Queue and sign out',
+  queueing: 'Queuing…',
   sendNow: 'Send now',
   sending: 'Sending…',
   keep: 'Keep for next sign-in',
@@ -41,14 +43,14 @@ export const SIGN_OUT_TEXT = {
   deleting: 'Deleting…',
   cancel: 'Cancel',
   signOut: 'Sign out',
-  offline: "You're offline. Videos will send next time you sign in.",
+  offline: "You're offline. Your videos will stay on this phone. Sign back in to send them.",
   sharedOffline: "You're offline. Reconnect to send your videos before signing out.",
   sharedPending: 'Stay signed in while your videos send. Check again to finish signing out.',
   checkAgain: 'Check again',
-  /** Send now queued what it could; these stay on this phone. */
+  /** These videos could not be queued and stay on this phone. */
   notSent: (n: number) =>
     `${videos(n)} couldn't be sent and ${n === 1 ? 'is' : 'are'} still on this phone.`,
-  /** Send now couldn't read the videos on this phone. */
+  /** Pulse couldn't read the videos on this phone. */
   sendFailed: "The videos couldn't be sent. They're still on this phone.",
   deleteFailed: "The videos couldn't be deleted. Try again.",
   /** A shared phone's session ended while a take was open. */
@@ -86,7 +88,7 @@ export interface SignOutFacts {
   online: boolean;
 }
 
-/** What "Send now" does: queue every unsent video, or (offline) keep them with a notice. */
+/** How sign-out handles a send request: queue every unsent video, or (offline) keep them with a notice. */
 export type SendNowMode = 'queue' | 'offline';
 
 export type SignOutPlan =
@@ -132,7 +134,7 @@ export function anyTeamSharedDevice(
 
 // ─── Send now ─────────────────────────────────────────────────────────────────
 
-/** States "Send now" queues (a failed one is tried again, as Send from the list does). */
+/** States the send action queues (a failed one is tried again, as Send from the list does). */
 const SENDABLE: ReadonlySet<DraftState> = new Set(['draft', 'ready', 'failed']);
 /** States already on their way (a paused job resumes at the next sign-in of this account). */
 const ON_THE_WAY: ReadonlySet<DraftState> = new Set([

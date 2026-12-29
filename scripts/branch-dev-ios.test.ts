@@ -2,24 +2,40 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { createIosBuildPlan, stageNativeInputs } from './branch-dev-ios.mjs';
 
+const config = {
+  lanHost: '127.0.0.1',
+  app: {
+    key: 'pulse',
+    bundleId: 'com.mieweb.timehuddle.dev.pulse',
+    scheme: 'timehuddle-dev-pulse',
+    root: tmpdir(),
+    stateDir: tmpdir(),
+    displayName: 'TH Pulse',
+    webUrl: 'http://127.0.0.1:3000',
+  },
+  server: { apiUrl: 'http://127.0.0.1:3101' },
+};
+
+it('limits a manual device profile to the App target without affecting package or simulator signing', () => {
+  vi.stubEnv('BRANCH_IOS_PROVISIONING_PROFILE', 'TH Branch Dev');
+  try {
+    const { xcodeArgs } = createIosBuildPlan(config);
+    expect(xcodeArgs).toContain('BRANCH_STYLE_App=Manual');
+    expect(xcodeArgs).toContain('CODE_SIGN_STYLE=$(BRANCH_STYLE_$(TARGET_NAME):default=Automatic)');
+    expect(xcodeArgs).toContain('BRANCH_PROFILE_App=TH Branch Dev');
+    expect(xcodeArgs).toContain('PROVISIONING_PROFILE_SPECIFIER=$(BRANCH_PROFILE_$(TARGET_NAME))');
+    const simulator = createIosBuildPlan(config, { simulator: true });
+    expect(simulator.xcodeArgs.join(' ')).not.toMatch(/PROFILE|Manual/);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it('ad hoc signs the Simulator app and its embedded PulseKit frameworks', () => {
-  const config = {
-    lanHost: '127.0.0.1',
-    app: {
-      key: 'pulse',
-      bundleId: 'com.mieweb.timehuddle.dev.pulse',
-      scheme: 'timehuddle-dev-pulse',
-      root: tmpdir(),
-      stateDir: tmpdir(),
-      displayName: 'TH Pulse',
-      webUrl: 'http://127.0.0.1:3000',
-    },
-    server: { apiUrl: 'http://127.0.0.1:3101' },
-  };
   const { xcodeArgs, stageRoot } = createIosBuildPlan(config, { simulator: true });
   expect(xcodeArgs).toContain(
     `CODE_SIGN_ENTITLEMENTS=${join(stageRoot, 'ios/App/App/BranchLocal.entitlements')}`,

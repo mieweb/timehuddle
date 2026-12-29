@@ -11,7 +11,7 @@
  */
 import { faUpload } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Button, cn, Spinner, Text, Tooltip, useMediaQuery } from '@mieweb/ui';
+import { Button, cn, Spinner, Text, Tooltip } from '@mieweb/ui';
 import React, { useEffect, useRef, useState } from 'react';
 
 import type { PulseDestination, PulseUploadStatus } from '../../lib/api';
@@ -80,9 +80,6 @@ export const PulseChip: React.FC<PulseChipProps> = ({
   const fileInput = useRef<HTMLInputElement>(null);
   // The logo alone: its name, and anything it has to say, are in its tooltip.
   const iconOnly = compact === 'always' && !main;
-  // No pointer's tooltip where there is no hover: one that opens on a tap sits
-  // over the chip it names. Keyboard focus still gets one.
-  const noHover = useMediaQuery('(hover: none)');
   const sending = progress !== null || processing;
   // A file on its way: said beside the chips, or (card) on the Upload button.
   const inFlight =
@@ -123,14 +120,8 @@ export const PulseChip: React.FC<PulseChipProps> = ({
   // comes up by itself to say so, for a while.
   const alertText = error || (status?.state === 'kept' ? note : '');
   const [alertUp, setAlertUp] = useState(false);
-  // What is asking for the chip's tooltip: keyboard focus, or a pointer (a
-  // hover, or the focus a tap leaves behind).
-  const [tipAsked, setTipAsked] = useState<'keyboard' | 'pointer' | null>(null);
-  const chipButton = useRef<HTMLButtonElement>(null);
-  const askTip = (open: boolean) =>
-    setTipAsked(
-      !open ? null : chipButton.current?.matches(':focus-visible') ? 'keyboard' : 'pointer',
-    );
+  // Tooltip distinguishes real hover and keyboard focus from a touch press.
+  const [tipAsked, setTipAsked] = useState(false);
   useEffect(() => {
     if (!iconOnly || !alertText) return;
     setAlertUp(true);
@@ -138,7 +129,7 @@ export const PulseChip: React.FC<PulseChipProps> = ({
     // hover or focus asks again.
     const done = setTimeout(() => {
       setAlertUp(false);
-      setTipAsked(null);
+      setTipAsked(false);
     }, ICON_ONLY_ALERT_MS);
     return () => {
       clearTimeout(done);
@@ -158,7 +149,6 @@ export const PulseChip: React.FC<PulseChipProps> = ({
     </Button>
   ) : (
     <ComposerChipButton
-      ref={chipButton}
       // The size of the icons beside it, in the composer and on a ticket's row.
       leftIcon={<PulseIcon className="h-3.5" />}
       compact={compact}
@@ -170,21 +160,14 @@ export const PulseChip: React.FC<PulseChipProps> = ({
   // The logo alone gets its name in a tooltip, on hover and on keyboard
   // focus; while it has something to say, the tooltip says that instead.
   //
-  // Always controlled. Left to keep its own open state for hover and focus,
-  // the library's goes stale while an alert holds the tooltip open (the
-  // pointer leaves, and it never hears), and the tooltip then stays up for
-  // good. So it only reports what the pointer and keyboard ask
-  // (`onOpenChange`), and this decides: open for an alert's six seconds, while
-  // keyboard focus asks, or while a pointer asks where there is hover; never
-  // over the QR window.
+  // A six-second alert stays up even if the pointer moves off the chip.
+  // Neither a hint nor an alert should cover the QR window.
   const pulseControl = iconOnly ? (
     <Tooltip
       content={error || note || ICON_ONLY_TOOLTIP}
       placement="top"
-      open={
-        !modalOpen && (alertUp || tipAsked === 'keyboard' || (tipAsked === 'pointer' && !noHover))
-      }
-      onOpenChange={askTip}
+      open={!modalOpen && (alertUp || tipAsked)}
+      onOpenChange={setTipAsked}
     >
       {pulseButton}
     </Tooltip>

@@ -17,6 +17,7 @@ import {
 } from './supportRows';
 import { SUPPORT_TEXT as T } from './supportStrings';
 
+const TEAM = { id: 'team1', name: 'Support' };
 const TICKET = '64b1f0c2a9e8d7c6b5a49382';
 const SESSION = '65aa00b1c2d3e4f5a6b7c8d9';
 const NOW = Date.UTC(2026, 10, 19, 12);
@@ -124,6 +125,7 @@ describe('the table rows', () => {
           appVersion: '0.1.0',
         }),
         NOW,
+        TEAM.name,
       ),
     ).toEqual({
       id: 'up1',
@@ -139,13 +141,38 @@ describe('the table rows', () => {
     });
   });
 
-  it('falls back to the target key, the creation time and "Unknown"', () => {
+  it('uses the ticket title instead of the internal id in the delivery note', () => {
+    const delivered = upload({ state: 'delivered', note: `Attached to ticket ${TICKET}` });
+    expect(toSupportRow(delivered, NOW, TEAM.name)).toMatchObject({
+      place: 'Fix login',
+      reason: 'Attached to ticket “Fix login”',
+    });
+    expect(toSupportRow({ ...delivered, label: null }, NOW, TEAM.name).reason).toBe(
+      'Attached to ticket',
+    );
+  });
+
+  it('names the selected team on clock posts without repeating it on existing labels', () => {
+    const rows = supportRowsForTeam(
+      [
+        upload({ type: 'clock.plan', label: 'Plan' }),
+        upload({ type: 'clock.wrapup', label: 'Support · Wrap-up' }),
+        upload({ type: 'clock.plan', teamId: 'elsewhere' }),
+      ],
+      TEAM,
+      NOW,
+    );
+    expect(rows.map((row) => row.place)).toEqual(['Support · Plan', 'Support · Wrap-up']);
+  });
+
+  it('falls back to the ticket type, the creation time and "Unknown"', () => {
     const row = toSupportRow(
       upload({ label: null, sentAt: null, createdAt: iso(NOW), userName: null }),
       NOW,
+      TEAM.name,
     );
     expect(row).toMatchObject({
-      place: `ticket:${TICKET}`,
+      place: 'Ticket video',
       sentAt: iso(NOW),
       userName: T.unknownPerson,
     });
@@ -158,7 +185,7 @@ describe('the table rows', () => {
         upload({ id: 'b', teamId: 'other' }),
         upload({ id: 'c', teamId: null }),
       ],
-      'team1',
+      TEAM,
       NOW,
     );
     expect(rows.map((row) => row.id)).toEqual(['a']);
@@ -167,15 +194,15 @@ describe('the table rows', () => {
   it('says a full page may be missing rows, even when none of them were the team’s', () => {
     const others = Array.from({ length: 4 }, (_, i) => upload({ id: `o${i}`, teamId: 'other' }));
     // A server without the teamId filter filled the page with other teams' rows.
-    expect(supportPage(others, 'team1', NOW, 4)).toEqual({ rows: [], incomplete: true });
-    const page = supportPage([upload({ id: 'a' }), ...others.slice(1)], 'team1', NOW, 4);
+    expect(supportPage(others, TEAM, NOW, 4)).toEqual({ rows: [], incomplete: true });
+    const page = supportPage([upload({ id: 'a' }), ...others.slice(1)], TEAM, NOW, 4);
     expect(page.rows.map((row) => row.id)).toEqual(['a']);
     expect(page.incomplete).toBe(true);
     // Fewer rows than the limit: that's every match.
-    expect(supportPage([upload({ id: 'a' })], 'team1', NOW, 4)).toMatchObject({
+    expect(supportPage([upload({ id: 'a' })], TEAM, NOW, 4)).toMatchObject({
       incomplete: false,
     });
-    expect(supportPage([], 'team1', NOW).incomplete).toBe(false);
+    expect(supportPage([], TEAM, NOW).incomplete).toBe(false);
   });
 });
 

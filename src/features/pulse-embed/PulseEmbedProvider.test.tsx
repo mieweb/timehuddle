@@ -1,11 +1,13 @@
 import type { FlowResult, PulseClient, PulseContext } from '@mieweb/pulse-embed';
 import { createFakePulse, type FakePulseHandle } from '@mieweb/pulse-embed/testing';
 import { ToastProvider, useToast } from '@mieweb/ui';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PulseUploadTypesList } from '../../lib/api';
+import { useHuddleRefreshRequests } from '../../lib/huddleRefresh';
 import { RouterProvider, useRouter } from '../../ui/router';
+import { pulsePlace } from './place';
 import { cssColorToHex, PulseEmbedProvider, pulseConfigureOptions } from './PulseEmbedProvider';
 import {
   resetPulseAccount,
@@ -106,6 +108,84 @@ describe('PulseEmbedProvider', () => {
       captions: { autoDownload: 'wifi' },
     });
     expect(status()).toBe('ready');
+  });
+
+  it.each([
+    { type: 'huddle.post', teamId: 't1', conversationId: 'standup' },
+    { type: 'clock.plan', teamId: 't1', postDate: '2026-12-28' },
+    { type: 'clock.wrapup', teamId: 't1', postDate: '2026-12-28', clockEventId: 'event' },
+  ] as const)(
+    'refreshes Huddle once when $type lands, after the recorder closes',
+    async (input) => {
+      const fake = fakePulse({ flows: [{ result: 'sent' }] });
+      void setPulseAccount('u1');
+      mount(fake.client);
+      const refresh = vi.fn();
+      renderHook(() => useHuddleRefreshRequests(refresh));
+      await vi.waitFor(() => expect(status()).toBe('ready'));
+      const place = pulsePlace({ ...input, label: 'Standup' })!;
+      await act(async () => {
+        await embed.open({ entry: 'record', context: place.context });
+      });
+      const [{ id }] = fake.drafts();
+      act(() => fake.transition(id, { type: 'delivering' }));
+      await settle();
+      expect(refresh).not.toHaveBeenCalled();
+
+      act(() => fake.transition(id, { type: 'delivered', outcome: 'done' }));
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+      act(() => fake.emit('draftsChanged', { namespace: 'test', ids: [id] }));
+      await settle();
+      expect(refresh).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('picks up an outbox retry when Huddle resumes, without opening the recorder', async () => {
+    const huddle = pulsePlace({ type: 'huddle.post', teamId: 't1', label: 'Team' })!;
+    const fake = fakePulse({
+      drafts: [{ ...draftSeed('d1'), context: huddle.context, state: 'ready' }],
+    });
+    void setPulseAccount('u1');
+    mount(fake.client);
+    await vi.waitFor(() => expect(status()).toBe('ready'));
+    await act(async () => {
+      await fake.client.upload('d1');
+      fake.transition('d1', { type: 'failed' });
+    });
+    await settle();
+    const refresh = vi.fn();
+    const feed = renderHook(() => useHuddleRefreshRequests(refresh));
+    expect(refresh).not.toHaveBeenCalled();
+    feed.unmount();
+    await act(async () => {
+      await fake.client.upload('d1');
+      fake.transition('d1', { type: 'delivered', outcome: 'done' });
+    });
+    await settle();
+    renderHook(() => useHuddleRefreshRequests(refresh));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh Huddle for a kept video or a delivery elsewhere', async () => {
+    const fake = fakePulse({ flows: [{ result: 'sent' }] });
+    void setPulseAccount('u1');
+    mount(fake.client);
+    const refresh = vi.fn();
+    renderHook(() => useHuddleRefreshRequests(refresh));
+    await vi.waitFor(() => expect(status()).toBe('ready'));
+    const huddle = pulsePlace({ type: 'huddle.post', teamId: 't1', label: 'Team' })!;
+    const ticket = pulsePlace({ type: 'ticket.video', ticketId: 'abc', label: 'Fix' })!;
+    await act(async () => {
+      await embed.open({ entry: 'record', context: huddle.context });
+      await embed.open({ entry: 'record', context: ticket.context });
+    });
+    expect(fake.drafts()).toHaveLength(2);
+    for (const draft of fake.drafts()) {
+      const outcome = draft.context?.key === huddle.context.key ? 'kept' : 'done';
+      act(() => fake.transition(draft.id, { type: 'delivered', outcome }));
+    }
+    await settle();
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('reads nothing while no one is signed in', async () => {

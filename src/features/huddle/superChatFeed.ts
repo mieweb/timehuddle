@@ -102,6 +102,26 @@ export function postEditedAt(
 }
 
 /**
+ * A clock video landing adds an attachment and clears its mark without
+ * changing the edit timestamp. A REST refresh can see it before DDP catches
+ * up. Keep the live post's other fields and never undo a later edit.
+ */
+export function withDeliveredClockVideo(post: HuddlePost, snapshot: HuddlePost): HuddlePost {
+  if (
+    (!post.pendingVideos?.length && !post.missingVideos?.length) ||
+    snapshot.updatedAt !== post.updatedAt ||
+    snapshot.attachments.length <= post.attachments.length
+  )
+    return post;
+  return {
+    ...post,
+    attachments: snapshot.attachments,
+    pendingVideos: snapshot.pendingVideos,
+    missingVideos: snapshot.missingVideos,
+  };
+}
+
+/**
  * A post's earlier wording and its author's confirmation, as SuperChat's
  * revision history reads them. Each earlier version is shown as its text was
  * (shownBody), so images the post still carries don't repeat in it.

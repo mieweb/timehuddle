@@ -202,14 +202,13 @@ describe('session-post delivery (clock.wrapup, clock.plan)', () => {
     expect(sessionPostIdOf(row())).toBeNull();
   });
 
-  it('builds one update on that post: the attachment with captions pushed, the marks pulled', () => {
+  it('pushes the attachment and pulls the marks without changing the edit timestamp', () => {
     const attachment = postAttachment('m1', withCaptions(video, `/pulsevault/artifacts/${CAPTIONS_ID}`));
-    const write = sessionPostUpdate({ postId: POST, userId: USER, uploadId: UPLOAD, attachment, now: NOW });
+    const write = sessionPostUpdate({ postId: POST, userId: USER, uploadId: UPLOAD, attachment });
     expect(write.filter).toEqual({ _id: POST, userId: USER, 'attachments.url': { $ne: video.url } });
     expect(write.update).toEqual({
       $push: { attachments: attachment },
       $pull: { pendingVideos: { uploadId: UPLOAD }, missingVideos: { uploadId: UPLOAD } },
-      $set: { updatedAt: NOW },
     });
     expect(write.update.$push.attachments.captionsUrl).toBe(`/pulsevault/artifacts/${CAPTIONS_ID}`);
   });
@@ -220,7 +219,6 @@ describe('session-post delivery (clock.wrapup, clock.plan)', () => {
       userId: USER,
       uploadId: UPLOAD,
       attachment: postAttachment('m1', video),
-      now: NOW,
     });
     const touched = JSON.stringify(write.update);
     expect(touched).not.toMatch(/sessionUpdate/);
@@ -466,7 +464,6 @@ describe('the overdue sweep', () => {
       userId: USER,
       uploadId: UPLOAD,
       attachment: postAttachment('m1', video),
-      now: NOW,
     });
     expect(delivered.update.$pull.pendingVideos).toEqual({ uploadId: UPLOAD });
   });

@@ -118,7 +118,12 @@ const SupportPanel: React.FC<{ team: Team }> = ({ team }) => {
       try {
         const { uploads } = await pulseUploadApi.adminList(query);
         if (id !== searchId.current) return;
-        const page = supportPage(uploads, team.id, Date.now(), query?.limit ?? SUPPORT_LIMIT);
+        const page = supportPage(
+          uploads,
+          { id: team.id, name: team.name },
+          Date.now(),
+          query?.limit ?? SUPPORT_LIMIT,
+        );
         setRows(page.rows);
         setIncomplete(page.incomplete);
         setAnnouncement(T.found(page.rows.length));
@@ -131,7 +136,7 @@ const SupportPanel: React.FC<{ team: Team }> = ({ team }) => {
         if (id === searchId.current) setLoading(false);
       }
     },
-    [team.id],
+    [team.id, team.name],
   );
 
   useEffect(() => {

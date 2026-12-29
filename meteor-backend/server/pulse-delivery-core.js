@@ -154,15 +154,16 @@ function flagsCleared(uploadId) {
  * missing marks for this upload pulled. `postId` is the stored id as the
  * caller converts it. Session fields (`clockEventId`, `sessionUpdate`) are
  * never written: a plan stays a plan, an update stays an update.
- * @param {{ postId: any, userId: string, uploadId: string, attachment: any, now: Date }} args
+ * The video was part of the original Send. Preserve updatedAt because edit
+ * history and reconfirmations use it to identify the version of the text.
+ * @param {{ postId: any, userId: string, uploadId: string, attachment: any }} args
  */
-export function sessionPostUpdate({ postId, userId, uploadId, attachment, now }) {
+export function sessionPostUpdate({ postId, userId, uploadId, attachment }) {
   return {
     filter: { _id: postId, userId, 'attachments.url': { $ne: attachment.url } },
     update: {
       $push: { attachments: attachment },
       $pull: flagsCleared(uploadId),
-      $set: { updatedAt: now },
     },
   };
 }

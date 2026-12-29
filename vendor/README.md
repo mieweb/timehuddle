@@ -18,9 +18,10 @@ are built in the library itself, on a branch that is sent upstream as a PR, rath
 around in this app. Vendoring lets the app use that branch before it is released.
 
 For the PulseKit capture ribbon, this branch pins [mieweb/ui #916](https://github.com/mieweb/ui/pull/916)
-at [`100d8ff7`](https://github.com/mieweb/ui/commit/100d8ff7107140d3e8b3b8b0419497864c6f5610).
+at [`d4f2e26c`](https://github.com/mieweb/ui/commit/d4f2e26c567a7f5c1ad97b4cbd4633eabab7d6ec).
 It exposes the optional `@mieweb/ui/pulse` entry point and shares native camera actions
-between chat and editor ribbons. Keep this revision until the change lands on UI's `main`.
+between chat and editor ribbons. The shared Tooltip ignores touch taps and still opens
+for keyboard focus and mouse hover. Keep this revision until the change lands on UI's `main`.
 To rebuild the same archive, run `git submodule update --init vendor/ui` followed by
 `npm run ui:build -- --force`. Use `ui:sync` to return to `main` after the merge.
 

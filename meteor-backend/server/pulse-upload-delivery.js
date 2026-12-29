@@ -101,7 +101,6 @@ async function deliverToSessionPost(row, video) {
       userId: row.userId,
       uploadId: row._id,
       attachment: postAttachment(mediaId, video),
-      now: new Date(),
     });
     const { matchedCount } = await posts.updateOne(write.filter, write.update);
     if (matchedCount) return { state: 'done', note: sessionPostNote(row) };

@@ -330,6 +330,7 @@ describe('the wrap-up video, later', () => {
     const post = await postOf(stop.result.postId);
     expect(videosOn(post).map((a) => a.url)).toEqual([videoUrl(grant.result)]);
     expect(marked(post!.pendingVideos)).toEqual([]);
+    expect(post!.updatedAt).toEqual(post!.createdAt);
   });
 
   it('Send → Edit → Send attaches once, and flags nothing', async () => {
@@ -435,6 +436,7 @@ describe('clock.startWithPlan', () => {
     expect(videosOn(filled).map((a) => a.url)).toEqual([videoUrl(grant.result)]);
     expect(filled!.sessionUpdate).toBeUndefined();
     expect(marked(filled!.pendingVideos)).toEqual([]);
+    expect(filled!.updatedAt).toEqual(post!.createdAt);
     expect(await db.collection('huddlePosts').countDocuments({ teamId })).toBe(1);
     expect(await db.collection('clockevents').countDocuments({ teamId })).toBe(1);
     expect((await sessionOf(res.result.clockEvent.id))!.endTime).toBeNull();

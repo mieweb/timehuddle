@@ -13,6 +13,7 @@ import {
   postEditedAt,
   postRevisions,
   keptAttachments,
+  withDeliveredClockVideo,
   withTodayConversation,
   conversationThreadId,
   toConversationTopics,
@@ -761,6 +762,37 @@ describe('postsToConversations', () => {
       });
       expect(labelOf(post)).toBe('Wrap-up');
     });
+
+    it.each(['pendingVideos', 'missingVideos'] as const)(
+      'picks up delivery over stale %s without inventing an edit or losing live state',
+      (marks) => {
+        const live = makePost({
+          id: 'plan',
+          clockEventId: 'evt-1',
+          session,
+          likes: ['user-priya'],
+          [marks]: [{ uploadId: 'up1', role: 'plan', at }],
+        });
+        const landed = makePost({
+          id: 'plan',
+          pendingVideos: [],
+          missingVideos: [],
+          attachments: [{ mediaId: 'm1', type: 'video', url: '/pulsevault/artifacts/v1' }],
+        });
+        const merged = withDeliveredClockVideo(live, landed);
+        expect(merged.attachments).toEqual(landed.attachments);
+        expect(merged.likes).toEqual(live.likes);
+        expect(labelOf(merged)).toBe('Plan');
+        expect(postEditedAt(merged)).toBeUndefined();
+        expect(withDeliveredClockVideo(merged, live)).toBe(merged);
+
+        const edited = { ...live, updatedAt: at };
+        expect(withDeliveredClockVideo(edited, landed)).toBe(edited);
+        const deliveredAfterEdit = withDeliveredClockVideo(edited, { ...landed, updatedAt: at });
+        expect(postEditedAt(deliveredAfterEdit)).toBe(at);
+        expect(deliveredAfterEdit.attachments).toEqual(landed.attachments);
+      },
+    );
   });
 
   describe('ticket links', () => {
