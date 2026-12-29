@@ -96,6 +96,40 @@ export function noteClockSend(outcome: ClockSendOutcome): void {
   while (noted.size > MAX_NOTED_SENDS) noted.delete(noted.keys().next().value as string);
 }
 
+/** Drafts whose clock call outlived the Send's deadline, still unanswered. */
+const unsure = new Set<string>();
+/** Of those, the drafts whose flow ended saying "Checking…": the answer gets its own toast. */
+const checkedAloud = new Set<string>();
+
+/** A draft's clock call timed out on the phone (grants.ts `onClockSendUnsure`). */
+export function noteClockSendUnsure(draftId: string): void {
+  unsure.add(draftId);
+}
+
+/** Whether a draft's clock call is still unanswered after its deadline. */
+export function clockSendUnsure(draftId: string | null | undefined): boolean {
+  return !!draftId && unsure.has(draftId);
+}
+
+/**
+ * The late answer to an unsure clock call (`outcome` null: the server
+ * refused it). Noted for the flow's end as usual; if that end already said
+ * "Checking…", the words for a toast instead, so the person learns how it went.
+ */
+export function settleClockSend(
+  draftId: string,
+  type: ClockPulseType,
+  outcome: ClockSendOutcome | null,
+  locale: string = CLOCK_LOCALE,
+): string | null {
+  unsure.delete(draftId);
+  if (!checkedAloud.delete(draftId)) {
+    if (outcome) noteClockSend(outcome);
+    return null;
+  }
+  return (outcome ? clockedNotice(type, outcome, locale) : notClockedNotice(type)).message;
+}
+
 /** The clock action noted for a draft's Send, once; null when none was. */
 export function takeClockSend(draftId: string | null | undefined): ClockSendOutcome | null {
   if (!draftId) return null;
@@ -152,6 +186,24 @@ function clockTime(ms: number | null | undefined, locale: string): string | null
  * clocked. Null for an end that says nothing here (discarded; a failure,
  * which the provider reports).
  */
+function notClockedNotice(type: ClockPulseType): ClockFlowNotice {
+  return type === 'clock.wrapup'
+    ? { message: T.stillClockedIn, clockOutNow: true }
+    : { message: T.stillClockedOut, clockOutNow: false };
+}
+
+function clockedNotice(
+  type: ClockPulseType,
+  outcome: ClockSendOutcome | null,
+  locale: string,
+): ClockFlowNotice {
+  const wrapUp = type === 'clock.wrapup';
+  const clocked = outcome && outcome.type === type ? outcome.clockEvent : null;
+  // Clocked, but its answer wasn't noted: no time rather than Pulse's own.
+  const time = clocked ? clockTime(wrapUp ? clocked.endTime : clocked.startTime, locale) : null;
+  return { message: wrapUp ? T.clockedOut(time) : T.clockedIn(time), clockOutNow: false };
+}
+
 export function clockFlowNotice(
   type: ClockPulseType,
   result: FlowResult,
@@ -159,20 +211,18 @@ export function clockFlowNotice(
   locale: string = CLOCK_LOCALE,
 ): ClockFlowNotice | null {
   const wrapUp = type === 'clock.wrapup';
-  const notClocked: ClockFlowNotice = wrapUp
-    ? { message: T.stillClockedIn, clockOutNow: true }
-    : { message: T.stillClockedOut, clockOutNow: false };
-  if (result.status === 'closed') return notClocked;
+  const notClocked = notClockedNotice(type);
+  if (result.status === 'closed') {
+    // Kept after a Send whose clock call timed out here: the server may have clocked.
+    if (outcome && outcome.type === type) return clockedNotice(type, outcome, locale);
+    if (clockSendUnsure(result.draftId)) return { message: T.checking(wrapUp), clockOutNow: false };
+    return notClocked;
+  }
   if (result.status !== 'completed' || result.mode !== 'pulse') return null;
   const clocked = outcome && outcome.type === type ? outcome.clockEvent : null;
   // Sent without the clock action (a type that doesn't confirm): nothing clocked.
   if (!clocked && result.confirmedAt === undefined) return notClocked;
-  const time = clocked
-    ? clockTime(wrapUp ? clocked.endTime : clocked.startTime, locale)
-    : // Clocked (Pulse confirmed it), but its answer wasn't noted: no time
-      // rather than Pulse's own.
-      null;
-  return { message: wrapUp ? T.clockedOut(time) : T.clockedIn(time), clockOutNow: false };
+  return clockedNotice(type, outcome, locale);
 }
 
 // ─── Online ───────────────────────────────────────────────────────────────────
@@ -262,9 +312,13 @@ export function useClockPulse(options: UseClockPulseOptions): ClockPulse | null 
       setBusy(false);
       buttonRef.current?.focus();
       if (!result) return;
-      const outcome = result.status === 'completed' ? takeClockSend(result.draftId) : null;
+      // Closed too: a kept draft's timed-out Send may have clocked after all.
+      const outcome = takeClockSend(result.draftId);
       const notice = clockFlowNotice(type, result, outcome);
       if (!notice) return;
+      if (notice.message === T.checking(type === 'clock.wrapup') && result.draftId) {
+        checkedAloud.add(result.draftId);
+      }
       live.current.toast?.toast({
         message: notice.message,
         variant: 'info',

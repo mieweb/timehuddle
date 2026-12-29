@@ -397,8 +397,10 @@ class DdpClient {
       if (err instanceof DdpMethodError && err.error !== 'too-many-requests') {
         localStorage.removeItem('meteor_resume_token');
         for (const fn of this.authRefusedListeners) fn();
+        return false;
       }
-      return false;
+      // Transient: rejected, so ensureAuthed forgets this attempt and the next call retries.
+      throw err;
     }
   }
 

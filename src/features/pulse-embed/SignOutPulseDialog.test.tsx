@@ -213,12 +213,27 @@ describe('usePulseSignOut', () => {
     expect(dialog()).toBeNull();
   });
 
-  it('while Pulse is still starting, signs out at once and keeps the drafts', async () => {
+  it('while Pulse is still starting, a personal phone signs out at once and keeps the drafts', async () => {
     fake = createFakePulse({ drafts: [draft('d1', 'draft')] });
-    mount({ status: 'starting', client: null, usage: { unsent: 1 } as never });
+    mount({
+      status: 'starting',
+      client: null,
+      teams: { t1: team() },
+      usage: { unsent: 1 } as never,
+    });
     await tapSignOut();
     expect(signOut).toHaveBeenCalledTimes(1);
     expect(dialog()).toBeNull();
+  });
+
+  it('while Pulse is still starting, a shared phone waits for it before signing out', async () => {
+    mount({ status: 'starting', client: null, teams: { t1: team({ pulseSharedDevice: true }) } });
+    await tapSignOut();
+    expect(screen.getByText(SIGN_OUT_TEXT.starting)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: SIGN_OUT_TEXT.deleteAndSignOut })).toBeNull();
+    await tap(SIGN_OUT_TEXT.checkAgain);
+    expect(screen.getByText(SIGN_OUT_TEXT.starting)).toBeTruthy();
+    expect(signOut).not.toHaveBeenCalled();
   });
 
   it('with nothing unsent, signs out at once', async () => {

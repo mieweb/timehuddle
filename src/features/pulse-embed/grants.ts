@@ -120,6 +120,15 @@ export interface GrantOptions {
     | undefined;
   /** Told when a clock call at Send succeeded. */
   onClockSend?: (outcome: ClockSendOutcome) => void;
+  /**
+   * A clock call outlived the Send's deadline: the server may still clock.
+   * `settled` resolves with what it did, or rejects when it refused.
+   */
+  onClockSendUnsure?: (
+    draftId: string,
+    type: ClockSendOutcome['type'],
+    settled: Promise<ClockSendOutcome>,
+  ) => void;
   /** Default CONFIRM_SEND_TIMEOUT_MS. */
   confirmTimeoutMs?: number;
   now?: () => number;
@@ -226,14 +235,27 @@ export function createGrants(options: GrantOptions = {}): HostServices {
 
   async function confirmSend(r: ConfirmSendRequest) {
     const call = clockCall(r);
-    const result = await asPulse(() => within(call.run(), confirmTimeoutMs, 'The clock call'));
+    const running = call.run();
+    const outcomeOf = (result: PulseClockSend): ClockSendOutcome => ({
+      ...result,
+      type: call.type,
+      draftId: r.draftId,
+      draftKey: r.draftKey,
+    });
+    let result: PulseClockSend;
     try {
-      options.onClockSend?.({
-        ...result,
-        type: call.type,
-        draftId: r.draftId,
-        draftKey: r.draftKey,
-      });
+      result = await asPulse(() => within(running, confirmTimeoutMs, 'The clock call'));
+    } catch (error) {
+      if (error instanceof HostServiceFailure && error.code === 'host.unavailable') {
+        // Timed out here, not refused: the server may still clock. Say so when it answers.
+        const settled = running.then(outcomeOf);
+        settled.catch(() => {});
+        options.onClockSendUnsure?.(r.draftId, call.type, settled);
+      }
+      throw error;
+    }
+    try {
+      options.onClockSend?.(outcomeOf(result));
     } catch (error) {
       // The clock action is done; what the page makes of it can't undo the Send.
       console.error('[pulse-embed] onClockSend failed:', error);

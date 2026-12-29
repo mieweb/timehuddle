@@ -48,6 +48,8 @@ export const SIGN_OUT_TEXT = {
   offline: "You're offline. Your videos will stay on this phone. Sign back in to send them.",
   sharedOffline: "You're offline. Reconnect to send your videos before signing out.",
   sharedPending: 'Stay signed in while your videos send. Check again to finish signing out.',
+  /** A shared phone's sign-out while Pulse is still starting. */
+  starting: 'Your videos are still loading. Check again in a moment to finish signing out.',
   checkAgain: 'Check again',
   /** These videos could not be queued and stay on this phone. */
   notSent: (n: number) =>

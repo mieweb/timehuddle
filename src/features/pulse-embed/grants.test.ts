@@ -363,6 +363,30 @@ describe('confirmSend', () => {
     expect(outcome).toBe('host.unavailable');
     expect(CONFIRM_SEND_TIMEOUT_MS).toBe(20_000);
   });
+
+  it('after giving up, still says what the server did once it answers', async () => {
+    vi.useFakeTimers();
+    let answer: (value: typeof CLOCK_SEND) => void = () => {};
+    stopWithVideo.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const onClockSend = vi.fn();
+    const onClockSendUnsure = vi.fn();
+    const sending = createGrants({ onClockSend, onClockSendUnsure }).confirmSend!(
+      confirmRequest(wrapUpContext()),
+    );
+    sending.catch(() => {});
+    await vi.advanceTimersByTimeAsync(CONFIRM_SEND_TIMEOUT_MS);
+    expect(await rejection(sending)).toMatchObject({ code: 'host.unavailable' });
+    expect(onClockSendUnsure).toHaveBeenCalledWith('d-1', 'clock.wrapup', expect.any(Promise));
+
+    answer(CLOCK_SEND);
+    await expect(onClockSendUnsure.mock.calls[0][2]).resolves.toEqual({
+      ...CLOCK_SEND,
+      type: 'clock.wrapup',
+      draftId: 'd-1',
+      draftKey: DRAFT_KEY,
+    });
+    expect(onClockSend).not.toHaveBeenCalled();
+  });
 });
 
 describe('through Pulse (the fake facade)', () => {

@@ -57,7 +57,9 @@ export type SignOutDialogStep =
   /** On a shared phone, signing out must wait for delivery or explicit deletion. */
   | 'waiting'
   /** Tried to send while offline. Only personal phones can keep videos and sign out. */
-  | 'offline';
+  | 'offline'
+  /** A shared phone, Pulse still starting: nothing can be counted, sent or deleted yet. */
+  | 'starting';
 
 export interface SignOutPulseDialogProps {
   open: boolean;
@@ -105,7 +107,7 @@ export function SignOutPulseDialog({
       isLoading={step === 'sending'}
       loadingText={shared ? SIGN_OUT_TEXT.sending : SIGN_OUT_TEXT.queueing}
     >
-      {step === 'waiting' ? SIGN_OUT_TEXT.checkAgain : sendLabel}
+      {step === 'waiting' || step === 'starting' ? SIGN_OUT_TEXT.checkAgain : sendLabel}
     </Button>
   );
   const remove = (
@@ -152,6 +154,7 @@ export function SignOutPulseDialog({
             </Alert>
           )}
           {step === 'waiting' && SIGN_OUT_TEXT.sharedPending}
+          {step === 'starting' && SIGN_OUT_TEXT.starting}
         </div>
         {error && (
           <Alert variant="danger" role="alert">
@@ -170,7 +173,7 @@ export function SignOutPulseDialog({
             </Button>
           ) : (
             <>
-              {remove}
+              {step !== 'starting' && remove}
               {!shared && (
                 <Button type="button" variant="outline" onClick={onKeep} disabled={busy}>
                   {SIGN_OUT_TEXT.keep}
@@ -265,8 +268,10 @@ export function usePulseSignOut({
   }, [userId, client, knownShared]);
 
   const [asking, setAsking] = useState<Asking | null>(null);
-  const live = useRef({ client, shared, knownUnsent, signOut, online, usageWaitMs });
-  live.current = { client, shared, knownUnsent, signOut, online, usageWaitMs };
+  // Pulse is on this phone but not ready yet (at launch): its videos can't be read.
+  const starting = embed.status === 'starting';
+  const live = useRef({ client, shared, starting, knownUnsent, signOut, online, usageWaitMs });
+  live.current = { client, shared, starting, knownUnsent, signOut, online, usageWaitMs };
 
   const finish = useCallback(async () => {
     setAsking(null);
@@ -280,6 +285,12 @@ export function usePulseSignOut({
     checking.current = true;
     try {
       const { client: c, shared: isShared, knownUnsent: known, online: isOnline } = live.current;
+      // A shared phone keeps nothing back, so it waits for Pulse rather than
+      // signing out with videos it couldn't see.
+      if (!c && isShared && live.current.starting) {
+        setAsking({ variant: 'shared', unsent: null, step: 'starting', error: null });
+        return;
+      }
       // A fresh count: the provider's is read a moment after each change. A
       // shared phone never falls back to it, since it may predate a new take.
       const fallback = isShared ? null : known;
@@ -314,6 +325,11 @@ export function usePulseSignOut({
   }, []);
 
   const onSendNow = useCallback(async () => {
+    if (asking?.step === 'starting') {
+      // Check again: start over, now that Pulse may be ready.
+      setAsking(null);
+      return requestSignOut();
+    }
     const c = live.current.client;
     if (!c) return finish();
     const checkOnly = asking?.step === 'waiting';
@@ -345,7 +361,7 @@ export function usePulseSignOut({
           error: notSent === null ? SIGN_OUT_TEXT.sendFailed : SIGN_OUT_TEXT.notSent(notSent),
         },
     );
-  }, [asking?.step, finish]);
+  }, [asking?.step, finish, requestSignOut]);
 
   const onDelete = useCallback(async () => {
     const c = live.current.client;

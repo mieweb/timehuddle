@@ -25,6 +25,9 @@ export const CLOCK_PULSE_TEXT = {
   clockOutNow: 'Clock out now',
   /** The plan was kept: nothing was clocked. */
   stillClockedOut: 'Still clocked out',
+  /** Kept after a Send the server hadn't answered yet: a toast follows once it does. */
+  checking: (wrapUp: boolean) =>
+    wrapUp ? 'Checking whether you were clocked out…' : 'Checking whether you were clocked in…',
 
   // ── A session post's video (huddle-server §9.4, O14) ──
   note: {

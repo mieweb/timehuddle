@@ -12,6 +12,8 @@ import {
   clockPulsePlace,
   clockUnsentCounts,
   noteClockSend,
+  noteClockSendUnsure,
+  settleClockSend,
   takeClockSend,
   useClockPulse,
   type UseClockPulseOptions,
@@ -256,6 +258,25 @@ describe('clockFlowNotice', () => {
     });
   });
 
+  it('after a kept wrap-up whose Send timed out, says it is checking, then how it went', () => {
+    const late = outcome('d-kept', 'clock.wrapup', { endTime: at(17, 2) });
+    noteClockSendUnsure('d-kept');
+    expect(clockFlowNotice('clock.wrapup', kept(), null)).toEqual({
+      message: T.checking(true),
+      clockOutNow: false,
+    });
+    // The flow ended saying "Checking…" (the hook marks that): the answer gets its toast.
+    expect(settleClockSend('d-kept', 'clock.wrapup', late)).toBeNull();
+    expect(clockFlowNotice('clock.wrapup', kept(), takeClockSend('d-kept'))).toEqual({
+      message: T.clockedOut(shown(at(17, 2))),
+      clockOutNow: false,
+    });
+    expect(clockFlowNotice('clock.wrapup', kept(), null)).toEqual({
+      message: T.stillClockedIn,
+      clockOutNow: true,
+    });
+  });
+
   it('says still clocked out after a kept plan, with no action', () => {
     expect(clockFlowNotice('clock.plan', kept(planPlace.context), null)).toEqual({
       message: T.stillClockedOut,
@@ -465,6 +486,18 @@ describe('useClockPulse', () => {
     // Clock out now is the person's own plain clock-out.
     shownToast.action.onClick();
     expect(onClockOutNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a kept wrap-up whose Send timed out, says Checking…, and the late answer has its say', async () => {
+    noteClockSendUnsure('d-kept');
+    const embed = embedWith({ open: vi.fn(async () => kept()) });
+    const { result } = mountHook(embed, clockedIn);
+    await act(async () => result.current?.start());
+    expect(toasts.toast.mock.calls[0][0]).toMatchObject({ message: T.checking(true) });
+    expect(toasts.toast.mock.calls[0][0].action).toBeUndefined();
+
+    const late = outcome('d-kept', 'clock.wrapup', { endTime: at(17, 2) });
+    expect(settleClockSend('d-kept', 'clock.wrapup', late)).toBe(T.clockedOut(shown(at(17, 2))));
   });
 
   it('records the plan for clock-plan:<teamId>:<postDate>', async () => {

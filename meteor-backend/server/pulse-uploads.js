@@ -83,6 +83,8 @@ Meteor.startup(async () => {
     // Events on an older artifact of a row (renewed, or replaced by an Edit) find it.
     [{ replacedArtifactIds: 1 }, { name: 'pulseUploads_replaced' }],
     [{ userId: 1, draftKey: 1, state: 1 }, { name: 'pulseUploads_user_draftKey' }],
+    // One clock action per draft: a second Send at the same moment can't insert its own.
+    [{ userId: 1, draftKey: 1 }, { name: 'pulseUploads_user_draftKey_clock', unique: true, partialFilterExpression: { clockDraft: true } }],
     [{ targetKey: 1, state: 1, updatedAt: -1 }, { name: 'pulseUploads_targetKey_state' }],
     [{ userId: 1, state: 1, updatedAt: -1 }, { name: 'pulseUploads_user_state_updated' }],
   ];
@@ -209,6 +211,8 @@ export async function insertIntent({
     bytes,
     state: nextState(null, { type: 'intent' }),
     attempts: 0,
+    // The draft's one clock action (the pulseUploads_user_draftKey_clock index).
+    clockDraft: true,
   };
   await pulseUploadsCollection().insertOne(row);
   return row;

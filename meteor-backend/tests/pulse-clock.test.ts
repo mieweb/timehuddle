@@ -442,6 +442,21 @@ describe('clock.startWithPlan', () => {
     expect((await sessionOf(res.result.clockEvent.id))!.endTime).toBeNull();
   });
 
+  it('two Sends of one draft at once make one row, one plan post and one session', async () => {
+    const teamId = await newTeam();
+    const draft = newDraft();
+    const answers = await Promise.all([startWithPlan(teamId, draft.draftKey), startWithPlan(teamId, draft.draftKey)]);
+    const ok = answers.filter((answer) => answer.ok);
+    expect(ok.length).toBeGreaterThan(0);
+    // The other either answers as the first or is told to try again (the lease).
+    for (const refused of answers.filter((answer) => !answer.ok)) expect(refused.error).toMatch(/still being recorded/);
+    expect(new Set(ok.map((answer) => answer.result.uploadId)).size).toBe(1);
+    const db = await getDb();
+    expect(await db.collection('pulseUploads').countDocuments({ draftKey: draft.draftKey })).toBe(1);
+    expect(await db.collection('huddlePosts').countDocuments({ teamId })).toBe(1);
+    expect(await db.collection('clockevents').countDocuments({ teamId })).toBe(1);
+  });
+
   it('a retry after the shift ended and its plan post was deleted clocks in no one', async () => {
     const teamId = await newTeam();
     const draft = newDraft();

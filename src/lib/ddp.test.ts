@@ -184,7 +184,7 @@ describe('method timeouts', () => {
     const refused = vi.fn();
     const stop = client.onAuthRefused(refused);
 
-    await expect(internals.tryResumeLogin()).resolves.toBe(false);
+    await expect(internals.tryResumeLogin()).rejects.toBe(error);
     stop();
     expect(localStorage.getItem('meteor_resume_token')).toBe('fine');
     expect(refused).not.toHaveBeenCalled();

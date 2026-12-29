@@ -37,6 +37,7 @@ import {
 } from './pulse-clock-core.js';
 import { intentDecision } from './pulse-uploads-core.js';
 import { pulseUploadMethods, TOO_MANY_PULSE_UPLOAD_CALLS } from './pulse-uploads-expose-core.js';
+import { isDuplicateKey } from './video-names.js';
 import {
   findDraftRows,
   insertIntent,
@@ -81,15 +82,18 @@ async function publicEvent(session) {
 }
 
 /**
- * Two Sends of one draft at once each inserted a row: keep the draft's first
- * (firstClockRow) and drop this call's own if it isn't that one. Nothing was
- * written under it yet.
+ * Insert the draft's clock row, or (another Send of it got there first, and
+ * the unique index refused this one) take that call's row.
  */
-async function settleIntent(userId, draftKey, mine) {
-  const first = firstClockRow(await findDraftRows(userId, draftKey)) ?? mine;
-  if (first._id === mine._id) return mine;
-  await pulseUploadsCollection().deleteOne({ _id: mine._id, state: 'intent', postId: null });
-  return first;
+async function claimIntent(userId, draftKey, fields) {
+  try {
+    return await insertIntent({ userId, draftKey, ...fields });
+  } catch (err) {
+    if (!isDuplicateKey(err)) throw err;
+    const first = firstClockRow(await findDraftRows(userId, draftKey));
+    if (!first) throw err;
+    return first;
+  }
 }
 
 /** Hold the row for this call; null when another call for the draft holds it. */
@@ -212,9 +216,7 @@ async function clockCall(name, { userId }, args) {
     // A new Send: checked before anything is written, so a refusal leaves nothing.
     if (session && session.endTime != null) throw new Meteor.Error('not-found', 'That clock session has already ended');
     if (!session) await requireTeamMember(userId, value.teamId);
-    const inserted = await insertIntent({
-      userId,
-      draftKey: value.draftKey,
+    row = await claimIntent(userId, value.draftKey, {
       uploadType: value.type,
       target: value.target,
       // Server time only (#959). The post and session share the clock service’s time.
@@ -224,7 +226,6 @@ async function clockCall(name, { userId }, args) {
       name: value.name,
       bytes: value.bytes,
     });
-    row = await settleIntent(userId, value.draftKey, inserted);
   }
 
   const lease = await takeLease(row._id, now);

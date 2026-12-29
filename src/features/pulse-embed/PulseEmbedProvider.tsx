@@ -43,7 +43,12 @@ import { useTeam } from '../../lib/TeamContext';
 import { useRouter } from '../../ui/router';
 import { MEDIA_TEXT } from '../media/mediaStrings';
 import { MEDIA_PATH } from '../media/mediaVisibility';
-import { clockFlowAnnounced, noteClockSend } from './clockFlows';
+import {
+  clockFlowAnnounced,
+  noteClockSend,
+  noteClockSendUnsure,
+  settleClockSend,
+} from './clockFlows';
 import { getPulse } from './client';
 import { createGrants } from './grants';
 import { PULSE_HOST_ID, staleNamespaces } from './namespaces';
@@ -384,6 +389,19 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
             onClockSend: (outcome) => {
               noteClockSend(outcome);
               live.current.refetchClock();
+            },
+            // The clock call timed out here: when the server answers, the
+            // Clock page catches up, and a flow that ended "Checking…" hears how it went.
+            onClockSendUnsure: (draftId, type, settled) => {
+              noteClockSendUnsure(draftId);
+              const told = (message: string | null) => {
+                live.current.refetchClock();
+                if (message) say(message);
+              };
+              settled.then(
+                (outcome) => told(settleClockSend(draftId, type, outcome)),
+                () => told(settleClockSend(draftId, type, null)),
+              );
             },
           }),
       );
