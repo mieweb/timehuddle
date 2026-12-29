@@ -135,6 +135,8 @@ export interface TeamContextValue {
   teamsReady: boolean;
   refetchTeams: () => void;
   refreshTeamSettings: () => void;
+  /** False until the organization list has been fetched, so "none" can be told from "loading". */
+  orgsReady: boolean;
   refetchEnterprises: () => Promise<void>;
   refetchOrganizations: () => Promise<void>;
   selectedEnterpriseId: string | null;
@@ -176,6 +178,7 @@ const TeamCtx = createContext<TeamContextValue>({
   teamsReady: false,
   refetchTeams: () => {},
   refreshTeamSettings: () => {},
+  orgsReady: false,
   refetchEnterprises: () => Promise.resolve(),
   refetchOrganizations: async () => {},
   selectedEnterpriseId: null,
@@ -775,6 +778,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingRequests,
       enterprises,
       organizations,
+      orgsReady,
       teamsReady,
       refetchTeams,
       refreshTeamSettings,
@@ -803,6 +807,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingRequests,
       enterprises,
       organizations,
+      orgsReady,
       teamsReady,
       refetchTeams,
       refreshTeamSettings,

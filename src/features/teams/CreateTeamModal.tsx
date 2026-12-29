@@ -5,6 +5,9 @@
  * Creates the team in the currently selected organization, selects it, and
  * refetches teams. What happens next is the caller's call via `onCreated` —
  * the Teams page shows the team-code modal, the switcher just closes.
+ *
+ * Someone with no organization can't create a team, so they are sent to the
+ * Enterprise page to start one instead of being shown the form.
  */
 import {
   Button,
@@ -14,6 +17,7 @@ import {
   ModalFooter,
   ModalHeader,
   ModalTitle,
+  Text,
   Textarea,
 } from '@mieweb/ui';
 import { AppModal } from '@ui/AppModal';
@@ -22,6 +26,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Team } from '../../lib/api';
 import { teamApi } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
+import { useRouter } from '../../ui/router';
+import { ENTERPRISE_STRINGS } from '../enterprise/enterpriseStrings';
+
+const START = ENTERPRISE_STRINGS.start;
 
 interface CreateTeamModalProps {
   open: boolean;
@@ -34,7 +42,8 @@ export const CreateTeamModal: React.FC<CreateTeamModalProps> = ({
   onOpenChange,
   onCreated,
 }) => {
-  const { organizations, selectedOrgId, setSelectedTeamId, refetchTeams } = useTeam();
+  const { enterprises, organizations, selectedOrgId, setSelectedTeamId, refetchTeams } = useTeam();
+  const { navigate } = useRouter();
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -85,6 +94,33 @@ export const CreateTeamModal: React.FC<CreateTeamModalProps> = ({
     }
   }, [loading, name, description, selectedOrgId, setSelectedTeamId, refetchTeams, onCreated]);
 
+  if (organizations.length === 0) {
+    return (
+      <AppModal open={open} onOpenChange={handleOpenChange} size="md">
+        <ModalHeader>
+          <ModalTitle>Create Team</ModalTitle>
+          <ModalClose />
+        </ModalHeader>
+        <ModalBody>
+          <Text variant="muted" size="sm">
+            {START.needsOrganization}
+          </Text>
+        </ModalBody>
+        <ModalFooter>
+          <Button
+            fullWidth
+            onClick={() => {
+              handleOpenChange(false);
+              navigate('/app/enterprise');
+            }}
+          >
+            {enterprises.length > 0 ? START.organization : START.enterprise}
+          </Button>
+        </ModalFooter>
+      </AppModal>
+    );
+  }
+
   return (
     <AppModal open={open} onOpenChange={handleOpenChange} size="md">
       <ModalHeader>
@@ -102,11 +138,6 @@ export const CreateTeamModal: React.FC<CreateTeamModalProps> = ({
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
             error={error ?? undefined}
-            helperText={
-              organizations.length === 0
-                ? 'Teams belong to an organization. Create an enterprise first, or join a team with its code.'
-                : undefined
-            }
           />
           <Textarea
             aria-label="Team description"

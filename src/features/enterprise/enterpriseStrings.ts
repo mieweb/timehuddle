@@ -66,12 +66,20 @@ export const ENTERPRISE_STRINGS = {
     none: 'You are not in an organization yet',
     noneDescription:
       'Create an enterprise for your company, or join a teammate with the code for their team.',
-    create: 'Create an enterprise',
     join: 'Join a team with a code',
     startTitle: 'Start your own enterprise',
     startDescription:
       'A separate space for your own company, with its own organizations and teams.',
     managedBy: 'Your enterprise and organization admins manage these.',
+  },
+  // Shown wherever a team would be created by someone with no organization.
+  start: {
+    enterprise: 'Create an enterprise',
+    organization: 'Create an organization',
+    welcome:
+      'Get started by creating an enterprise for your company, joining a team, or tracking your own time.',
+    needsOrganization:
+      'Teams belong to an organization, and you are not in one yet. Start your own, or join a team with its code.',
   },
   enterpriseDialog: {
     title: 'Create Enterprise',

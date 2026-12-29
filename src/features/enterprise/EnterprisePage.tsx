@@ -553,7 +553,7 @@ const EnterpriseMemberView: React.FC = () => {
           description={M.noneDescription}
           action={
             <ButtonGroup>
-              <Button onClick={() => setCreating(true)}>{M.create}</Button>
+              <Button onClick={() => setCreating(true)}>{S.start.enterprise}</Button>
               <Button variant="outline" onClick={() => navigate('/app/teams')}>
                 {M.join}
               </Button>
@@ -619,7 +619,7 @@ const EnterpriseMemberView: React.FC = () => {
                 </Text>
               </div>
               <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>
-                {M.create}
+                {S.start.enterprise}
               </Button>
             </CardHeader>
           </Card>

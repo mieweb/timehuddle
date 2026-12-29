@@ -70,8 +70,12 @@ import { UserAvatar } from '../../ui/UserAvatar';
 import { WorkspaceGreeting } from '../../ui/WorkspaceGreeting';
 import { PersonalTimesheetPanel } from '../clock/PersonalTimesheetPanel';
 import { roundDurationSecondsForDisplay } from '../clock/timesheetUtils';
+import { EnterpriseDialog } from '../enterprise/EnterpriseDialog';
+import { ENTERPRISE_STRINGS } from '../enterprise/enterpriseStrings';
 import { AdminTimesheetPanel } from '../teams/AdminTimesheetPanel';
 import { TimesheetApprovalsPanel } from '../teams/TimesheetApprovalsPanel';
+
+const START = ENTERPRISE_STRINGS.start;
 
 const profilePath = (member: TeamMemberClockStatus) =>
   `/app/profile/${member.username ?? member.userId}`;
@@ -104,7 +108,18 @@ export const DashboardPage: React.FC = () => {
   const { user } = useSession();
   const { navigate } = useRouter();
   const { params, setParams } = useQueryParams();
-  const { teams, teamsReady, activeClockEvent, currentTime, selectedTeamId, isAdmin } = useTeam();
+  const {
+    teams,
+    teamsReady,
+    enterprises,
+    organizations,
+    orgsReady,
+    activeClockEvent,
+    currentTime,
+    selectedTeamId,
+    isAdmin,
+  } = useTeam();
+  const [creatingEnterprise, setCreatingEnterprise] = useState(false);
 
   const selectedTeam = teams.find((t) => t.id === selectedTeamId) ?? null;
   const teamAdminIds = new Set(selectedTeam?.admins ?? []);
@@ -317,6 +332,9 @@ export const DashboardPage: React.FC = () => {
   const maxMemberSeconds = Math.max(...memberStatuses.map((m) => m.todaySeconds), 1);
 
   const isFirstTime = teams.length <= 1 && teams.every((t) => t.isPersonal);
+  // A team needs an organization, so someone without one starts an enterprise.
+  const needsOrganization = orgsReady && organizations.length === 0;
+  const ownsEnterprise = enterprises.length > 0;
 
   if (!teamsReady) {
     return (
@@ -431,15 +449,25 @@ export const DashboardPage: React.FC = () => {
                   Welcome to TimeHuddle
                 </Text>
                 <Text variant="muted" size="sm" className="mt-2">
-                  Get started by creating or joining a team, then clock in to start tracking time.
+                  {needsOrganization
+                    ? START.welcome
+                    : 'Get started by creating or joining a team, then clock in to start tracking time.'}
                 </Text>
                 <div className="mt-6 flex flex-wrap justify-center gap-3">
                   <Button
                     variant="primary"
                     leftIcon={<FontAwesomeIcon icon={faPlus} />}
-                    onClick={() => navigate('/app/teams')}
+                    onClick={() => {
+                      if (!needsOrganization) navigate('/app/teams');
+                      else if (ownsEnterprise) navigate('/app/enterprise');
+                      else setCreatingEnterprise(true);
+                    }}
                   >
-                    Create Team
+                    {!needsOrganization
+                      ? 'Create Team'
+                      : ownsEnterprise
+                        ? START.organization
+                        : START.enterprise}
                   </Button>
                   <Button
                     variant="outline"
@@ -458,6 +486,12 @@ export const DashboardPage: React.FC = () => {
                 </div>
               </CardContent>
             </Card>
+          )}
+          {creatingEnterprise && (
+            <EnterpriseDialog
+              onClose={() => setCreatingEnterprise(false)}
+              onCreated={() => navigate('/app/enterprise')}
+            />
           )}
 
           {/* ── Quick stats ─────────────────────────────────────────────────── */}

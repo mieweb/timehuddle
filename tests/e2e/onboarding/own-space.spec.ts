@@ -25,13 +25,19 @@ test('a new user starts alone, then creates an enterprise, an organization and a
   await expect(page.getByRole('heading', { name: 'Complete Initial Setup' })).toHaveCount(0);
   await expect(switcher).toHaveAccessibleName(/Current: Personal$/);
 
-  await page
-    .getByRole('navigation', { name: 'Main navigation' })
-    .getByRole('button', { name: 'Enterprise' })
-    .click();
+  // With no organization there is no team to create, so every way in starts an enterprise.
+  const dialog = page.getByRole('dialog');
+  await expect(page.getByRole('button', { name: 'Create Team' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Create an enterprise' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Create Enterprise' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await switcher.click();
+  await page.getByRole('button', { name: '+ New team' }).click();
+  await expect(page.getByPlaceholder('Team name')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Create an enterprise' }).click();
+  await expect(page).toHaveURL(/\/app\/enterprise/);
   await expect(page.getByText('You are not in an organization yet')).toBeVisible();
   await page.getByRole('button', { name: 'Create an enterprise' }).click();
-  const dialog = page.getByRole('dialog');
 
   // A taken slug is reported and blocks Create.
   await dialog.getByLabel('Name').fill('Default Enterprise');

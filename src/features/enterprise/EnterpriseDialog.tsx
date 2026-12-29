@@ -20,7 +20,11 @@ import { NameAndSlugFields, useNameAndSlug } from './NameAndSlug';
 const S = ENTERPRISE_STRINGS.enterpriseDialog;
 const ACTIONS = ENTERPRISE_STRINGS.orgDialog;
 
-export const EnterpriseDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+export const EnterpriseDialog: React.FC<{
+  onClose: () => void;
+  /** Called instead of `onClose` once the enterprise exists. */
+  onCreated?: () => void;
+}> = ({ onClose, onCreated = onClose }) => {
   const { refetchEnterprises, setSelectedEnterpriseId } = useTeam();
   const field = useNameAndSlug({ isAvailable: enterpriseApi.checkSlugAvailability });
   const [saving, setSaving] = useState(false);
@@ -38,7 +42,7 @@ export const EnterpriseDialog: React.FC<{ onClose: () => void }> = ({ onClose })
       // Select it once it is in the list, or TeamContext resets an unknown id.
       await refetchEnterprises();
       setSelectedEnterpriseId(created.id);
-      onClose();
+      onCreated();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : S.createFailed);
     } finally {

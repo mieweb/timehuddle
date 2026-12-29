@@ -51,6 +51,7 @@ function setupTeam(
     pendingRequests: [],
     enterprises: [],
     organizations: [],
+    orgsReady: true,
     selectedOrgId: null,
     setSelectedOrgId: vi.fn(),
     teamsReady: true,
