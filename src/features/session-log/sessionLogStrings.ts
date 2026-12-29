@@ -27,6 +27,9 @@ export const sessionLogText = {
   missedRedmineLabel: (id: number, subject: string, project?: string) =>
     `Redmine #${id} · ${subject}${project ? ` · ${project}` : ''}`,
   title: 'Log your session’s time',
+  sessionLoadFailed: 'Couldn’t load the time log for this session.',
+  retrySession: 'Try again',
+  retrySessionLabel: 'Try again to load the session time log',
   header: (start: number, end: number, workedMinutes: number) =>
     `${formatDate(new Date(start))} · ${clock(start)}–${clock(end)} · ${hm(workedMinutes)} worked`,
   estimate:
