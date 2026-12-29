@@ -181,6 +181,10 @@ jobs:
           # Exported here, not in env: GITHUB_API_URL is a runner default that
           # the runner sets again for every step, over the job's env.
           export GITHUB_API_URL=http://127.0.0.1:3997
+          # repo-links.test.ts needs a GitHub App configured; any id and key will do.
+          export GITHUB_APP_ID=1 GITHUB_APP_SLUG=ci-app
+          GITHUB_APP_PRIVATE_KEY="$(openssl genrsa 2048 2> /dev/null)"
+          export GITHUB_APP_PRIVATE_KEY
           nohup npm start > "$RUNNER_TEMP/meteor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/meteor.pid"
           deadline=$((SECONDS + 600))
