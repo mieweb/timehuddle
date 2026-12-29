@@ -51,16 +51,14 @@ const keys = () => ticketIds.map((id) => `huddle:${id}`);
 
 async function addSession(startTime: number, endTime: number | null) {
   const db = await getDb();
-  const { insertedId } = await db
-    .collection('clockevents')
-    .insertOne({
-      userId,
-      teamId,
-      startTime,
-      endTime,
-      accumulatedTime: 0,
-      createdAt: new Date(startTime),
-    });
+  const { insertedId } = await db.collection('clockevents').insertOne({
+    userId,
+    teamId,
+    startTime,
+    endTime,
+    accumulatedTime: 0,
+    createdAt: new Date(startTime),
+  });
   return insertedId.toHexString();
 }
 
@@ -105,16 +103,14 @@ beforeAll(async () => {
     ['Parallel timers', `Work: ${PR} and again ${PR}`],
     ['Session log', ''],
   ]) {
-    const { insertedId } = await db
-      .collection('tickets')
-      .insertOne({
-        teamId,
-        title,
-        description,
-        status: 'open',
-        createdBy: userId,
-        createdAt: new Date(),
-      });
+    const { insertedId } = await db.collection('tickets').insertOne({
+      teamId,
+      title,
+      description,
+      status: 'open',
+      createdBy: userId,
+      createdAt: new Date(),
+    });
     ticketIds.push(insertedId.toHexString());
   }
 
@@ -221,6 +217,70 @@ describe('timeLog.save', () => {
       .result;
     expect(period.entries).toEqual(entries);
     expect(period.savedAt).toBe(saved.result.savedAt);
+  });
+});
+
+describe('reporting reviewed local time', () => {
+  it('replaces parallel timer totals, preserves the raw runs and counts a missed ticket once', async () => {
+    const db = await getDb();
+    const ids: string[] = [];
+    for (const title of ['Development', 'Review', 'Meeting']) {
+      const ticket = await db.collection('tickets').insertOne({ title, teamId });
+      ids.push(ticket.insertedId.toHexString());
+    }
+    const from = at(1, 0);
+    const end = at(2, 0);
+    const id = await addSession(from, end);
+    await addTimer(id, ids[0], from, end);
+    await addTimer(id, ids[1], from, end);
+    const tickets = ids.map((ticketId) => ({ ticketId, source: 'huddle' }));
+    const keys = ids.map((ticketId) => `huddle:${ticketId}`);
+    const totals = async () => {
+      const all = await wormhole<{ totals: Record<string, number> }>(
+        'timers.getTicketTotals',
+        { tickets },
+        jwt,
+      );
+      const seconds = await Promise.all(
+        tickets.map(
+          async (ticket) =>
+            (await wormhole<{ totalSeconds: number }>('timers.getTicketTotal', ticket, jwt)).result
+              .totalSeconds,
+        ),
+      );
+      expect(seconds).toEqual(keys.map((key) => all.result.totals[key] ?? 0));
+      return seconds;
+    };
+    expect(await totals()).toEqual([3600, 3600, 0]);
+    const save = (minutes: number[]) =>
+      wormhole(
+        'timeLog.save',
+        {
+          clockEventId: id,
+          entries: minutes.map((m, i) => ({
+            key: keys[i],
+            minutes: m,
+            ...(i === 2 && { manual: { date, issueId: null } }),
+          })),
+        },
+        jwt,
+      );
+    expect((await save([45, 15])).ok).toBe(true);
+    expect(await totals()).toEqual([2700, 900, 0]);
+    expect((await save([45, 10, 5])).ok).toBe(true);
+    expect(await totals()).toEqual([2700, 600, 300]);
+    const sheet = await wormhole<{
+      sessions: {
+        id: string;
+        ticketSessions: { durationSeconds: number }[];
+        ticketAllocations: { allocatedSeconds: number }[];
+      }[];
+    }>('clock.timesheet', { userId, startMs: from, endMs: end + 1 }, jwt);
+    const shift = sheet.result.sessions.find((row) => row.id === id)!;
+    expect(shift.ticketSessions.map((t) => t.durationSeconds)).toEqual([3600, 3600]);
+    expect(shift.ticketAllocations.map((t) => t.allocatedSeconds)).toEqual([2700, 600, 300]);
+    await db.collection('clockevents').deleteOne({ _id: new ObjectId(id) });
+    expect(await totals()).toEqual([3600, 3600, 0]);
   });
 });
 

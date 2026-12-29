@@ -324,20 +324,20 @@ export async function claimAutoClockout(userId, teamId, now, onlyIf = {}) {
 
 /**
  * What closing a clock event leaves to do: end the user's running ticket timers
- * and any open break at the event's endTime. Safe to run again, and only timers
- * that began by then are closed, so a shift started since keeps its own.
+ * and any open break at the event's endTime. A later shift keeps its own timers.
  */
 export async function settleClosedClock(event) {
-  await closeAllForUser(event.userId, event.endTime, { startedBy: event.endTime });
+  await closeAllForUser(event.userId, event.endTime, { clockEventId: event._id.toHexString() });
 
   const openBreak = await ClockBreaks.findOneAsync({
     clockEventId: event._id.toHexString(),
     endTime: null,
   });
   if (openBreak) {
-    const durationSeconds = Math.floor((event.endTime - openBreak.startTime) / 1000);
+    const endTime = Math.max(event.endTime, openBreak.startTime);
+    const durationSeconds = Math.floor((endTime - openBreak.startTime) / 1000);
     await ClockBreaks.updateAsync(openBreak._id, {
-      $set: { endTime: event.endTime, ...classifyBreak(durationSeconds) },
+      $set: { endTime, ...classifyBreak(durationSeconds) },
     });
   }
 }

@@ -18,6 +18,7 @@ import { Mongo, MongoInternals } from 'meteor/mongo';
 import { ClockEvents, ClockBreaks, Teams, isValidId, rawDb } from './collections';
 import { requireIdentity, findUserById } from './auth-bridge';
 import { requireTeamMembership } from './permissions';
+import { localAllocationsFor } from './local-time-log';
 import { resolveSettings } from './settings';
 import {
   CLOSE_LEASE_MS,
@@ -39,11 +40,11 @@ import {
   normalizeBreakEntries,
 } from './clock-core';
 import {
+  announceBreakTimers,
   closeAllForUser,
-  closeRunningForUser,
-  findClosedAtTime,
-  restartTimersForWorkItems,
+  restartBreakTimers,
   ticketSessionsForClockEvents,
+  withTimerTransition,
 } from './timer-core';
 import {
   notifyClockAdmins,
@@ -256,6 +257,32 @@ Meteor.startup(async () => {
   }
 });
 
+/** Change the break and all its timers in one transaction, then announce the change. */
+async function changeBreak(userId, teamId, paused) {
+  const event = await ClockEvents.findOneAsync({ userId, teamId, endTime: null });
+  if (!event) throw new Meteor.Error('not-found', 'No active clock event');
+  const clockEventId = event._id.toHexString();
+  const collection = rawDb().collection('clockbreaks');
+  const result = await withTimerTransition(userId, clockEventId, async (session, now) => {
+    const breaks = await collection.find({ clockEventId }, { session }).sort({ startTime: 1 }).toArray();
+    const open = breaks.find((b) => b.endTime === null);
+    if (paused) {
+      if (open) throw new Meteor.Error('already-paused', 'Already on a break');
+      const next = { clockEventId, startTime: now, endTime: null };
+      await collection.insertOne(next, { session });
+      const timers = await closeAllForUser(userId, now, { session });
+      return { breaks: [...breaks, next], timers, now };
+    }
+    if (!open) throw new Meteor.Error('not-paused', 'Not on a break');
+    const end = { endTime: now, ...classifyBreak(Math.floor((now - open.startTime) / 1000)) };
+    await collection.updateOne({ _id: open._id }, { $set: end }, { session });
+    const timers = await restartBreakTimers(userId, clockEventId, open.startTime, now, session);
+    return { breaks: breaks.map((b) => (b === open ? { ...b, ...end } : b)), timers, now };
+  });
+  await announceBreakTimers(result.timers, result.now, paused);
+  return toPublicClockEvent(event, result.breaks);
+}
+
 Meteor.methods({
   /** The caller's active clock event in a team, or null. */
   async 'clock.active'({ teamId } = {}) {
@@ -374,58 +401,14 @@ Meteor.methods({
 
   /** Pause (break start): close every running timer, open a break. */
   async 'clock.pause'({ teamId } = {}) {
-    const identity = await requireIdentity(this);
-    const userId = identity.userId;
-    const event = await ClockEvents.findOneAsync({ userId, teamId, endTime: null });
-    if (!event) throw new Meteor.Error('not-found', 'No active clock event');
-
-    const eventId = event._id.toHexString();
-    const breaks = await findBreaksForEvent(eventId);
-    if (breaks.some((b) => b.endTime === null)) {
-      throw new Meteor.Error('already-paused', 'Already on a break');
-    }
-
-    const now = Date.now();
-    await closeRunningForUser(userId, now);
-    await ClockBreaks.insertAsync({ clockEventId: eventId, startTime: now, endTime: null });
-
-    const updatedBreaks = [...breaks, { startTime: now, endTime: null }];
-    return toPublicClockEvent(event, updatedBreaks);
+    const { userId } = await requireIdentity(this);
+    return changeBreak(userId, teamId, true);
   },
 
   /** Resume (break end): close + classify the open break, restart the timers it stopped. */
   async 'clock.resume'({ teamId } = {}) {
-    const identity = await requireIdentity(this);
-    const userId = identity.userId;
-    const event = await ClockEvents.findOneAsync({ userId, teamId, endTime: null });
-    if (!event) throw new Meteor.Error('not-found', 'No active clock event');
-
-    const eventId = event._id.toHexString();
-    const breaks = await findBreaksForEvent(eventId);
-    const openBreak = breaks.find((b) => b.endTime === null);
-    if (!openBreak) throw new Meteor.Error('not-paused', 'Not on a break');
-
-    const now = Date.now();
-    const durationSeconds = Math.floor((now - openBreak.startTime) / 1000);
-    const classification = classifyBreak(durationSeconds);
-    await ClockBreaks.updateAsync(openBreak._id, {
-      $set: { endTime: now, ...classification },
-    });
-
-    const updatedBreaks = breaks.map((b) =>
-      b._id.equals(openBreak._id) ? { ...b, endTime: now, ...classification } : b
-    );
-
-    // Restart every timer the break stopped, closed again if a clock-out lands meanwhile.
-    const stopped = await findClosedAtTime(userId, openBreak.startTime);
-    await restartTimersForWorkItems(
-      userId,
-      stopped.map((timer) => timer.workItemId),
-      now,
-      eventId,
-    );
-
-    return toPublicClockEvent(event, updatedBreaks);
+    const { userId } = await requireIdentity(this);
+    return changeBreak(userId, teamId, false);
   },
 
   /** Update a clock event's timestamps and optional break intervals. */
@@ -568,11 +551,10 @@ Meteor.methods({
     // Ticket timers that ran inside these shifts. A shift with none gets
     // an empty array, which the row renders exactly as it did before. An admin
     // reading someone else's sheet gets titles only for tickets they could open.
-    const ticketSessionsByEvent = await ticketSessionsForClockEvents(
-      targetUserId,
-      eventIds,
-      requesterId,
-    );
+    const [ticketSessionsByEvent, allocations] = await Promise.all([
+      ticketSessionsForClockEvents(targetUserId, eventIds, requesterId),
+      localAllocationsFor(targetUserId, eventIds, requesterId),
+    ]);
     // What of each session's day reached Redmine (#916): on your own sheet
     // only, since a receipt names entries in your own Redmine.
     if (requesterId === targetUserId) await addRedmineReceipts(targetUserId, ticketSessionsByEvent);
@@ -582,6 +564,7 @@ Meteor.methods({
       .map((e) => ({
         ...toPublicClockEvent(e, breaksByEventId.get(e._id.toHexString()) ?? []),
         ticketSessions: ticketSessionsByEvent.get(e._id.toHexString()) ?? [],
+        ticketAllocations: allocations.get(e._id.toHexString()),
       }))
       .sort((a, b) => b.startTime - a.startTime);
 
@@ -1133,7 +1116,7 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
   } else {
     token = newCloseLeaseToken();
     const claimed = await ClockEvents.updateAsync(
-      { _id: event._id, endTime: null },
+      { _id: event._id, endTime: null, timerRevision: event.timerRevision ?? null },
       {
         $set: {
           endTime: now,
@@ -1147,7 +1130,14 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
         },
       }
     );
-    if (claimed === 0) throw new Meteor.Error('not-found', 'No active clock event');
+    if (claimed === 0) {
+      // A timer or break changed after our snapshot. Recompute this shift's
+      // close time and open break; never follow the user into a new shift.
+      if (await ClockEvents.findOneAsync({ _id: event._id, endTime: null })) {
+        return clockStop(userId, { teamId, clockEventId: eventId, wrapUpComing });
+      }
+      throw new Meteor.Error('not-found', 'No active clock event');
+    }
     // A wrap-up that landed since the session post was read (Pulse, another
     // device) found no flag to clear; the session doesn't wait for it then.
     if (deferred) {
@@ -1168,10 +1158,9 @@ export async function clockStop(userId, { teamId, clockEventId, wrapUpComing = f
       console.error('[agenda] cancelClockJobs failed:', err)
     );
 
-    // Close the timer sessions that were running by then (not those of a shift
-    // started since, when this finishes an interrupted clock-out).
+    // An interrupted clock-out may finish after the next shift has started.
     await stillOwned();
-    await closeAllForUser(userId, now, { startedBy: now });
+    await closeAllForUser(userId, now, { clockEventId: eventId });
 
     // Close any open break with auto-classification.
     if (openBreak) {

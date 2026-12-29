@@ -1,9 +1,7 @@
 /**
  * Timer helpers the clock domain needs: pause/resume/stop close or restart the
  * user's running work-timer, and the timesheet nests each shift's ticket
- * sessions under it. Port of the timer-session helpers in
- * backend/src/services/timer.service.ts (closeRunningForUser, closeAllForUser,
- * findClosedAtTime, restartTimersForWorkItems).
+ * sessions under it.
  *
  * Writes go through the native driver on the shared `timers` collection, so they
  * land in the oplog and the `timers.liveForUser` publication stays reactive —
@@ -11,7 +9,7 @@
  */
 import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isValidId, isObjectIdHex } from './collections';
 import { normalizeSource, refKey, resolveTicketRefs, sourceSelector } from './ticket-refs';
 import { sumClosedSessions, ticketDayKey, ticketDayTotals } from './redmine-net-hours';
 import { linkedIssueIdOf } from './ticket-link-core';
@@ -36,47 +34,54 @@ function workItems() {
 }
 
 /**
- * Close every running timer session of the user at a break, and say so in
- * Huddle for each (#681). Several run at once when the org allows it (#981).
+ * A start, switch, pause or resume writes the open shift first, even when no
+ * timer exists yet. Concurrent transitions on that shift then conflict, and
+ * Mongo retries the whole transaction with a fresh view of breaks and timers.
+ * A clock-out writes the same document. A stalled transaction cannot lose a
+ * lease and later commit a stale insert. Keep Huddle and other side effects
+ * outside the retryable callback.
  */
-export async function closeRunningForUser(userId, now) {
-  for (const session of await closeAllForUser(userId, now)) {
-    await postTimerUpdate(TimerUpdate.STOPPED, session, { at: justBefore(now) });
-  }
+export function withTimerTransition(userId, clockEventId, work) {
+  const db = rawDb();
+  return db.client.withSession((session) =>
+    session.withTransaction(async () => {
+      const shift = await db.collection('clockevents').updateOne(
+        { _id: new ObjectId(clockEventId), userId, endTime: null },
+        { $inc: { timerRevision: 1 } },
+        { session },
+      );
+      if (!shift.matchedCount) throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
+      return work(session, Date.now());
+    }),
+  );
 }
 
 /**
- * Close every running timer session for the user, at clock-out. Nothing is
- * posted for it: the session's "Working on …" update shows its time, stopped,
- * and the clock-out says the rest. With `startedBy`, only those that began at
- * or before it: finishing a clock-out late must not close a timer of the shift
- * the person has started since. Returns the sessions it closed, as they were,
- * newest first; one another caller closed first is left out.
+ * Close running sessions, newest first. When finishing a clock-out late, use
+ * the event id even if a timer started after the close time was calculated.
+ * Only legacy sessions without an event id need the timestamp cutoff.
  */
-export async function closeAllForUser(userId, now, { startedBy } = {}) {
-  const running = await timers()
-    .find({ userId, endTime: null, ...(startedBy == null ? {} : { startTime: { $lte: startedBy } }) })
-    .sort({ startTime: -1 })
-    .toArray();
+export async function closeAllForUser(userId, now, { clockEventId, session } = {}) {
+  const filter = { userId, endTime: null };
+  if (clockEventId) {
+    filter.$or = [{ clockEventId }, { clockEventId: null, startTime: { $lte: now } }];
+  }
+  const running = await timers().find(filter, { session }).sort({ startTime: -1 }).toArray();
   const closed = [];
-  for (const session of running) {
+  for (const timer of running) {
     const result = await timers().updateOne(
-      { _id: session._id, endTime: null },
+      { _id: timer._id, endTime: null },
       {
         $set: {
-          endTime: now,
-          durationSeconds: Math.max(0, Math.floor((now - session.startTime) / 1000)),
+          endTime: Math.max(now, timer.startTime),
+          durationSeconds: Math.max(0, Math.floor((now - timer.startTime) / 1000)),
         },
-      }
+      },
+      { session },
     );
-    if (result.modifiedCount) closed.push(session);
+    if (result.modifiedCount) closed.push(timer);
   }
   return closed;
-}
-
-/** The timer sessions of the user that closed exactly at `endTime`: those a break stopped. */
-export function findClosedAtTime(userId, endTime) {
-  return timers().find({ userId, endTime }).sort({ startTime: 1 }).toArray();
 }
 
 /**
@@ -162,12 +167,12 @@ export async function redmineTicketDaysFor(userId, { includeLinked = true, only 
  * On the session, not the work item, because one work item spans a whole day
  * and is reused after a break, and the link may change in between.
  */
-export async function redmineStampFor(workItem) {
+export async function redmineStampFor(workItem, session) {
   if (normalizeSource(workItem?.source) !== 'huddle') return {};
   if (!ObjectId.isValid(workItem.ticketId)) return {};
   const ticket = await rawDb()
     .collection('tickets')
-    .findOne({ _id: new ObjectId(workItem.ticketId) }, { projection: { linkedIssue: 1 } });
+    .findOne({ _id: new ObjectId(workItem.ticketId) }, { session, projection: { linkedIssue: 1 } });
   const redmineIssueId = linkedIssueIdOf(ticket);
   return redmineIssueId ? { redmineIssueId } : {};
 }
@@ -202,111 +207,73 @@ export async function redmineClosedSecondsUntil(userId, ticketId, date, cutoffMs
  * The caller's timer running on `entry`'s ticket, whichever day's work item it
  * runs under (a timer started yesterday runs on yesterday's), or null.
  */
-export async function runningOnTicket(userId, entry) {
+export async function runningOnTicket(userId, entry, session) {
   const sourceOf = (item) => item.source || 'huddle';
   const items = await workItems()
-    .find({ userId, ticketId: entry.ticketId }, { projection: { source: 1 } })
+    .find({ userId, ticketId: entry.ticketId }, { session, projection: { source: 1 } })
     .toArray();
   const ids = items
     .filter((item) => sourceOf(item) === sourceOf(entry))
     .map((item) => item._id.toHexString());
-  return timers().findOne({ userId, workItemId: { $in: ids }, endTime: null });
+  return timers().findOne({ userId, workItemId: { $in: ids }, endTime: null }, { session });
 }
 
-const timerStartLocks = () => rawDb().collection('timerstartlocks');
-/** A start lock older than this was left by a crash, and is taken over. */
-const START_LOCK_STALE_MS = 10_000;
-const START_LOCK_WAIT_MS = 100;
-const START_LOCK_TRIES = 50;
-
-/**
- * Runs `work` holding the caller's lock on `entry`'s ticket (any day's work
- * item for it), across server instances: a row in `timerstartlocks` whose
- * unique `_id` is the user and ticket. A second start, or a resume, waits for
- * the first.
- */
-export async function withTicketStartLock(userId, entry, work) {
-  const _id = `${userId}|${entry.source || 'huddle'}|${entry.ticketId}`;
-  for (let tries = 0; ; tries += 1) {
-    try {
-      await timerStartLocks().insertOne({ _id, at: new Date() });
-      break;
-    } catch (error) {
-      if (error?.code !== 11000) throw error;
-      const stale = new Date(Date.now() - START_LOCK_STALE_MS);
-      await timerStartLocks().deleteOne({ _id, at: { $lt: stale } });
-      if (tries >= START_LOCK_TRIES) {
-        throw new Meteor.Error('start-in-progress', 'This ticket is already starting. Try again.');
-      }
-      await new Promise((resolve) => setTimeout(resolve, START_LOCK_WAIT_MS));
-    }
-  }
+/** A named zone lets an overnight run keep its local midnights across DST.
+ * Intl also accepts numeric offsets, which don't identify a time zone. */
+function isTimerZone(tz) {
+  if (typeof tz !== 'string' || !/^[A-Za-z]/.test(tz)) return false;
   try {
-    return await work();
-  } finally {
-    await timerStartLocks().deleteOne({ _id });
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
   }
 }
 
-/**
- * Restart a timer on each of `workItemIds` at `now` (a break's resume), in the
- * shift `clockEventId`, then tell Huddle. Every timer is started before any
- * post (a post can wait seconds on GitHub), and the shift is read again
- * after: one that ended meanwhile (clock-out on another device, auto
- * clock-out) gets its timers closed at its end, as its clock-out would have,
- * and nothing is posted.
- * @returns the timers started and still running
- */
-export async function restartTimersForWorkItems(userId, workItemIds, now, clockEventId) {
-  const ids = workItemIds.filter(isValidId);
+export async function insertTicketTimer(userId, workItem, clockEventId, now, session, tz) {
+  const timer = {
+    _id: new ObjectId(),
+    workItemId: workItem._id.toHexString(),
+    userId,
+    clockEventId,
+    date: workItem.date,
+    ...(isTimerZone(tz) && { tz }),
+    startTime: now,
+    endTime: null,
+    createdAt: new Date(now),
+    ...(await redmineStampFor(workItem, session)),
+  };
+  await timers().insertOne(timer, { session });
+  return timer;
+}
+
+/** Restart every timer the break stopped, in the same transaction as closing the break. */
+export async function restartBreakTimers(userId, clockEventId, breakStart, now, session) {
+  const stopped = await timers()
+    .find({ userId, endTime: breakStart }, { session, projection: { workItemId: 1, tz: 1 } })
+    .sort({ startTime: 1 })
+    .toArray();
+  const ids = stopped.map((timer) => timer.workItemId).filter(isObjectIdHex);
   if (!ids.length) return [];
   const found = await workItems()
-    .find({ _id: { $in: ids.map((id) => new ObjectId(id)) } })
+    .find({ userId, _id: { $in: ids.map((id) => new ObjectId(id)) } }, { session })
     .toArray();
-  // In the order given, so Huddle reads them as they were stopped.
-  const items = ids
-    .map((id) => found.find((item) => item._id.toHexString() === id))
-    .filter(Boolean);
-  const sessions = [];
-  for (const workItem of items) {
-    // As an ordinary start would: under the ticket's lock, and not when another
-    // device already started it again since the break.
-    const session = await withTicketStartLock(userId, workItem, async () => {
-      if (await runningOnTicket(userId, workItem)) return null;
-      const fresh = {
-        _id: new ObjectId(),
-        workItemId: workItem._id.toHexString(),
-        userId,
-        clockEventId,
-        date: workItem.date,
-        startTime: now,
-        endTime: null,
-        createdAt: new Date(),
-        ...(await redmineStampFor(workItem)),
-      };
-      await timers().insertOne(fresh);
-      return fresh;
-    });
-    if (session) sessions.push(session);
+  const items = new Map(found.map((item) => [item._id.toHexString(), item]));
+  const started = [];
+  for (const { workItemId, tz } of stopped) {
+    const item = items.get(workItemId);
+    if (!item || (await runningOnTicket(userId, item, session))) continue;
+    started.push(await insertTicketTimer(userId, item, clockEventId, now, session, tz));
   }
-  if (!sessions.length) return [];
+  return started;
+}
 
-  const shift = await rawDb()
-    .collection('clockevents')
-    .findOne({ _id: new ObjectId(clockEventId) }, { projection: { endTime: 1 } });
-  if (shift?.endTime != null) {
-    const endTime = Math.max(now, shift.endTime);
-    await timers().updateMany(
-      { _id: { $in: sessions.map((session) => session._id) }, endTime: null },
-      { $set: { endTime, durationSeconds: Math.floor((endTime - now) / 1000) } },
-    );
-    return [];
+/** GitHub lookups can take seconds. Announce only after the entire break change commits. */
+export async function announceBreakTimers(timers, now, paused) {
+  for (const timer of timers) {
+    if (paused) await postTimerUpdate(TimerUpdate.STOPPED, timer, { at: justBefore(now) });
+    else await postTimerUpdate(TimerUpdate.RESUMED, timer, { remember: true, at: now });
   }
-  for (const session of sessions) {
-    // The resume's own time: looking up the ticket's GitHub work must not make it read later.
-    await postTimerUpdate(TimerUpdate.RESUMED, session, { remember: true, at: now });
-  }
-  return sessions;
 }
 
 /**

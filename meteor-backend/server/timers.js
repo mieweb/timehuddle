@@ -11,6 +11,7 @@ import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
 import { Timers, WorkItems, Tickets, Teams, ClockEvents, isObjectIdHex, isValidId, rawDb } from './collections';
 import { readableTeamIds } from './permissions';
+import { localSendAdjustment } from './local-time-log';
 import { requireIdentity } from './auth-bridge';
 import { createNotification, userDisplayName } from './notify-core';
 import { requiresApproval, submitChangeRequest } from './timesheet-change-requests';
@@ -35,7 +36,13 @@ import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
 import { coveredSeconds } from '@timehuddle/time-spans';
-import { closeAllForUser, redmineStampFor, runningOnTicket, withTicketStartLock } from './timer-core';
+import {
+  closeAllForUser,
+  insertTicketTimer,
+  redmineStampFor,
+  runningOnTicket,
+  withTimerTransition,
+} from './timer-core';
 import { resolveSettings } from './settings';
 import { discardTimerUpdate, postCheckedOff, postTimerUpdate } from './timer-updates';
 import { TimerUpdate, startAction } from './timer-updates-core';
@@ -111,53 +118,29 @@ async function parallelTimersIn(shift) {
  * newest of them is `previous`, as before #981. With them nothing else stops,
  * and starting a ticket already running gives back its running session.
  */
-async function startTimer(userId, entry, now, discardSessionId) {
+async function startTimer(userId, entry, discardSessionId, tz) {
   const shift = await requireActiveShift(userId);
-  const workItemId = entry._id.toHexString();
+  const clockEventId = shift._id.toHexString();
   const parallel = await parallelTimersIn(shift);
-  // Inserted, then the shift read again: a clock-out that finished meanwhile
-  // (its closing pass already ran) gets this timer closed at its end, and the
-  // start is refused, before anything is announced.
-  const insert = async () => {
-    const sessionId = await Timers.insertAsync({
-      workItemId,
-      userId,
-      clockEventId: shift._id.toHexString(),
-      date: entry.date,
-      startTime: now,
-      endTime: null,
-      createdAt: new Date(now),
-      ...(await redmineStampFor(entry)),
-    });
-    const current = await ClockEvents.findOneAsync(shift._id, { fields: { endTime: 1 } });
-    if (current?.endTime != null) {
-      const endTime = Math.max(now, current.endTime);
-      await Timers.updateAsync(
-        { _id: sessionId, endTime: null },
-        { $set: { endTime, durationSeconds: Math.floor((endTime - now) / 1000) } },
-      );
-      throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
+  const result = await withTimerTransition(userId, clockEventId, async (session, now) => {
+    const paused = await rawDb()
+      .collection('clockbreaks')
+      .findOne({ clockEventId, endTime: null }, { session, projection: { _id: 1 } });
+    if (paused) throw new Meteor.Error('on-break', 'Resume from your break to start a ticket timer');
+
+    if (parallel) {
+      const running = await runningOnTicket(userId, entry, session);
+      if (running) return { running };
     }
-    return sessionId;
-  };
-  if (parallel) {
-    // Two devices starting the same ticket at once: the second waits for the
-    // first and gets its running timer back, rather than a second one.
-    const result = await withTicketStartLock(userId, entry, async () => {
-      const running = await runningOnTicket(userId, entry);
-      return running ? { running } : { sessionId: await insert() };
-    });
-    if (result.running) return { started: result.running, previous: null, update: null };
-    const started = await Timers.findOneAsync(result.sessionId);
-    const update = await announceStart(userId, started, null, discardSessionId);
-    return { started, previous: null, update };
-  }
-  const previous = (await closeAllForUser(userId, now))[0] ?? null;
-  const started = await Timers.findOneAsync(await insert());
+    const previous = parallel ? null : (await closeAllForUser(userId, now, { session }))[0] ?? null;
+    const started = await insertTicketTimer(userId, entry, clockEventId, now, session, tz);
+    return { started, previous };
+  });
+  if (result.running) return { started: result.running, previous: null, update: null };
+  const { started, previous } = result;
   const update = await announceStart(userId, started, previous, discardSessionId);
   return { started, previous, update };
 }
-
 
 /**
  * Tell the team's Huddle about a session that just started (#681): "Started",
@@ -499,8 +482,12 @@ async function trackedTicketSeconds(userId, ticketId, source) {
   ]).toArray();
   const total = agg[0]?.total ?? 0;
   if (normalizeSource(source) !== HUDDLE) return total;
-  const extra = await linkedSendAdjustment(userId, [String(ticketId)]);
-  return total + (extra.get(String(ticketId)) ?? 0);
+  const id = String(ticketId);
+  const [linked, local] = await Promise.all([
+    linkedSendAdjustment(userId, [id]),
+    localSendAdjustment(userId, [id]),
+  ]);
+  return Math.max(0, total + (linked.get(id) ?? 0) + (local.get(id) ?? 0));
 }
 
 /**
@@ -776,8 +763,11 @@ Meteor.methods({
       totals[refKey(REDMINE, issueId)] = seconds;
     }
     const huddleIds = idsBySource.get(HUDDLE) ?? [];
-    // Negative where time was marked "Never send", so applied as it is.
-    for (const [ticketId, seconds] of await linkedSendAdjustment(userId, huddleIds)) {
+    const [linkedAdjustments, localAdjustments] = await Promise.all([
+      linkedSendAdjustment(userId, huddleIds),
+      localSendAdjustment(userId, huddleIds),
+    ]);
+    for (const [ticketId, seconds] of [...linkedAdjustments, ...localAdjustments]) {
       const key = refKey(HUDDLE, ticketId);
       totals[key] = Math.max(0, (totals[key] ?? 0) + seconds);
     }
@@ -865,7 +855,7 @@ Meteor.methods({
     if (startNow) {
       if (isPreviousDate(date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
       // One time for the session closed, the one started and their updates (#959).
-      const result = await startTimer(userId, entry, Date.now(), discardSessionId);
+      const result = await startTimer(userId, entry, discardSessionId, tz);
       session = toPublicSession(result.started);
       update = result.update;
     }
@@ -884,7 +874,6 @@ Meteor.methods({
    * updates; a `now` older apps still send is ignored.
    */
   async 'timers.startSession'({ entryId, tz, discardSessionId } = {}) {
-    const now = Date.now();
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(entryId)) throw new Meteor.Error('not-found', 'WorkItem not found');
@@ -893,7 +882,7 @@ Meteor.methods({
     if (entry.userId !== userId) throw new Meteor.Error('forbidden', 'Forbidden');
     if (isPreviousDate(entry.date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
 
-    const { started, previous, update } = await startTimer(userId, entry, now, discardSessionId);
+    const { started, previous, update } = await startTimer(userId, entry, discardSessionId, tz);
     return {
       session: toPublicSession(started),
       closedSessionId: previous?._id.toHexString() ?? null,

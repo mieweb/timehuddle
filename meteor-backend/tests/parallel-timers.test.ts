@@ -23,10 +23,10 @@ const ticketIds: string[] = [];
 
 type Session = { id: string; workItemId: string };
 
-async function start(ticketId: string) {
+async function start(ticketId: string, tz?: string) {
   const res = await wormhole<{ entry: { id: string }; session: Session }>(
     'timers.createEntry',
-    { ticketId, date: new Date().toISOString().split('T')[0], startNow: true, notifyAdmins: false },
+    { ticketId, date: new Date().toISOString().split('T')[0], startNow: true, notifyAdmins: false, tz },
     jwt,
   );
   expect(res.ok).toBe(true);
@@ -106,12 +106,59 @@ afterAll(async () => {
   await db.collection('tickets').deleteMany({ teamId });
   await db.collection('workitems').deleteMany({ userId });
   await db.collection('timers').deleteMany({ userId });
+  const shifts = await db.collection('clockevents').distinct('_id', { teamId });
+  await db.collection('clockbreaks').deleteMany({ clockEventId: { $in: shifts.map(String) } });
   await db.collection('clockevents').deleteMany({ teamId });
   await purgeUser(USER.email);
   await closeDb();
 });
 
 describe('parallel timers on', () => {
+  it('keeps each timer’s original zone and work date through a break on either start path', async () => {
+    await setParallel(true);
+    expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
+    const date = new Date().toISOString().slice(0, 10);
+    const a = await start(ticketIds[0], 'America/Indiana/Indianapolis');
+    const b = await wormhole<{ entry: { id: string } }>(
+      'timers.createEntry',
+      { ticketId: ticketIds[1], date, notifyAdmins: false },
+      jwt,
+    );
+    expect(b.ok).toBe(true);
+    const entryId = b.result.entry.id;
+    expect((await wormhole('timers.startSession', { entryId, tz: 'America/Phoenix' }, jwt)).ok).toBe(true);
+
+    const db = await getDb();
+    const checkZones = async () => {
+      const timers = await db.collection('timers').find({ userId, endTime: null }).toArray();
+      expect(timers).toHaveLength(2);
+      expect(timers.find((timer) => timer.workItemId === a.workItemId)).toMatchObject({
+        date, tz: 'America/Indiana/Indianapolis',
+      });
+      expect(timers.find((timer) => timer.workItemId === entryId)).toMatchObject({
+        date, tz: 'America/Phoenix',
+      });
+    };
+    await checkZones();
+    expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
+    expect((await wormhole('clock.resume', { teamId }, jwt)).ok).toBe(true);
+    await checkZones();
+  });
+
+  it('leaves missing or invalid zones unset, including on a break restart', async () => {
+    await setParallel(true);
+    const shift = await wormhole<{ id: string }>('clock.start', { teamId }, jwt);
+    expect(shift.ok).toBe(true);
+    await start(ticketIds[0]);
+    await start(ticketIds[1], 'Invalid/Zone');
+    expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
+    expect((await wormhole('clock.resume', { teamId }, jwt)).ok).toBe(true);
+    const db = await getDb();
+    const timers = await db.collection('timers').find({ clockEventId: shift.result.id }).toArray();
+    expect(timers).toHaveLength(4);
+    for (const timer of timers) expect(timer).not.toHaveProperty('tz');
+  });
+
   it('keeps every timer running, through a break, until clock-out', async () => {
     await setParallel(true);
     expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
@@ -139,13 +186,85 @@ describe('parallel timers on', () => {
     expect((await running()).sessions).toEqual([]);
   });
 
-  it('gives back one timer when two devices start the same ticket at once', async () => {
+  it('serializes concurrent starts without taking over or releasing a legacy lease', async () => {
     await setParallel(true);
     expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
-    const [first, second] = await Promise.all([start(ticketIds[1]), start(ticketIds[1])]);
-    expect(first.id).toBe(second.id);
-    expect((await running()).sessions.map((s) => s.id)).toEqual([first.id]);
-    expect((await wormhole('clock.stop', { teamId }, jwt)).ok).toBe(true);
+    const db = await getDb();
+    // A stalled owner may still exist during a rolling deployment. The old
+    // 10-second lease is never a reason to enter the critical section.
+    const leases = db.collection<{ _id: string; at: Date; token: string }>('timerstartlocks');
+    const lease = {
+      _id: [userId, 'huddle', ticketIds[1]].join('|'),
+      at: new Date(Date.now() - 30_000),
+      token: 'other-owner',
+    };
+    await leases.insertOne(lease);
+    try {
+      const [first, second] = await Promise.all([start(ticketIds[1]), start(ticketIds[1])]);
+      expect(first.id).toBe(second.id);
+      expect((await running()).sessions.map((s) => s.id)).toEqual([first.id]);
+      expect(await leases.findOne({ _id: lease._id })).toEqual(lease);
+    } finally {
+      await leases.deleteOne({ _id: lease._id, token: lease.token });
+    }
+  });
+
+  it('cannot start a timer while the shift is paused', async () => {
+    await setParallel(true);
+    expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
+    const a = await start(ticketIds[0]);
+    expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
+    const startOnBreak = await wormhole('timers.startSession', { entryId: a.workItemId }, jwt);
+    expect(startOnBreak.ok).toBe(false);
+    expect((await running()).sessions).toEqual([]);
+    expect((await wormhole('clock.resume', { teamId }, jwt)).ok).toBe(true);
+    expect((await running()).sessions.map((s) => s.workItemId)).toEqual([a.workItemId]);
+  });
+
+  it('a pause racing a resume sees all the restarted timers or none', async () => {
+    await setParallel(true);
+    expect((await wormhole('clock.start', { teamId }, jwt)).ok).toBe(true);
+    const a = await start(ticketIds[0]);
+    const b = await start(ticketIds[1]);
+    expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
+
+    const [resume, pause] = await Promise.all([
+      wormhole('clock.resume', { teamId }, jwt),
+      wormhole('clock.pause', { teamId }, jwt),
+    ]);
+    expect(resume.ok).toBe(true);
+    const active = await wormhole<{ isPaused: boolean }>('clock.active', { teamId }, jwt);
+    // If pause came first, the shift was still paused and that call failed.
+    // Otherwise it must have stopped both timers, and resume can restore both.
+    expect(active.result.isPaused).toBe(pause.ok);
+    if (pause.ok) {
+      expect((await running()).sessions).toEqual([]);
+      expect((await wormhole('clock.resume', { teamId }, jwt)).ok).toBe(true);
+    }
+    expect((await running()).sessions.map((s) => s.workItemId).sort()).toEqual(
+      [a.workItemId, b.workItemId].sort(),
+    );
+  });
+
+  it('a clock-out racing a resume leaves no running timers or open break', async () => {
+    await setParallel(true);
+    const shift = await wormhole<{ id: string }>('clock.start', { teamId }, jwt);
+    expect(shift.ok).toBe(true);
+    await start(ticketIds[0]);
+    await start(ticketIds[1]);
+    expect((await wormhole('clock.pause', { teamId }, jwt)).ok).toBe(true);
+
+    const [, stop] = await Promise.all([
+      wormhole('clock.resume', { teamId }, jwt),
+      wormhole('clock.stop', { teamId }, jwt),
+    ]);
+    expect(stop.ok).toBe(true);
+    const db = await getDb();
+    const clockEventId = shift.result.id;
+    expect(await db.collection('clockbreaks').countDocuments({ clockEventId, endTime: null })).toBe(0);
+    const timers = await db.collection('timers').find({ clockEventId }).toArray();
+    expect(timers.length).toBeGreaterThanOrEqual(2);
+    for (const timer of timers) expect(timer.endTime).toBeGreaterThanOrEqual(timer.startTime);
   });
 
   it('gives back a ticket’s timer still running from an earlier day', async () => {
