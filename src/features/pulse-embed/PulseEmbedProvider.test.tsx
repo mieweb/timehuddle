@@ -333,6 +333,27 @@ describe('PulseEmbedProvider', () => {
     expect(embed.runtimePaused).toBe(true);
   });
 
+  it('a slow read answering after a newer one changes nothing and wakes nothing', async () => {
+    const fake = fakePulse();
+    void setPulseAccount('u1');
+    let answerFirst: (list: PulseUploadTypesList) => void = () => {};
+    let calls = 0;
+    mount(fake.client, {
+      loadTypes: () =>
+        ++calls === 1
+          ? new Promise<PulseUploadTypesList>((resolve) => (answerFirst = resolve))
+          : Promise.resolve(typesList({ runtimePaused: true })),
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    act(() => embed.refresh());
+    await vi.waitFor(() => expect(embed.runtimePaused).toBe(true));
+    await act(async () => answerFirst(typesList()));
+    await settle();
+    expect(embed.runtimePaused).toBe(true);
+    expect(methods(fake)).not.toContain('resumeOutbox');
+    expect(methods(fake)).not.toContain('prewarm');
+  });
+
   it('still resumes the outbox with Pulse in the app off on every team (AD25)', async () => {
     const fake = fakePulse({
       drafts: [{ ...draftSeed('d1'), state: 'ready' }],

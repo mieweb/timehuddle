@@ -128,6 +128,28 @@ export function decideSignOut(facts: SignOutFacts): SignOutPlan {
   }
 }
 
+const sharedPolicyKey = (userId: string) => `pulse.sharedDevice.${userId}`;
+
+/** The "Shared phones" policy last seen for `userId` on this phone, or null when none was. */
+export function readSharedPolicy(userId: string | null): boolean | null {
+  if (!userId) return null;
+  try {
+    const saved = localStorage.getItem(sharedPolicyKey(userId));
+    return saved === null ? null : saved === '1';
+  } catch {
+    return null;
+  }
+}
+
+/** Remember `userId`'s policy, for a sign-out before the team settings load (offline, at launch). */
+export function saveSharedPolicy(userId: string, shared: boolean): void {
+  try {
+    localStorage.setItem(sharedPolicyKey(userId), shared ? '1' : '0');
+  } catch {
+    // Not remembered: the next sign-out before the settings load asks as a shared phone.
+  }
+}
+
 /** Any of the person's teams has "Shared phones" on (O7: per team, any one counts). */
 export function anyTeamSharedDevice(
   teams: Readonly<Record<string, Partial<PulseTeamSettings>>> | null,

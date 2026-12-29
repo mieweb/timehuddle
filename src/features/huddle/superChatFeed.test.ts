@@ -13,7 +13,7 @@ import {
   postEditedAt,
   postRevisions,
   keptAttachments,
-  withDeliveredClockVideo,
+  withClockVideoProgress,
   withTodayConversation,
   conversationThreadId,
   toConversationTopics,
@@ -779,20 +779,40 @@ describe('postsToConversations', () => {
           missingVideos: [],
           attachments: [{ mediaId: 'm1', type: 'video', url: '/pulsevault/artifacts/v1' }],
         });
-        const merged = withDeliveredClockVideo(live, landed);
+        const merged = withClockVideoProgress(live, landed);
         expect(merged.attachments).toEqual(landed.attachments);
         expect(merged.likes).toEqual(live.likes);
         expect(labelOf(merged)).toBe('Plan');
         expect(postEditedAt(merged)).toBeUndefined();
-        expect(withDeliveredClockVideo(merged, live)).toBe(merged);
+        expect(withClockVideoProgress(merged, live)).toBe(merged);
 
         const edited = { ...live, updatedAt: at };
-        expect(withDeliveredClockVideo(edited, landed)).toBe(edited);
-        const deliveredAfterEdit = withDeliveredClockVideo(edited, { ...landed, updatedAt: at });
+        expect(withClockVideoProgress(edited, landed)).toBe(edited);
+        const deliveredAfterEdit = withClockVideoProgress(edited, { ...landed, updatedAt: at });
         expect(postEditedAt(deliveredAfterEdit)).toBe(at);
         expect(deliveredAfterEdit.attachments).toEqual(landed.attachments);
       },
     );
+
+    it('picks up a cancelled or overdue video with no attachment change, and never steps back', () => {
+      const onItsWay = { uploadId: 'up1', role: 'plan' as const, at };
+      const live = makePost({ id: 'plan', likes: ['user-priya'], pendingVideos: [onItsWay] });
+      const overdue = makePost({
+        id: 'plan',
+        pendingVideos: [{ ...onItsWay, overdueAt: at }],
+      });
+      const cancelled = makePost({ id: 'plan', pendingVideos: [], missingVideos: [onItsWay] });
+
+      const late = withClockVideoProgress(live, overdue);
+      expect(late.pendingVideos).toEqual(overdue.pendingVideos);
+      expect(late.likes).toEqual(live.likes);
+      const missing = withClockVideoProgress(late, cancelled);
+      expect(missing.pendingVideos).toEqual([]);
+      expect(missing.missingVideos).toEqual([onItsWay]);
+      // An older snapshot never undoes it.
+      expect(withClockVideoProgress(missing, live)).toBe(missing);
+      expect(withClockVideoProgress(missing, overdue)).toBe(missing);
+    });
   });
 
   describe('ticket links', () => {

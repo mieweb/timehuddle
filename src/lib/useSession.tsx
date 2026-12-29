@@ -118,8 +118,6 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         console.log(
           `[TimeHuddle] fetchSession: getMe resolved in ${(performance.now() - t).toFixed(0)}ms — no user found`,
         );
-        // Only a refused resume drops the token; a network error keeps it (and the drafts).
-        if (hadToken && !localStorage.getItem('meteor_resume_token')) noteSessionExpired();
         setUser(null);
       }
     } catch (err) {
@@ -137,6 +135,11 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setLoading(false);
     }
   }, []);
+
+  // Only the server refusing the stored session is an expiry, whenever that
+  // resume runs (here or on a background reconnect); a network error keeps
+  // the session's token and the drafts. Subscribed before the first fetch.
+  useEffect(() => getDdpClient().onAuthRefused(noteSessionExpired), []);
 
   useEffect(() => {
     fetchSession();

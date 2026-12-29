@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DdpTimeoutError, getDdpClient } from './ddp';
+import { DdpMethodError, DdpTimeoutError, getDdpClient } from './ddp';
 
 describe('getCurrentUser without a stored session', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -161,12 +161,33 @@ describe('method timeouts', () => {
     expect(localStorage.getItem('meteor_resume_token')).toBe('stored');
   });
 
-  it('drops the stored login when the server rejects it', async () => {
+  it('drops the stored login when the server rejects it, and says so', async () => {
     localStorage.setItem('meteor_resume_token', 'stale');
-    vi.spyOn(client, 'call').mockRejectedValue(new Error('You are not logged in'));
+    vi.spyOn(client, 'call').mockRejectedValue(
+      new DdpMethodError({ error: 403, reason: "You've been logged out by the server" }),
+    );
+    const refused = vi.fn();
+    const stop = client.onAuthRefused(refused);
 
     await expect(internals.tryResumeLogin()).resolves.toBe(false);
+    stop();
     expect(localStorage.getItem('meteor_resume_token')).toBeNull();
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a lost connection', new Error('DDP connection lost')],
+    ['a rate limit', new DdpMethodError({ error: 'too-many-requests', reason: 'Slow down' })],
+  ])('keeps the stored login on %s', async (_, error) => {
+    localStorage.setItem('meteor_resume_token', 'fine');
+    vi.spyOn(client, 'call').mockRejectedValue(error);
+    const refused = vi.fn();
+    const stop = client.onAuthRefused(refused);
+
+    await expect(internals.tryResumeLogin()).resolves.toBe(false);
+    stop();
+    expect(localStorage.getItem('meteor_resume_token')).toBe('fine');
+    expect(refused).not.toHaveBeenCalled();
   });
 
   it('rejects the other calls in flight with the timeout, not a lost connection', async () => {

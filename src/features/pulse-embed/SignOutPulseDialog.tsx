@@ -35,7 +35,9 @@ import {
   deleteUnsent,
   dismissPulseSignOutNotice,
   pulseSignOutNotice,
+  readSharedPolicy,
   rememberPulseForSignOut,
+  saveSharedPolicy,
   sendNowMode,
   sendUnsent,
   SIGN_OUT_TEXT,
@@ -244,13 +246,23 @@ export function usePulseSignOut({
 }: UsePulseSignOutOptions): PulseSignOut {
   const embed = usePulseEmbed();
   const client = embed.status === 'ready' ? embed.client : null;
-  const shared = anyTeamSharedDevice(embed.teams);
+  // The team settings load after Pulse is ready; until then, the policy last seen here.
+  const loadedPolicy = embed.teams ? anyTeamSharedDevice(embed.teams) : null;
+  const policy = loadedPolicy ?? readSharedPolicy(userId);
+  // An unknown policy asks as a shared phone does: asking loses nothing.
+  const shared = policy ?? true;
   const knownUnsent = embed.usage?.unsent ?? null;
 
-  // For a session that ends on its own, after the app has unmounted.
   useEffect(() => {
-    if (userId && client) rememberPulseForSignOut({ userId, client, shared });
-  }, [userId, client, shared]);
+    if (userId && loadedPolicy !== null) saveSharedPolicy(userId, loadedPolicy);
+  }, [userId, loadedPolicy]);
+
+  // For a session that ends on its own, after the app has unmounted. That
+  // deletes videos, so only on a phone known to be shared.
+  const knownShared = policy === true;
+  useEffect(() => {
+    if (userId && client) rememberPulseForSignOut({ userId, client, shared: knownShared });
+  }, [userId, client, knownShared]);
 
   const [asking, setAsking] = useState<Asking | null>(null);
   const live = useRef({ client, shared, knownUnsent, signOut, online, usageWaitMs });
@@ -268,8 +280,10 @@ export function usePulseSignOut({
     checking.current = true;
     try {
       const { client: c, shared: isShared, knownUnsent: known, online: isOnline } = live.current;
-      // A fresh count: the provider's is read a moment after each change.
-      const unsent = c ? await freshUnsent(c, known, live.current.usageWaitMs) : known;
+      // A fresh count: the provider's is read a moment after each change. A
+      // shared phone never falls back to it, since it may predate a new take.
+      const fallback = isShared ? null : known;
+      const unsent = c ? await freshUnsent(c, fallback, live.current.usageWaitMs) : fallback;
       const plan = decideSignOut({
         initiator: 'user',
         available: c !== null,

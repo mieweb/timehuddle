@@ -194,6 +194,36 @@ describe('kept videos', () => {
       await db.collection('notifications').countDocuments({ userId: ownerId, 'data.uploadId': grant.result.uploadId, 'data.state': 'kept' }),
     ).toBe(1);
   });
+
+  it('moved to two places at once, goes to one of them only', async () => {
+    const db = await getDb();
+    const gone = new ObjectId();
+    await db.collection('tickets').insertOne({ _id: gone, teamId, title: 'Gone too', status: 'open', createdAt: new Date() });
+    const grant = await beginTicket(gone.toHexString());
+    expect(grant.ok, grant.error).toBe(true);
+    await db.collection('tickets').updateOne({ _id: gone }, { $set: { status: 'deleted' } });
+    await uploadVideo(grant.result);
+    expect(await landed(grant.result.uploadId)).toMatchObject({ state: 'kept' });
+
+    const places = [new ObjectId(), new ObjectId()];
+    await db.collection('tickets').insertMany(
+      places.map((_id, i) => ({
+        _id, teamId, title: `Place ${i + 1}`, github: '', status: 'open', createdBy: ownerId, assignedTo: [], createdAt: new Date(),
+      })),
+    );
+    const move = (id: ObjectId) =>
+      wormhole(
+        'pulseUploads.retarget',
+        { uploadId: grant.result.uploadId, type: 'ticket.video', target: { kind: 'ticket', id: id.toHexString() } },
+        ownerJwt,
+      );
+    const answers = await Promise.all(places.map(move));
+    expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+    expect(answers.find((answer) => !answer.ok)?.error).toMatch(/moved already|being moved/);
+    expect(await db.collection('attachments').countDocuments({ videoid: grant.result.artifactId })).toBe(1);
+    expect(await rowOf(grant.result.uploadId)).toMatchObject({ state: 'delivered' });
+    expect((await rowOf(grant.result.uploadId))!.moveClaim).toBeUndefined();
+  });
 });
 
 describe('delivered videos', () => {

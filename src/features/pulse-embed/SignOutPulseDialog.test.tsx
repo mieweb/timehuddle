@@ -193,6 +193,7 @@ describe('usePulseSignOut', () => {
 
   beforeEach(() => {
     online = true;
+    localStorage.clear();
     signOut.mockClear();
     resetPulseSignOut();
     resetPulseAccount();
@@ -261,7 +262,13 @@ describe('usePulseSignOut', () => {
     const client = { usage: () => new Promise(() => {}) } as unknown as PulseClient;
     render(
       <PulseEmbedContext.Provider
-        value={{ ...PULSE_EMBED_OFF, status: 'ready', client, usage: { unsent: 2 } as never }}
+        value={{
+          ...PULSE_EMBED_OFF,
+          status: 'ready',
+          client,
+          teams: { t1: team() },
+          usage: { unsent: 2 } as never,
+        }}
       >
         <SignOutButton userId="u1" signOut={signOut} usageWaitMs={10} />
       </PulseEmbedContext.Provider>,
@@ -270,6 +277,46 @@ describe('usePulseSignOut', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     expect(screen.getByText("2 videos haven't been sent")).toBeTruthy();
     expect(signOut).not.toHaveBeenCalled();
+  });
+
+  it('shared phone: a count Pulse fails to read is unknown, never the last one read', async () => {
+    const client = { usage: () => Promise.reject(new Error('busy')) } as unknown as PulseClient;
+    render(
+      <PulseEmbedContext.Provider
+        value={{
+          ...PULSE_EMBED_OFF,
+          status: 'ready',
+          client,
+          teams: { t1: team({ pulseSharedDevice: true }) },
+          usage: { unsent: 0 } as never,
+        }}
+      >
+        <SignOutButton userId="u1" signOut={signOut} />
+      </PulseEmbedContext.Provider>,
+    );
+    await tapSignOut();
+    expect(screen.getByText(SIGN_OUT_TEXT.sharedTitleUnknown)).toBeTruthy();
+    expect(signOut).not.toHaveBeenCalled();
+  });
+
+  it('before the team settings load, uses the policy last seen here, else asks as a shared phone', async () => {
+    const drafts = [draft('d1', 'draft')];
+    fake = createFakePulse({ online: true, drafts });
+    mount({ status: 'ready', client: fake.client, teams: null, usage: null });
+    await tapSignOut();
+    expect(screen.queryByRole('button', { name: SIGN_OUT_TEXT.keep })).toBeNull();
+    expect(screen.getByRole('button', { name: SIGN_OUT_TEXT.deleteAndSignOut })).toBeTruthy();
+    cleanup();
+    fake.dispose();
+
+    // Seen as a personal phone once: offered again before the settings load.
+    fake = mountFake(drafts, { t1: team() });
+    cleanup();
+    fake.dispose();
+    fake = createFakePulse({ online: true, drafts });
+    mount({ status: 'ready', client: fake.client, teams: null, usage: null });
+    await tapSignOut();
+    expect(screen.getByRole('button', { name: SIGN_OUT_TEXT.keep })).toBeTruthy();
   });
 
   it('asks even with "Pulse in the app" off on every team (AD25)', async () => {
@@ -463,6 +510,7 @@ describe('SessionProvider and a shared phone', () => {
   let fake: FakePulseHandle;
   let refetch: () => Promise<void>;
   let getCurrentUser: ReturnType<typeof vi.fn>;
+  let refuseAuth: () => void;
 
   function Probe() {
     const session = useSession();
@@ -493,9 +541,14 @@ describe('SessionProvider and a shared phone', () => {
       createdAt: null,
       releaseNotesSeenVersion: null,
     }));
+    refuseAuth = () => {};
     fakeDdp.current = {
       getCurrentUser,
       onReconnect: () => () => {},
+      onAuthRefused: (fn: () => void) => {
+        refuseAuth = fn;
+        return () => {};
+      },
       logout: async () => {},
       markNativeAppSeen: async () => {},
     };
@@ -529,12 +582,23 @@ describe('SessionProvider and a shared phone', () => {
     expect(notice()).toBeNull();
   });
 
-  it('a refused session (the token is dropped) deletes the unsent videos and says so', async () => {
-    // The server refused the resume login: the client drops the token, then answers null.
+  it('a network error that drops the token signs out for now and keeps the videos', async () => {
     getCurrentUser.mockImplementation(async () => {
       localStorage.removeItem(TOKEN);
       return null;
     });
+    await act(() => refetch());
+    expect(screen.getByTestId('who').textContent).toBe('none');
+    await settled();
+    expect(fake.calls.map((c) => c.method)).not.toContain('purge');
+    expect(notice()).toBeNull();
+  });
+
+  it('a refused session deletes the unsent videos and says so, wherever the resume ran', async () => {
+    // The server refused the resume login (here, on a background reconnect
+    // before this fetch): the client says so, then answers null.
+    refuseAuth();
+    getCurrentUser.mockResolvedValue(null);
     await act(() => refetch());
     expect(screen.getByTestId('who').textContent).toBe('none');
     await settled();

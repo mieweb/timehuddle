@@ -81,7 +81,7 @@ import {
   topicAcceptsPosts,
   topicIdOfThread,
   topicTitle,
-  withDeliveredClockVideo,
+  withClockVideoProgress,
   withTodayConversation,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
@@ -596,7 +596,7 @@ export default function Huddle() {
         });
       }
       const currentPost = byId.get(id)!;
-      const merged = withDeliveredClockVideo(currentPost, restPost);
+      const merged = withClockVideoProgress(currentPost, restPost);
       if (merged !== currentPost) byId.set(id, merged);
       // Linking or stopping a timer doesn't touch its post either, and may come
       // on top of any merge above: fill a missing timer, and keep the stint's

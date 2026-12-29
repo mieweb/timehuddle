@@ -57,7 +57,7 @@ interface DdpMessage {
   fields?: Record<string, unknown>;
   cleared?: string[];
   result?: unknown;
-  error?: { reason?: string; message?: string };
+  error?: { error?: string | number; reason?: string; message?: string };
   subs?: string[];
   session?: string;
 }
@@ -72,6 +72,16 @@ export class DdpTimeoutError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'DdpTimeoutError';
+  }
+}
+
+/** The server answered a method with an error (as opposed to the socket failing). */
+export class DdpMethodError extends Error {
+  readonly error: string | number | undefined;
+  constructor(error: { error?: string | number; reason?: string; message?: string }) {
+    super(error.reason ?? error.message);
+    this.name = 'DdpMethodError';
+    this.error = error.error;
   }
 }
 
@@ -116,6 +126,7 @@ class DdpClient {
   private backgroundAttempt = 0;
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectListeners = new Set<Listener>();
+  private authRefusedListeners = new Set<Listener>();
   private disconnectListeners = new Set<Listener>();
   status: 'idle' | 'connecting' | 'connected' | 'failed' = 'idle';
 
@@ -127,6 +138,16 @@ class DdpClient {
   public onReconnect(fn: Listener): () => void {
     this.reconnectListeners.add(fn);
     return () => this.reconnectListeners.delete(fn);
+  }
+
+  /**
+   * Notified when the server refuses the stored session (an expired or
+   * revoked resume token), whenever that resume runs: never for a socket that
+   * failed, which keeps the token for the next try. Returns an unsubscribe fn.
+   */
+  public onAuthRefused(fn: Listener): () => void {
+    this.authRefusedListeners.add(fn);
+    return () => this.authRefusedListeners.delete(fn);
   }
 
   /**
@@ -371,7 +392,12 @@ class DdpClient {
     } catch (err) {
       // A timeout says nothing about the token; keep it so the next call can retry.
       if (err instanceof DdpTimeoutError) throw err;
-      localStorage.removeItem('meteor_resume_token');
+      // Only the server refusing the token ends the session. A socket that
+      // dropped, or a rate limit, keeps it for the next try.
+      if (err instanceof DdpMethodError && err.error !== 'too-many-requests') {
+        localStorage.removeItem('meteor_resume_token');
+        for (const fn of this.authRefusedListeners) fn();
+      }
       return false;
     }
   }
@@ -556,7 +582,7 @@ class DdpClient {
         const pending = data.id ? this.pendingMethods.get(data.id) : undefined;
         if (pending && data.id) {
           this.pendingMethods.delete(data.id);
-          if (data.error) pending.reject(new Error(data.error.reason ?? data.error.message));
+          if (data.error) pending.reject(new DdpMethodError(data.error));
           else pending.resolve(data.result);
         }
         break;

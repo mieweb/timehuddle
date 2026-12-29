@@ -564,6 +564,9 @@ async function keptVideo(row) {
   };
 }
 
+/** How long a Move to holds a kept video before another may take it over (a call that died mid-way). */
+const MOVE_CLAIM_MS = 2 * 60 * 1000;
+
 async function retarget({ userId }, args) {
   const value = refuse(checkRetargetArgs(userId, args));
   const row = await ownRow(userId, value.uploadId);
@@ -572,11 +575,41 @@ async function retarget({ userId }, args) {
   }
   const place = await resolvePlace(userId, value.type, value.target);
   const destination = { ...place.resolved, pulseUploadId: row._id, uploadType: value.type };
-  const outcome = await deliverPulseVideo(userId, destination, await keptVideo(row));
-  if (outcome.state !== 'done') throw new Meteor.Error('not-found', outcome.reason);
+
+  // Claim the kept video, with where it is going, before anything is
+  // delivered, so two moves at once can't each attach it somewhere.
   const now = new Date();
+  const claimed = await pulseUploadsCollection().updateOne(
+    {
+      _id: row._id,
+      state: 'kept',
+      $or: [{ moveClaim: null }, { 'moveClaim.at': { $lt: new Date(now.getTime() - MOVE_CLAIM_MS) } }],
+    },
+    { $set: { moveClaim: { type: value.type, targetKey: value.targetKey, at: now } } },
+  );
+  if (!claimed.matchedCount) {
+    const current = await pulseUploadsCollection().findOne({ _id: row._id }, { projection: { state: 1 } });
+    throw new Meteor.Error(
+      'conflict',
+      current?.state === 'kept' ? 'That video is being moved already. Try again in a moment.' : 'That video was moved already',
+    );
+  }
+  const release = () =>
+    pulseUploadsCollection().updateOne({ _id: row._id, 'moveClaim.at': now }, { $unset: { moveClaim: '' } });
+
+  let outcome;
+  try {
+    outcome = await deliverPulseVideo(userId, destination, await keptVideo(row));
+  } catch (err) {
+    await release();
+    throw err;
+  }
+  if (outcome.state !== 'done') {
+    await release();
+    throw new Meteor.Error('not-found', outcome.reason);
+  }
   const { matchedCount } = await pulseUploadsCollection().updateOne(
-    { _id: row._id, state: 'kept' },
+    { _id: row._id, state: 'kept', 'moveClaim.at': now },
     {
       $set: {
         type: value.type,
@@ -595,6 +628,7 @@ async function retarget({ userId }, args) {
         deliveredAt: now,
         updatedAt: now,
       },
+      $unset: { moveClaim: '' },
     },
   );
   if (!matchedCount) throw new Meteor.Error('conflict', 'That video was moved already');

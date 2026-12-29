@@ -171,6 +171,8 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
   live.current = { toast, refetchClock, loadTypes, now, restartRequired, routerNavigate };
   /** The server's pause, as soon as it answers (state lags a render behind). */
   const pausedRef = useRef<boolean | null>(null);
+  /** The latest syncServer call; an older one that answers late is dropped. */
+  const syncGeneration = useRef(0);
 
   const clientRef = useRef<PulseClient | null>(null);
   const configuredRef = useRef(false);
@@ -268,6 +270,10 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
   const syncServer = useCallback(async (): Promise<boolean> => {
     const c = clientRef.current;
     if (!c || !accountApplied.current) return false;
+    // Only the latest read counts: an older one answering late must not undo
+    // it, or wake Pulse after it paused.
+    const generation = ++syncGeneration.current;
+    const superseded = () => generation !== syncGeneration.current;
     const usage = readUsage();
     let list: PulseUploadTypesList;
     try {
@@ -277,6 +283,7 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
       console.warn('[pulse-embed] pulseUploadTypes.list failed:', error);
       return false;
     }
+    if (superseded()) return false;
     pausedRef.current = list.runtimePaused;
     setTypes(list.types);
     setTeams(list.teams);
@@ -287,10 +294,12 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     // In 0.1.0 even an empty resume boots Pulse and binds its runtime to
     // this account. Avoid that on disabled teams. If usage failed, resume
     // anyway so an interrupted upload is never stranded by a failed read.
-    if (canRecord || (await usage)?.unsent !== 0) {
+    const unsent = (await usage)?.unsent;
+    if (superseded()) return false;
+    if (canRecord || unsent !== 0) {
       await c.resumeOutbox().catch((error) => console.warn('[pulse-embed] resumeOutbox:', error));
     }
-    if (canRecord) {
+    if (canRecord && !superseded()) {
       await c.prewarm().catch((error) => console.warn('[pulse-embed] prewarm:', error));
     }
     return true;
