@@ -10,9 +10,8 @@ const MONGO_URL =
  * E2E Test: Removing a Member From the Organization
  *
  * Signs up a throwaway user rather than removing a seed user — the seed users
- * are shared by the rest of the suite. A fresh sign-up is also the case that
- * used to fail: it is auto-joined to the default organization and gets a
- * Personal team inside it, which kept the row in the table after Remove.
+ * are shared by the rest of the suite. Their Personal team is stored in the
+ * default organization, which once kept the row in the table after Remove.
  */
 test.describe('Organization Member Removal', () => {
   const createdUserEmails: string[] = [];
@@ -43,7 +42,7 @@ test.describe('Organization Member Removal', () => {
     const firstName = `Rm${String(timestamp).slice(-6)}`;
     const fullName = `${firstName} User`;
 
-    // ── The member signs up and lands in the default organization ──────────
+    // ── The member signs up and is added to the default organization ────────
     const memberContext = await browser.newContext();
     const memberPage = await memberContext.newPage();
     await memberPage.goto('/app?mode=signup');
@@ -59,6 +58,21 @@ test.describe('Organization Member Removal', () => {
     await memberPage.getByRole('button', { name: 'Claim username' }).click();
     await expect(memberPage).toHaveURL(/\/app\/(dashboard|org|enterprise)/, { timeout: 15000 });
     await memberContext.close();
+    const mongoClient = await MongoClient.connect(MONGO_URL);
+    try {
+      const db = mongoClient.db();
+      const user = await db.collection('users').findOne({ 'emails.address': email });
+      const org = await db.collection('organizations').findOne({ slug: 'default' });
+      await db.collection('org_members').insertOne({
+        orgId: org!._id.toHexString(),
+        userId: String(user!._id),
+        role: 'member',
+        auto: false,
+        createdAt: new Date(),
+      });
+    } finally {
+      await mongoClient.close();
+    }
 
     // ── The owner removes them ─────────────────────────────────────────────
     await loginAs(page, TEST_USERS.owner1);

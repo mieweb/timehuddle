@@ -15,7 +15,6 @@ import {
   getOwnedOrgIds,
   teamsSelectorFor,
   visibleTeamsSelector,
-  autoJoinOrgUnlessRemoved,
 } from './org-helpers';
 import { createNotification } from './notify-core';
 import {
@@ -83,7 +82,6 @@ export async function ensurePersonalTeam(userId) {
     createdAt: new Date(),
   };
   await Teams.insertAsync(doc);
-  await autoJoinOrgUnlessRemoved(doc.orgId, userId);
   return doc;
 }
 
@@ -405,18 +403,12 @@ Meteor.methods({
     }
 
     const accessibleOrgIds = await getAccessibleOrgIds(userId);
-    let orgId = requestedOrgId ?? accessibleOrgIds[0] ?? null;
-
+    const orgId = requestedOrgId ?? accessibleOrgIds[0];
     if (!orgId) {
-      const defaultOrg = await ensureDefaultOrganization();
-      await addOrgMember(defaultOrg._id.toHexString(), userId, 'member', true);
-      orgId = defaultOrg._id.toHexString();
+      throw new Meteor.Error('bad-request', 'Create or join an organization before creating a team');
     }
-
-    if (requestedOrgId && !accessibleOrgIds.includes(requestedOrgId)) {
-      const defaultOrg = await ensureDefaultOrganization();
-      await addOrgMember(defaultOrg._id.toHexString(), userId, 'member', true);
-      orgId = defaultOrg._id.toHexString();
+    if (!accessibleOrgIds.includes(orgId)) {
+      throw new Meteor.Error('forbidden', 'You are not in this organization');
     }
 
     if (parentTeamId) {

@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import {
   createUserAndGetJwt,
+  joinDefaultOrg,
   wormhole,
   getDb,
   closeDb,
@@ -51,6 +52,8 @@ beforeAll(async () => {
   memberUserId = String(
     (await db.collection('users').findOne({ 'emails.address': MEMBER.email }))!._id,
   );
+
+  await joinDefaultOrg(adminJwt, adminUserId);
 
   const teamDoc = {
     _id: new ObjectId(),

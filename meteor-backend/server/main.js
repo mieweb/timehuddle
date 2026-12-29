@@ -3123,7 +3123,7 @@ Meteor.startup(async () => {
     },
   });
   Wormhole.expose('orgs.join', {
-    description: 'Join organization (if auto-join enabled)',
+    description: 'Join an organization you are on a team in (if auto-join enabled)',
     inputSchema: { type: 'object', properties: { orgId: { type: 'string' } }, required: ['orgId'] },
   });
   Wormhole.expose('orgs.listMembers', {
@@ -3287,8 +3287,12 @@ Meteor.startup(async () => {
     description: 'List enterprises for the caller',
     inputSchema: { type: 'object', properties: {} },
   });
+  Wormhole.expose('enterprises.checkSlug', {
+    description: 'Check enterprise slug availability',
+    inputSchema: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] },
+  });
   Wormhole.expose('enterprises.create', {
-    description: 'Create enterprise',
+    description: 'Create an enterprise and become its owner (any signed-in user)',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' }, slug: { type: 'string' } },

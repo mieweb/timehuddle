@@ -135,7 +135,9 @@ export interface TeamContextValue {
   teamsReady: boolean;
   refetchTeams: () => void;
   refreshTeamSettings: () => void;
-  refetchEnterprises: () => void;
+  /** False until the organization list has been fetched, so "none" can be told from "loading". */
+  orgsReady: boolean;
+  refetchEnterprises: () => Promise<void>;
   refetchOrganizations: () => Promise<void>;
   selectedEnterpriseId: string | null;
   setSelectedEnterpriseId: (id: string) => void;
@@ -176,7 +178,8 @@ const TeamCtx = createContext<TeamContextValue>({
   teamsReady: false,
   refetchTeams: () => {},
   refreshTeamSettings: () => {},
-  refetchEnterprises: () => {},
+  orgsReady: false,
+  refetchEnterprises: () => Promise.resolve(),
   refetchOrganizations: async () => {},
   selectedEnterpriseId: null,
   setSelectedEnterpriseId: () => {},
@@ -197,6 +200,9 @@ const TeamCtx = createContext<TeamContextValue>({
 });
 
 export const useTeam = () => useContext(TeamCtx);
+
+/** The organization a team puts in scope. A Personal team is in scope in every one, so it names none. */
+const orgScopeOf = (team: Team | null | undefined) => (team?.isPersonal ? undefined : team?.orgId);
 
 export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useSession();
@@ -298,13 +304,13 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     // The session fetched the list a moment ago and seeds it above; the fetch that
-    // matters is the one after the personal team exists, which can auto-join an org.
+    // matters is the one after the teams, which an invitation or join code can add to.
     if (userId && !teamsReady) return;
     refetchOrganizations();
   }, [refetchOrganizations, teamsReady, username, userId]);
 
-  // Retry org fetch once if empty — handles race condition where
-  // Accounts.onLogin auto-join hasn't completed when the first fetch fires.
+  // Retry org fetch once if empty: an invitation or join code used at sign-up
+  // may not have added the user to its org when the first fetch fires.
   const orgRetryDone = useRef(false);
   useEffect(() => {
     if (!userId) {
@@ -427,7 +433,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const urlTeam = urlTeamId ? (teams.find((t) => t.id === urlTeamId) ?? null) : null;
 
   const selectedTeamId = urlTeamId ?? storedTeamId;
-  const selectedOrgId = urlTeam?.orgId ?? urlOrgId ?? storedOrgId;
+  const selectedOrgId = orgScopeOf(urlTeam) ?? urlOrgId ?? storedOrgId;
   const teamAccess: TeamAccess =
     !urlTeamId || urlTeam ? 'ok' : teamsLoaded ? 'forbidden' : 'pending';
 
@@ -469,7 +475,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // fetch; without this its URL would read as forbidden in the meantime.
       if (team && !teams.some((t) => t.id === team.id)) setTeams((prev) => [...prev, team]);
       const target = team ?? teams.find((t) => t.id === id);
-      const orgId = target?.orgId;
+      const orgId = orgScopeOf(target);
       rememberTeam(id, orgId, target);
 
       // A URL that names the scope must follow the pick, or the URL would keep
@@ -513,7 +519,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // sidebar link (which carries no `?team=`) stays on it.
   useEffect(() => {
     if (!urlTeam || restoredForUser !== userId || urlTeam.id === storedTeamId) return;
-    rememberTeam(urlTeam.id, urlTeam.orgId, urlTeam);
+    rememberTeam(urlTeam.id, orgScopeOf(urlTeam), urlTeam);
   }, [urlTeam, restoredForUser, userId, storedTeamId, rememberTeam]);
 
   const setSelectedEnterpriseId = useCallback(
@@ -525,12 +531,21 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [userId],
   );
 
-  const setSelectedOrgId = useCallback(
+  const rememberOrg = useCallback(
     (id: string) => {
       setStoredOrgId(id);
       if (userId && typeof window !== 'undefined') {
         localStorage.setItem(getUserOrgKey(userId), id);
       }
+    },
+    [userId],
+  );
+
+  const setSelectedOrgId = useCallback(
+    (id: string) => {
+      rememberOrg(id);
+      // Personal is in scope everywhere, so it would otherwise stay selected.
+      if (id !== selectedOrgId) setStoredTeamId(null);
       // The URL's team belongs to the old org, so it goes; the "pick first
       // available" effect then selects a team in the new org.
       if (pathTeamId) {
@@ -539,7 +554,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setParams({ team: null, teamId: null, org: urlOrgId ? id : null });
       }
     },
-    [userId, pathTeamId, urlTeamId, urlOrgId, replace, setParams],
+    [rememberOrg, selectedOrgId, pathTeamId, urlTeamId, urlOrgId, replace, setParams],
   );
 
   useEffect(() => {
@@ -560,7 +575,10 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [enterprises, selectedEnterpriseId, setSelectedEnterpriseId, userId, restoredForUser]);
 
   const scopedTeams = useMemo(
-    () => (selectedOrgId ? teams.filter((team) => team.orgId === selectedOrgId) : teams),
+    () =>
+      selectedOrgId
+        ? teams.filter((team) => team.isPersonal || team.orgId === selectedOrgId)
+        : teams,
     [teams, selectedOrgId],
   );
 
@@ -573,17 +591,9 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? organizations.some((org) => org.id === selectedOrgId)
       : false;
     if (!hasSelectedOrg) {
-      setSelectedOrgId(organizations[0].id);
+      rememberOrg(organizations[0].id);
     }
-  }, [
-    organizations,
-    selectedOrgId,
-    setSelectedOrgId,
-    userId,
-    restoredForUser,
-    urlTeamId,
-    urlOrgId,
-  ]);
+  }, [organizations, selectedOrgId, rememberOrg, userId, restoredForUser, urlTeamId, urlOrgId]);
 
   // Ensure selected team belongs to the current user; otherwise pick first available.
   // A team named by the URL is never replaced: if the user can't see it,
@@ -598,11 +608,12 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? scopedTeams.some((team) => team.id === selectedTeamId && isTeamMember(team, userId))
       : false;
 
-    const firstOwnTeam = scopedTeams.find((team) => isTeamMember(team, userId));
+    const ownTeams = scopedTeams.filter((team) => isTeamMember(team, userId));
+    const firstOwnTeam = ownTeams.find((team) => team.orgId === selectedOrgId) ?? ownTeams[0];
     if (!hasSelected && firstOwnTeam) {
       selectTeam(firstOwnTeam.id, undefined, false);
     }
-  }, [selectedTeamId, scopedTeams, selectTeam, userId, restoredForUser, urlTeamId]);
+  }, [selectedTeamId, selectedOrgId, scopedTeams, selectTeam, userId, restoredForUser, urlTeamId]);
 
   const selectedTeam = useMemo(
     () => scopedTeams.find((t) => t.id === selectedTeamId) ?? null,
@@ -767,6 +778,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingRequests,
       enterprises,
       organizations,
+      orgsReady,
       teamsReady,
       refetchTeams,
       refreshTeamSettings,
@@ -795,6 +807,7 @@ export const TeamProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingRequests,
       enterprises,
       organizations,
+      orgsReady,
       teamsReady,
       refetchTeams,
       refreshTeamSettings,

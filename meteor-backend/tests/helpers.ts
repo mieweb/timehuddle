@@ -266,3 +266,17 @@ export async function purgeUser(email: string) {
 }
 
 export { ObjectId };
+
+/** Makes `userId` a member of the Default organization, creating it if needed. */
+export async function joinDefaultOrg(jwt: string, userId: string): Promise<string> {
+  await wormhole('teams.ensurePersonal', {}, jwt);
+  const db = await getDb();
+  const org = await db.collection('organizations').findOne({ slug: process.env.DEFAULT_ORG_KEY ?? 'default' });
+  const orgId = org!._id.toHexString();
+  await db.collection('org_members').updateOne(
+    { orgId, userId },
+    { $setOnInsert: { role: 'member', auto: true, createdAt: new Date() } },
+    { upsert: true },
+  );
+  return orgId;
+}

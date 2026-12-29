@@ -832,6 +832,11 @@ export const enterpriseApi = {
       enterprises: Array<{ id: string; name: string; slug: string; role: 'owner' | 'admin' }>;
     }>('enterprises.list', {}).then((r) => r.enterprises),
 
+  checkSlugAvailability: (slug: string) =>
+    wormholeCall<{ available: boolean }>('enterprises.checkSlug', { slug }).then(
+      (r) => r.available,
+    ),
+
   create: (data: { name: string; slug?: string }) =>
     wormholeCall<{
       enterprise: {

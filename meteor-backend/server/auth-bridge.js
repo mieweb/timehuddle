@@ -362,42 +362,6 @@ Accounts.onLogin(async (info) => {
     const email = user.services?.github?.email || user.services?.google?.email || user.emails?.[0]?.address;
     console.log('[auth-bridge] OAuth user logged in:', email);
   }
-
-  // Auto-join default organization if user has no org memberships
-  try {
-    const userId = String(user._id);
-    const { rawDb } = await import('./collections');
-    const db = rawDb();
-    
-    // Check if user already has any org memberships
-    const existingMembership = await db.collection('org_members').findOne({ userId });
-    if (existingMembership) {
-      console.log('[auth-bridge] user already has org membership, skipping auto-join');
-      return;
-    }
-
-    // Find the default org, and join it only if its effective auto-join is on
-    const defaultOrg = await db.collection('organizations').findOne({
-      slug: process.env.DEFAULT_ORG_KEY || 'default',
-    });
-    const { resolveOrgSettings } = await import('./settings');
-
-    if (!defaultOrg || !defaultOrg._id || !(await resolveOrgSettings(defaultOrg)).allowAutoJoin.value) {
-      console.log('[auth-bridge] no default org with auto-join enabled or org has no _id');
-      return;
-    }
-
-    const orgIdString = typeof defaultOrg._id === 'string' ? defaultOrg._id : String(defaultOrg._id);
-    const { autoJoinOrgUnlessRemoved } = await import('./org-helpers');
-    if (!(await autoJoinOrgUnlessRemoved(orgIdString, userId))) {
-      console.log('[auth-bridge] user was removed from the default org, skipping auto-join');
-      return;
-    }
-    console.log(`[auth-bridge] auto-joined user ${userId} to org ${defaultOrg.name}`);
-  } catch (err) {
-    console.error('[auth-bridge] auto-join error:', err.message);
-    // Don't fail login if auto-join fails
-  }
 });
 
 // ============================================================================

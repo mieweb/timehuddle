@@ -4,7 +4,7 @@
  * Owners and admins of the selected enterprise see its organizations, a
  * read-only summary of the defaults it sets (edited in Settings → Enterprise),
  * and its owners and admins. Everyone else sees which enterprise and
- * organizations they belong to.
+ * organizations they belong to. Anyone can create an enterprise of their own.
  */
 import {
   Alert,
@@ -16,6 +16,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ChevronDownIcon,
   Dropdown,
   DropdownItem,
   LockIcon,
@@ -41,9 +42,11 @@ import { useRefresh } from '../../lib/RefreshContext';
 import { useTeam } from '../../lib/TeamContext';
 import { useSession } from '../../lib/useSession';
 import { AppPage } from '../../ui/AppPage';
+import { EmptyState } from '../../ui/EmptyState';
 import { useRouter } from '../../ui/router';
 import { settingsPath } from '../settings/settingsSections';
 import { ENTERPRISE_DEFAULT_ROWS } from './EnterpriseSettings';
+import { EnterpriseDialog } from './EnterpriseDialog';
 import { ENTERPRISE_STRINGS } from './enterpriseStrings';
 import { OrganizationDialog } from './OrganizationDialog';
 import { useEnterpriseDetail, type EnterpriseDetail } from './useEnterpriseDetail';
@@ -95,9 +98,16 @@ const OrganizationsCard: React.FC<{ enterprise: EnterpriseDetail }> = ({ enterpr
       </CardHeader>
       <CardContent className="divide-y divide-neutral-100 border-t border-neutral-100 p-0 dark:divide-neutral-800 dark:border-neutral-800">
         {orgs.length === 0 && (
-          <Text variant="muted" size="sm" className="px-5 py-4">
-            {S.organizations.empty}
-          </Text>
+          <EmptyState
+            className="py-10"
+            title={S.organizations.empty}
+            description={S.organizations.emptyDescription}
+            action={
+              <Button leftIcon={<PlusIcon className="h-4 w-4" />} onClick={() => setDialog({})}>
+                {S.organizations.add}
+              </Button>
+            }
+          />
         )}
         {orgs.map((org) => (
           <div key={org.id} className="enterprise-org-row flex items-center gap-3 px-5 py-3">
@@ -414,6 +424,47 @@ const useRefreshOrganizations = () => {
   useRefresh(useCallback(async () => refetchOrganizations(), [refetchOrganizations]));
 };
 
+/** Every enterprise you own or administer, and a way to start another. */
+const EnterpriseSwitcher: React.FC = () => {
+  const { enterprises, selectedEnterpriseId, setSelectedEnterpriseId } = useTeam();
+  const [creating, setCreating] = useState(false);
+  return (
+    <>
+      <Dropdown
+        placement="bottom-end"
+        trigger={
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={S.page.switch}
+            rightIcon={<ChevronDownIcon className="h-4 w-4" />}
+          >
+            <span className="max-md:hidden">{S.page.switch}</span>
+          </Button>
+        }
+      >
+        {enterprises.map((enterprise) => {
+          const current = enterprise.id === selectedEnterpriseId;
+          return (
+            <DropdownItem
+              key={enterprise.id}
+              aria-current={current ? 'true' : undefined}
+              onClick={() => setSelectedEnterpriseId(enterprise.id)}
+            >
+              {enterprise.name}
+              {current && ` (${S.organizations.current.toLowerCase()})`}
+            </DropdownItem>
+          );
+        })}
+        <DropdownItem icon={<PlusIcon className="h-4 w-4" />} onClick={() => setCreating(true)}>
+          {S.page.create}
+        </DropdownItem>
+      </Dropdown>
+      {creating && <EnterpriseDialog onClose={() => setCreating(false)} />}
+    </>
+  );
+};
+
 const EnterpriseAdminView: React.FC<{ role: EnterpriseRole }> = ({ role }) => {
   const { navigate } = useRouter();
   const { enterprise, loading, error, reload } = useEnterpriseDetail();
@@ -449,7 +500,7 @@ const EnterpriseAdminView: React.FC<{ role: EnterpriseRole }> = ({ role }) => {
         <>
           <div className="enterprise-identity flex items-center gap-3">
             <Avatar name={enterprise.name} size="lg" />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Text as="h2" size="xl" weight="bold">
                   {enterprise.name}
@@ -460,6 +511,7 @@ const EnterpriseAdminView: React.FC<{ role: EnterpriseRole }> = ({ role }) => {
                 {S.page.description}
               </Text>
             </div>
+            <EnterpriseSwitcher />
           </div>
           <SectionSpyNav items={sections} label={S.page.sectionsLabel} />
           <OrganizationsCard enterprise={enterprise} />
@@ -478,6 +530,8 @@ const EnterpriseMemberView: React.FC = () => {
   const M = S.member;
   const { organizations, selectedOrgId } = useTeam();
   const open = useOpenOrganization();
+  const { navigate } = useRouter();
+  const [creating, setCreating] = useState(false);
   useRefreshOrganizations();
 
   const groups = useMemo(() => {
@@ -494,9 +548,18 @@ const EnterpriseMemberView: React.FC = () => {
   return (
     <AppPage subtitle={M.description}>
       {groups.length === 0 && (
-        <Text variant="muted" size="sm">
-          {M.none}
-        </Text>
+        <EmptyState
+          title={M.none}
+          description={M.noneDescription}
+          action={
+            <ButtonGroup>
+              <Button onClick={() => setCreating(true)}>{S.start.enterprise}</Button>
+              <Button variant="outline" onClick={() => navigate('/app/teams')}>
+                {M.join}
+              </Button>
+            </ButtonGroup>
+          }
+        />
       )}
       {groups.map(([key, group]) => (
         <Card key={key || 'none'} padding="none" className="enterprise-membership">
@@ -542,9 +605,27 @@ const EnterpriseMemberView: React.FC = () => {
           </CardContent>
         </Card>
       ))}
-      <Text variant="muted" size="xs">
-        {M.managedBy}
-      </Text>
+      {groups.length > 0 && (
+        <>
+          <Text variant="muted" size="xs">
+            {M.managedBy}
+          </Text>
+          <Card padding="none" className="enterprise-start">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <div>
+                <CardTitle>{M.startTitle}</CardTitle>
+                <Text variant="muted" size="sm">
+                  {M.startDescription}
+                </Text>
+              </div>
+              <Button variant="secondary" size="sm" onClick={() => setCreating(true)}>
+                {S.start.enterprise}
+              </Button>
+            </CardHeader>
+          </Card>
+        </>
+      )}
+      {creating && <EnterpriseDialog onClose={() => setCreating(false)} />}
     </AppPage>
   );
 };

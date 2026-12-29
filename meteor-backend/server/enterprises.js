@@ -1,8 +1,9 @@
 import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { DUPLICATE_KEY_ERROR_CODE, rawDb, isValidId } from './collections';
 import { requireIdentity } from './auth-bridge';
 import { ensureDefaultOrganization } from './org-helpers';
+import { orgIdsInEnterprise, searchPeopleInOrgs } from './user-search';
 import { resolveEnterpriseSettings, settingsUpdateFor, teamsInEnterprise } from './settings';
 import { writeNotifyingPlanChanges } from './settings/notify';
 
@@ -48,6 +49,13 @@ Meteor.methods({
     };
   },
 
+  async 'enterprises.checkSlug'({ slug }) {
+    await requireIdentity(this);
+    if (typeof slug !== 'string') return { available: false };
+    const existing = await rawDb().collection('enterprises').findOne({ slug }, { projection: { _id: 1 } });
+    return { available: !existing };
+  },
+
   async 'enterprises.create'({ name, slug: inputSlug }) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
@@ -56,9 +64,6 @@ Meteor.methods({
     const slug = slugify(inputSlug ?? trimmed) || `enterprise-${Date.now()}`;
 
     const db = rawDb();
-    const existing = await db.collection('enterprises').findOne({ slug });
-    if (existing) throw new Meteor.Error('conflict', 'Slug already taken');
-
     const now = new Date();
     const enterprise = {
       _id: new ObjectId(),
@@ -71,7 +76,12 @@ Meteor.methods({
       createdAt: now,
       updatedAt: now,
     };
-    await db.collection('enterprises').insertOne(enterprise);
+    try {
+      await db.collection('enterprises').insertOne(enterprise);
+    } catch (error) {
+      if (error?.code === DUPLICATE_KEY_ERROR_CODE) throw new Meteor.Error('conflict', 'Slug already taken');
+      throw error;
+    }
 
     return {
       enterprise: {
@@ -81,7 +91,7 @@ Meteor.methods({
         role: 'owner',
         owners: enterprise.owners,
         admins: enterprise.admins,
-        members: [{ id: userId, name: 'User', username: null, role: 'owner' }],
+        members: await resolveMembers(enterprise.owners, enterprise.admins),
       },
     };
   },
@@ -188,20 +198,8 @@ Meteor.methods({
       throw new Meteor.Error('forbidden', 'Not an enterprise owner or admin');
     }
 
-    const query = (q ?? '').trim();
-    const filter = query
-      ? { $or: [
-          { 'profile.name': { $regex: query, $options: 'i' } },
-          { username: { $regex: query, $options: 'i' } },
-          { 'emails.address': { $regex: query, $options: 'i' } },
-        ] }
-      : {};
-    const users = await rawDb().collection('users')
-      .find(filter, { projection: { _id: 1, profile: 1, username: 1 } })
-      .sort({ 'profile.name': 1 })
-      .limit(20)
-      .toArray();
-    return { users: users.map((u) => ({ id: String(u._id), name: u.profile?.name, username: u.username ?? null })) };
+    const orgIds = await orgIdsInEnterprise(enterpriseId);
+    return { users: await searchPeopleInOrgs(orgIds, q, [...owners, ...admins]) };
   },
 
   async 'enterprises.setMemberRole'({ enterpriseId, userId: targetUserId, role }) {
