@@ -18,6 +18,7 @@ import {
   ME,
   UNASSIGNED,
   assigneeOptions,
+  containerOptions,
   priorityOptions,
   statusOptions,
   type TicketFilters,
@@ -95,6 +96,15 @@ describe('filter option derivation', () => {
   it('deduplicates repeated values', () => {
     const rows = [make({ key: 'a' }), make({ key: 'b' })];
     expect(statusOptions(rows)).toHaveLength(1);
+  });
+
+  it('keeps a known project option that no ticket carries, without duplicating one that does', () => {
+    const rows = [make({ key: 'a', container: { id: 't1', name: 'Alpha' } })];
+    const known = [
+      { value: 'huddle:t1', label: 'Alpha' },
+      { value: 'huddle:t2', label: 'Beta' },
+    ];
+    expect(containerOptions(rows, known)).toEqual(known);
   });
 });
 
