@@ -197,6 +197,18 @@ describe('datedGithubComments', () => {
   const pr = 'https://github.com/o/r/pull/7';
   const issue = 'https://github.com/o/r/issues/8';
 
+  it('combines previously saved aliases within each dated comment without moving minutes', () => {
+    const github = [
+      { url: pr, minutes: 20 },
+      { url: issue, minutes: 30 },
+      { url: 'https://github.com/O/R/issues/7', minutes: 10 },
+    ];
+    expect(datedGithubComments(github, [{ minutes: 30 }, { minutes: 30 }])).toEqual([
+      'o/r#7 0:15, o/r#8 0:15',
+      'o/r#7 0:15, o/r#8 0:15',
+    ]);
+  });
+
   it('describes only the linked minutes on each date, including zero and single-day shares', () => {
     const github = [{ url: pr, minutes: 120 }];
     expect(datedGithubComments(github, [{ minutes: 60 }, { minutes: 60 }])).toEqual([

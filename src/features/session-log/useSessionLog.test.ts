@@ -85,6 +85,62 @@ describe('useSessionLog linked GitHub work', () => {
     expect(result.current.entries[0].github).toEqual([{ url: PR.url, minutes: 60 }]);
   });
 
+  it('combines saved aliases in one editable field without losing minutes', async () => {
+    const alias = 'https://github.com/O/R/issues/007';
+    const { result } = await load([
+      { url: alias, minutes: 25 },
+      { url: ISSUE.url, minutes: 10 },
+      { url: PR.url, minutes: 15 },
+    ]);
+    const [row] = result.current.rows;
+    expect(row.github).toMatchObject([
+      { ...PR, url: alias, typed: '0:40' },
+      { ...ISSUE, typed: '0:10' },
+    ]);
+    expect(row.githubComment).toBe('o/r#7 0:40, o/r#3 0:10');
+    expect(row.githubMinutes).toBe(50);
+    expect(result.current.entries[0].github).toEqual([
+      { url: alias, minutes: 40 },
+      { url: ISSUE.url, minutes: 10 },
+    ]);
+    act(() => result.current.setGithubTyped(row.key, row.github[0].url, '0:30'));
+    expect(result.current.rows[0].githubComment).toBe('o/r#7 0:30, o/r#3 0:10');
+  });
+
+  it('merges live and saved aliases separately for each Redmine destination', async () => {
+    const baseKey = 'huddle:a';
+    const alias = { ...PR, url: 'https://github.com/o/r/issues/7' };
+    const tickets = ['101', '202'].map((redmineIssueId, i) => ({
+      ...period().tickets[0],
+      key: i ? `${baseKey}|redmine:${redmineIssueId}` : baseKey,
+      baseKey,
+      redmineIssueId,
+      github: i ? [PR, alias] : [alias],
+    }));
+    const entries = tickets.map(({ key }, i) => ({
+      key,
+      minutes: 45,
+      github: i ? [] : [{ url: PR.url, minutes: 20 }],
+    }));
+    forDay.mockResolvedValue({
+      ...period(),
+      date: '2026-12-21',
+      clockEventId: null,
+      tickets,
+      entries,
+    });
+    const { result } = renderHook(() => useSessionLog({ date: '2026-12-21' }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.rows.map((row) => row.github.length)).toEqual([1, 1]);
+    act(() => result.current.setGithubTyped(tickets[1].key, PR.url, '0:15'));
+    expect(result.current.rows.map((row) => row.githubComment)).toEqual([
+      'o/r#7 0:20',
+      'o/r#7 0:15',
+    ]);
+    expect(result.current.total).toBe(90);
+    expect(result.current.blocked).toBe(false);
+  });
+
   it('restores an editable saved link without live ticket metadata and saves the correction', async () => {
     const draft = period([{ url: PR.url, minutes: 35 }]);
     draft.savedAt = 1;

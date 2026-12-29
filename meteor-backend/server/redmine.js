@@ -86,6 +86,7 @@ import { ticketDayKey } from './redmine-net-hours';
 import { ROUNDING_STEPS, hostOf } from './ticket-ids';
 import { HUDDLE, refKey } from './ticket-refs';
 import { redmineTicketDaysFor } from './timer-core';
+import { localSendAdjustment } from './local-time-log';
 
 /**
  * Count this call against `limiter` (see rate-limit.js), or refuse it with
@@ -424,26 +425,24 @@ export async function roundedIssueSeconds(userId, issueIds) {
 }
 
 /**
- * How much a send changes TimeHuddle tickets' logged time, in seconds by ticket
- * id: the part of each day that went to a linked Redmine issue counts as that
- * issue gets it, less what was marked "Never send" and rounded up to the step
- * its organization set (#916). Added to the ticket's exact time, so it is
- * negative when time was kept from Redmine. Nothing for a ticket with no
- * linked time.
+ * Adjust each TimeHuddle ticket's closed seconds for local reviews and
+ * Redmine receipts. Only outstanding linked time takes the current default
+ * server's rounding and discards.
  */
-export async function linkedSendAdjustment(userId, ticketIds) {
+export async function huddleTicketAdjustments(userId, ticketIds, timedShifts) {
   if (!ticketIds.length) return new Map();
-  // The ticket's own receipts survive disconnects and server changes. Only
-  // unreviewed time takes the current default server's rounding and discards.
-  const account = await findRedmineAccount(userId);
+  const [account, items, { adjustments, coverage }] = await Promise.all([
+    findRedmineAccount(userId),
+    rawDb()
+      .collection('workitems')
+      .find(
+        { userId, ticketId: { $in: ticketIds }, source: { $in: ['huddle', null] } },
+        { projection: { ticketId: 1 } },
+      )
+      .toArray(),
+    localSendAdjustment(userId, ticketIds, timedShifts),
+  ]);
   const onDefault = account && onDefaultRedmine(account);
-  const items = await rawDb()
-    .collection('workitems')
-    .find(
-      { userId, ticketId: { $in: ticketIds }, source: { $in: ['huddle', null] } },
-      { projection: { ticketId: 1 } },
-    )
-    .toArray();
   const ticketByItem = new Map(items.map((item) => [item._id.toHexString(), item.ticketId]));
   const days = await rawDb()
     .collection('timers')
@@ -491,19 +490,19 @@ export async function linkedSendAdjustment(userId, ticketIds) {
   ]);
   // "Never send" is kept per issue-day; tickets sharing that issue-day share it.
   const discardLeft = new Map();
-  const adjustment = new Map();
-  for (const total of totals) {
+  for (const [ticketDay, total] of byTicketDay) {
     if (!(total.seconds > 0)) continue;
     const issueDay = ticketDayKey(total.issueId, total.date);
+    const remaining = Math.max(0, total.seconds - (coverage.get(ticketDay) ?? 0));
     if (!discardLeft.has(issueDay)) {
       discardLeft.set(issueDay, onDefault ? (ledger.get(issueDay)?.discardedSeconds ?? 0) : 0);
     }
-    const discarded = Math.min(total.seconds, discardLeft.get(issueDay));
+    const discarded = Math.min(remaining, discardLeft.get(issueDay));
     discardLeft.set(issueDay, discardLeft.get(issueDay) - discarded);
     const step = steps.get(ticketDayKey(total.ticketId, total.date));
     const sent = ledger.get(issueDay)?.sessions.get(refKey(HUDDLE, total.ticketId));
-    const added = loggedDaySeconds(total.seconds, discarded, step, sent) - total.seconds;
-    if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
+    const added = loggedDaySeconds(remaining, discarded, step, sent) - remaining;
+    if (added) adjustments.set(total.ticketId, (adjustments.get(total.ticketId) ?? 0) + added);
   }
   // Credit a ticket with no closed time yet only its own allocation, even
   // when several tickets share the same Redmine issue.
@@ -511,9 +510,9 @@ export async function linkedSendAdjustment(userId, ticketIds) {
   for (const { issueDay, key, seconds } of sentSessionShares(ledger)) {
     const id = wanted.get(key);
     if (!id || byTicketDay.get(`${id}|${issueDay}`)?.seconds) continue;
-    adjustment.set(id, (adjustment.get(id) ?? 0) + seconds);
+    adjustments.set(id, (adjustments.get(id) ?? 0) + seconds);
   }
-  return adjustment;
+  return adjustments;
 }
 
 // The caller's own newest entries read for "logged in Redmine only": 5 pages of

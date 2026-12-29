@@ -10,6 +10,7 @@ import { timehuddle } from './definitions/timehuddle.js';
 
 export { RECORD_FIELDS, defineSource, hook, isHook, matchIssueUrl, showId } from './core.js';
 export { github, redmine, timehuddle };
+export { githubWorkKey } from './definitions/github.js';
 
 /** Every source definition, by kind. */
 export const SOURCES = Object.freeze({ timehuddle, redmine, github });

@@ -74,6 +74,10 @@ If you changed a ticket’s Redmine link during the shift, expand **Linked GitHu
 
 ![Issue 4101 shows GitHub pull request 327 and issue 4102 shows pull request 351. Each comment names its own pull request.](./pr-assets/983/review/issue-after-desktop.png)
 
+GitHub can show the same pull request under an issue link and a pull request link. Within one Redmine issue, TimeHuddle combines the minutes saved under both links. Here the earlier entries of 20 and 10 minutes appear as a single **0:30**. You can edit that amount before sending.
+
+![One field and one suggested comment show 30 minutes for acme/clock#327.](./pr-assets/983/review/alias-after-desktop.png)
+
 When a ticket spans midnight, each entry’s generated comment shows only that date’s GitHub minutes. For example, two hours on one pull request split evenly across midnight appear as **1:00** on each date. If you type your own comment, TimeHuddle uses it on every date. Clear the field to send without a comment.
 
 If Redmine can’t load an issue or its project has no activity available, you can’t send minutes for that issue. Check that you have access and that the project allows time entries. Choose **Later** to close the review without sending. Leave the issue at zero only if that matches the work you did.

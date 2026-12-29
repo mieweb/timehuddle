@@ -4,7 +4,7 @@
  * total and what blocks saving. Sliding a share rebalances the others so the
  * tickets always add up to the budget. The server checks every save again.
  */
-import { github, matchIssueUrl } from '@timehuddle/ticket-sources';
+import { github, githubWorkKey, matchIssueUrl } from '@timehuddle/ticket-sources';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -20,36 +20,48 @@ import { sessionLogText as text } from './sessionLogStrings';
 /** Which log: one period of a clock session, or a day's clocked-out sessions. */
 export type LogRef = { clockEventId: string; cutAt: number | null } | { date: string };
 
-// A saved allocation can outlive an open link or access to its ticket. Restore
-// only the URL the user saved and derive its label locally. Live metadata wins
-// when available, while saved order keeps the generated send comment stable.
+// A saved allocation can outlive a link or access to the ticket. Keep the
+// first saved URL and its order, adding up older allocations for aliases of
+// the same issue or pull request. Each destination has its own split.
 function githubItems(saved: TimeLogEntry['github'], live: GithubWorkItem[]) {
-  if (!saved.length) return live;
   const items = new Map<string, GithubWorkItem>();
-  for (const { url } of saved) {
-    if (!url.startsWith('https://github.com/')) continue;
+  const minutesByUrl = new Map<string, number>();
+  for (const { url, minutes } of saved) {
+    const key = githubWorkKey(url);
+    if (!key) continue;
+    const first = items.get(key)?.url ?? url;
+    minutesByUrl.set(first, (minutesByUrl.get(first) ?? 0) + minutes);
+    if (items.has(key)) continue;
     const ref = matchIssueUrl(github, url);
     if (!ref?.container) continue;
-    items.set(url, {
+    items.set(key, {
       url,
       label: `${ref.container}#${ref.key}`,
       isPR: url.startsWith(`https://github.com/${ref.container}/pull/`),
     });
   }
-  for (const item of live) items.set(item.url, item);
-  return [...items.values()];
+  for (const item of live) {
+    const key = githubWorkKey(item.url);
+    if (!key) continue;
+    // Prefer live metadata while keeping the saved URL used by the time input.
+    items.set(key, { ...item, url: items.get(key)?.url ?? item.url });
+  }
+  return {
+    items: [...items.values()],
+    typed: Object.fromEntries([...minutesByUrl].map(([url, minutes]) => [url, formatHmm(minutes)])),
+  };
 }
 
 async function load(ref: LogRef) {
   const period = await ('date' in ref ? timeLogApi.forDay(ref.date) : timeLogApi.forPeriod(ref));
   const saved = new Map(period.entries.map((entry) => [entry.key, entry.github]));
-  return {
-    ...period,
-    tickets: period.tickets.map((ticket) => ({
-      ...ticket,
-      github: githubItems(saved.get(ticket.key) ?? [], ticket.github),
-    })),
-  };
+  const githubTyped: GithubTyped = {};
+  const tickets = period.tickets.map((ticket) => {
+    const { items, typed } = githubItems(saved.get(ticket.key) ?? [], ticket.github);
+    githubTyped[ticket.key] = typed;
+    return { ...ticket, github: items };
+  });
+  return { period: { ...period, tickets }, githubTyped };
 }
 
 /** A date can have another unsent log by the time a failed response is checked. */
@@ -72,14 +84,6 @@ type GithubTyped = Record<string, Typed>;
 
 const typedFrom = (entries: { key: string; minutes: number }[]): Typed =>
   Object.fromEntries(entries.map((entry) => [entry.key, formatHmm(entry.minutes)]));
-
-const githubTypedFrom = (entries: TimeLogEntry[]): GithubTyped =>
-  Object.fromEntries(
-    entries.map((entry) => [
-      entry.key,
-      Object.fromEntries(entry.github.map((item) => [item.url, formatHmm(item.minutes)])),
-    ]),
-  );
 
 /** A typed time as minutes: empty is 0, unreadable is flagged. */
 function readTyped(typed: string) {
@@ -118,11 +122,11 @@ export function useSessionLog(ref: LogRef | null) {
     activeRequest.current = request;
     let cancelled = false;
     load(JSON.parse(refKey) as LogRef)
-      .then((next) => {
+      .then(({ period, githubTyped }) => {
         if (cancelled) return;
-        setLoaded({ request, period: next });
-        setTyped(typedFrom(next.entries));
-        setGithubTyped(githubTypedFrom(next.entries));
+        setLoaded({ request, period });
+        setTyped(typedFrom(period.entries));
+        setGithubTyped(githubTyped);
       })
       // No period (another team's session, a cancelled cut): nothing to show.
       .catch(() => !cancelled && setLoaded(null));
@@ -254,7 +258,8 @@ export function useSessionLog(ref: LogRef | null) {
       const ticket = await timeLogApi.previewTicket(ref, key);
       if (activeRequest.current !== request) return;
       if (ticket.key !== key || !ticket.manual) throw new Error(text.missedAddFailed);
-      setPeriod({ ...period, tickets: [...period.tickets, ticket] });
+      const { items } = githubItems([], ticket.github);
+      setPeriod({ ...period, tickets: [...period.tickets, { ...ticket, github: items }] });
       // Preserve existing edits, including incomplete durations. Only an empty
       // log has no split to preserve, so the first ticket takes its budget.
       setTyped((previous) => ({ ...previous, [key]: formatHmm(rows.length ? 0 : budget) }));
@@ -354,7 +359,7 @@ export function useSessionLog(ref: LogRef | null) {
         if (state === 'complete') return state;
         if (state === 'partial') {
           setSendCheck('partial');
-          const frozen = await load(ref);
+          const { period: frozen, githubTyped } = await load(ref);
           if (
             activeRequest.current !== request ||
             !sameLog(period, frozen) ||
@@ -364,7 +369,7 @@ export function useSessionLog(ref: LogRef | null) {
           if (frozen.sentToRedmineAt != null) return 'complete';
           setPeriod(frozen);
           setTyped(typedFrom(frozen.entries));
-          setGithubTyped(githubTypedFrom(frozen.entries));
+          setGithubTyped(githubTyped);
         } else if (state !== 'not-started' || locked || sendCheck === 'partial') {
           return;
         }

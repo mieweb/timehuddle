@@ -16,6 +16,13 @@ describe('githubWork', () => {
       { url: ISSUE, label: 'mieweb/ui#612', isPR: false },
     ]);
   });
+
+  it('shows one control for the same number linked as both an issue and a pull request', () => {
+    expect(githubWork([PR, 'https://github.com/MIEweb/TimeHuddle/issues/981', ISSUE])).toEqual([
+      { url: PR, label: 'mieweb/timehuddle#981', isPR: true },
+      { url: ISSUE, label: 'mieweb/ui#612', isPR: false },
+    ]);
+  });
 });
 
 describe('githubStatePath', () => {

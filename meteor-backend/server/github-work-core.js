@@ -4,6 +4,7 @@
  * the ones still open. Pure: no Meteor, no network, so it is unit-tested
  * directly (tests/github-work-core.test.ts).
  */
+import { githubWorkKey } from '@timehuddle/ticket-sources';
 
 const GITHUB_WORK = /https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(pull|issues)\/(\d+)/g;
 
@@ -15,8 +16,9 @@ export function githubWork(texts) {
   const found = new Map();
   for (const match of texts.filter(Boolean).join('\n').matchAll(GITHUB_WORK)) {
     const url = `https://github.com/${match[1]}/${match[2]}/${match[3]}`;
-    if (!found.has(url))
-      found.set(url, { url, label: `${match[1]}#${match[3]}`, isPR: match[2] === 'pull' });
+    const key = githubWorkKey(url);
+    if (key && !found.has(key))
+      found.set(key, { url, label: `${match[1]}#${match[3]}`, isPR: match[2] === 'pull' });
   }
   return [...found.values()];
 }

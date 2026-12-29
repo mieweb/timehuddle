@@ -1334,6 +1334,51 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       },
     );
 
+    it('rounds only unreviewed linked time after reconnecting to Redmine', async () => {
+      const db = await getDb();
+      const { insertedId } = await db.collection('organizations').insertOne({
+        name: 'Rounding org',
+        sourcePrefixes: [
+          { host: new URL(BASE_URL!).hostname, prefix: 'RT', type: 'redmine', rounding: 'up15' },
+        ],
+      });
+      try {
+        await db.collection('teams').insertOne({
+          _id: new ObjectId(TEAM),
+          name: 'Review team',
+          orgId: insertedId.toHexString(),
+          members: [userId],
+          admins: [userId],
+        });
+        const timed = (hour: number, minutes: number) =>
+          session(at(hour, 0), at(hour, minutes), [
+            [HUDDLE_TICKET, at(hour, 0), at(hour, 7), date, '1139'],
+          ]);
+        expect((await wormhole('redmine.disconnect', {}, jwt)).ok).toBe(true);
+        const clockEventId = await timed(8, 10);
+        const entries = [{ key: HUDDLE_TICKET, minutes: 10 }];
+        expect((await wormhole('timeLog.save', { clockEventId, entries }, jwt)).ok).toBe(true);
+        await expectLogged(HUDDLE_TICKET, 10);
+
+        const connected = await wormhole('redmine.connect', { apiKey: 'not-a-real-key' }, jwt);
+        expect(connected.result).toMatchObject({ connected: true });
+        await expectLogged(HUDDLE_TICKET, 10);
+        expect(await allocations(at(8, 0), at(8, 10))).toEqual({
+          [clockEventId]: { [HUDDLE_TICKET]: 600 },
+        });
+
+        // A second seven-minute timer rounds up to 15 on its own. A third
+        // run with a session receipt adds only its approved minutes.
+        await timed(9, 7);
+        await expectLogged(HUDDLE_TICKET, 25);
+        const sent = await send(await timed(10, 15), [{ key: HUDDLE_TICKET, minutes: 15 }]);
+        expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+        await expectLogged(HUDDLE_TICKET, 40);
+      } finally {
+        await db.collection('organizations').deleteOne({ _id: insertedId });
+      }
+    });
+
     it('keeps a missed local ticket and the zero-minute Redmine timer after Save split', async () => {
       const key = await missedTicket();
       const issue = 'redmine:1121';

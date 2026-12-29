@@ -55,6 +55,7 @@ async function shiftRuns(db, userId, ids) {
           startTime: 1,
           endTime: 1,
           durationSeconds: 1,
+          date: 1,
           redmineIssueId: 1,
         },
       },
@@ -165,22 +166,26 @@ async function reviewedShifts(db, userId, ids) {
   return reports;
 }
 
-/** The separate Redmine ledger already adjusts every share with an issue. */
+/** Include covered seconds even if the locally reviewed time equals the timer. */
 export async function localSendAdjustment(userId, ticketIds, timedShifts) {
   const adjustments = new Map();
-  if (!ticketIds.length) return adjustments;
+  const coverage = new Map();
+  if (!ticketIds.length) return { adjustments, coverage };
   const db = rawDb();
   const ids = await affectedShifts(db, userId, ticketIds, timedShifts);
   const wanted = new Set(ticketIds);
   for (const rows of (await reviewedShifts(db, userId, ids)).values()) {
-    for (const { key, localDelta } of rows) {
+    for (const { key, localDelta, localCoverage } of rows) {
       const [source, id] = key.split(':');
-      if (source === HUDDLE && wanted.has(id) && localDelta) {
-        adjustments.set(id, (adjustments.get(id) ?? 0) + localDelta);
+      if (source !== HUDDLE || !wanted.has(id)) continue;
+      if (localDelta) adjustments.set(id, (adjustments.get(id) ?? 0) + localDelta);
+      for (const [issueDay, seconds] of localCoverage ?? []) {
+        const ticketDay = `${id}|${issueDay}`;
+        coverage.set(ticketDay, (coverage.get(ticketDay) ?? 0) + seconds);
       }
     }
   }
-  return adjustments;
+  return { adjustments, coverage };
 }
 
 /** Preserve raw runs as a separate reference. No synthetic start or end is

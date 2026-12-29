@@ -220,9 +220,10 @@ describe('reviewed allocations in reports', () => {
   it('uses the recorded issue on a single-destination local save', () => {
     const entries = [{ key, minutes: 45 }];
     const periods = [{ start: 0, end: timer.endTime, entries, log: { entries } }];
-    const timers = [{ ...timer, redmineIssueId: '202' }];
+    const timers = [{ ...timer, redmineIssueId: '202', date: '2026-12-21' }];
     expect(reportForShift(periods, new Map([[key, timers]]))).toMatchObject([
       {
+        localCoverage: new Map([['202|2026-12-21', 3600]]),
         parts: [{ redmineIssueId: '202', reviewedSeconds: 2700, unreviewed: [] }],
       },
     ]);

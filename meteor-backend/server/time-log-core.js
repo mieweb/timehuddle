@@ -13,6 +13,7 @@
  */
 import { computeDeductedBreakSeconds } from './break-time-core';
 import { githubWork } from './github-work-core';
+import { githubWorkKey } from '@timehuddle/ticket-sources';
 import { roundUpMinutes, wholeMinutes } from './redmine-time-entries';
 
 /**
@@ -146,18 +147,29 @@ export function datedGithubComments(github, days) {
     total,
     days.map((day) => day.minutes),
   );
-  const comments = days.map(() => []);
+  // Older logs can hold both /issues/7 and /pull/7. Keep the original
+  // distribution on retries and combine aliases only within each date.
+  const comments = days.map(() => new Map());
   for (const { url, minutes } of github) {
     if (!minutes) continue;
-    const label = githubWork([url])[0].label;
+    const item = githubWork([url])[0];
+    const key = githubWorkKey(item.url);
     splitByWeights(minutes, remaining).forEach((amount, i) => {
       if (!amount) return;
       remaining[i] -= amount;
-      const time = `${Math.floor(amount / 60)}:${String(amount % 60).padStart(2, '0')}`;
-      comments[i].push(`${label} ${time}`);
+      const part = comments[i].get(key) ?? { label: item.label, minutes: 0 };
+      part.minutes += amount;
+      comments[i].set(key, part);
     });
   }
-  return comments.map((items) => items.join(', '));
+  return comments.map((items) =>
+    [...items.values()]
+      .map(
+        ({ label, minutes }) =>
+          `${label} ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`,
+      )
+      .join(', '),
+  );
 }
 
 /** Whether a timer ran inside the period. */

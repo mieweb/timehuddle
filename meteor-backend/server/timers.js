@@ -11,7 +11,6 @@ import { Meteor } from 'meteor/meteor';
 import { Mongo, MongoInternals } from 'meteor/mongo';
 import { Timers, WorkItems, Tickets, Teams, ClockEvents, isObjectIdHex, isValidId, rawDb } from './collections';
 import { readableTeamIds } from './permissions';
-import { localSendAdjustment } from './local-time-log';
 import { requireIdentity } from './auth-bridge';
 import { createNotification, userDisplayName } from './notify-core';
 import { requiresApproval, submitChangeRequest } from './timesheet-change-requests';
@@ -27,7 +26,7 @@ import {
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
 import {
-  linkedSendAdjustment,
+  huddleTicketAdjustments,
   ownRedmineOnlyByIssue,
   ownRedmineOnlySeconds,
   roundedIssueSeconds,
@@ -535,11 +534,8 @@ async function trackedTicketSeconds(userId, ticketId, source) {
   const total = agg[0]?.total ?? 0;
   if (normalizeSource(source) !== HUDDLE) return total;
   const id = String(ticketId);
-  const [linked, local] = await Promise.all([
-    linkedSendAdjustment(userId, [id]),
-    localSendAdjustment(userId, [id], agg[0]?.shifts ?? []),
-  ]);
-  return Math.max(0, total + (linked.get(id) ?? 0) + (local.get(id) ?? 0));
+  const adjustments = await huddleTicketAdjustments(userId, [id], agg[0]?.shifts ?? []);
+  return Math.max(0, total + (adjustments.get(id) ?? 0));
 }
 
 /**
@@ -829,11 +825,8 @@ Meteor.methods({
       totals[refKey(REDMINE, issueId)] = seconds;
     }
     const huddleIds = idsBySource.get(HUDDLE) ?? [];
-    const [linkedAdjustments, localAdjustments] = await Promise.all([
-      linkedSendAdjustment(userId, huddleIds),
-      localSendAdjustment(userId, huddleIds, [...timedShifts]),
-    ]);
-    for (const [ticketId, seconds] of [...linkedAdjustments, ...localAdjustments]) {
+    const adjustments = await huddleTicketAdjustments(userId, huddleIds, [...timedShifts]);
+    for (const [ticketId, seconds] of adjustments) {
       const key = refKey(HUDDLE, ticketId);
       totals[key] = Math.max(0, (totals[key] ?? 0) + seconds);
     }

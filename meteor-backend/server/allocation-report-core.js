@@ -6,6 +6,7 @@
  */
 import { coveredSeconds } from '@timehuddle/time-spans';
 
+import { ticketDayKey } from './redmine-net-hours';
 import { dayTicketSplit, ledgerSecondsIn, ranIn, splitByWeights } from './time-log-core';
 
 const keyOf = (entry) => entry.baseKey ?? entry.key;
@@ -90,7 +91,17 @@ function addTimer(row, timer) {
     const to = upTo(end);
     addSpan(cursor, from);
     cursor = to;
-    if (hasLocal && !issues.has(timer.redmineIssueId)) row.localDelta -= to - from;
+    if (hasLocal && !issues.has(timer.redmineIssueId)) {
+      const seconds = to - from;
+      row.localDelta -= seconds;
+      // A local save has no Redmine receipt. Keep its raw coverage on the
+      // original work-item date so reconnecting cannot round it a second time.
+      if (timer.redmineIssueId && seconds > 0) {
+        const day = ticketDayKey(timer.redmineIssueId, timer.date);
+        row.localCoverage ??= new Map();
+        row.localCoverage.set(day, (row.localCoverage.get(day) ?? 0) + seconds);
+      }
+    }
   }
   addSpan(cursor, duration);
 }
@@ -158,6 +169,12 @@ export function reportForShift(periods, runs) {
       (sum, part) => sum + part.reviewedSeconds + coveredSeconds(part.unreviewed),
       0,
     );
-    return { key: row.key, allocatedSeconds, localDelta: row.localDelta, parts };
+    return {
+      key: row.key,
+      allocatedSeconds,
+      localDelta: row.localDelta,
+      localCoverage: row.localCoverage,
+      parts,
+    };
   });
 }

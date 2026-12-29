@@ -51,6 +51,10 @@ If one ticket changed Redmine issues during the shift, **Split evenly** still co
 
 If you move a timer to another ticket after saving locally, the saved minutes stay on the original ticket until you revise the split. Reopen the session, enter the time on the new ticket and choose **Save time log**. To keep some time on the original ticket, use **Add missed ticket** if it’s missing from the review.
 
+Reconnecting to Redmine keeps the minutes you saved locally in your ticket total. For example, if you ran a timer for seven minutes and saved ten minutes for that ticket, the total stays at ten. With 15-minute rounding, a later seven-minute run that you haven’t reviewed adds 15 minutes, bringing the total to 25.
+
+![The ticket shows 10m logged and Resume shows the same ten minutes after reconnecting.](./pr-assets/983/review/round-after-desktop.png)
+
 To check a saved split, expand the shift in your timesheet. The ticket totals use the saved allocation. **Timer** still shows how long the timer ran. Here two timers ran for the full hour, but the person assigned 45 minutes to one ticket and 15 to the other.
 
 ![The expanded timesheet shows the 45 and 15 minutes allocated, with each one-hour timer underneath.](./pr-assets/983/review/sheet-after-desktop.png)

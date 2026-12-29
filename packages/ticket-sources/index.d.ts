@@ -217,6 +217,7 @@ export declare function showId(
 export declare const timehuddle: Readonly<SourceDefinition>;
 export declare const redmine: Readonly<SourceDefinition>;
 export declare const github: Readonly<SourceDefinition>;
+export declare function githubWorkKey(url: string): string | null;
 export declare const SOURCES: Readonly<{
   timehuddle: Readonly<SourceDefinition>;
   redmine: Readonly<SourceDefinition>;
