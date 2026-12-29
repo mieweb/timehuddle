@@ -2,6 +2,7 @@ import type { DraftState, DraftSummary } from '@mieweb/pulse-embed';
 import { createFakePulse, type FakePulseHandle } from '@mieweb/pulse-embed/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { owedPurges } from './namespaces';
 import {
   anyTeamSharedDevice,
   decideSignOut,
@@ -261,6 +262,25 @@ describe('Pulse at sign-out (fake Pulse)', () => {
     };
     expect(await discardOnSharedPhone(client)).toBeNull();
     expect(client.purge).toHaveBeenCalled();
+  });
+
+  it('keeps a delete Pulse refused owed, and never claims a take it failed to close', async () => {
+    localStorage.clear();
+    const client = {
+      isOpen: () => Promise.resolve(true),
+      close: vi.fn(() => Promise.reject({ code: 'busy' })),
+      usage: () => Promise.resolve({ unsent: 2 }),
+      purge: vi.fn((): Promise<void> => Promise.reject({ code: 'busy' })),
+    };
+    expect(await discardOnSharedPhone(client as never, 'com.mieweb.timehuddle-u1')).toBeNull();
+    expect(client.purge).toHaveBeenCalledWith({ namespace: 'com.mieweb.timehuddle-u1' });
+    expect(owedPurges()).toEqual(['com.mieweb.timehuddle-u1']);
+
+    client.purge.mockImplementation(() => Promise.resolve());
+    expect(await discardOnSharedPhone(client as never, 'com.mieweb.timehuddle-u1')).toBe(
+      SIGN_OUT_TEXT.deletedOnExpiry(2),
+    );
+    expect(owedPurges()).toEqual([]);
   });
 });
 

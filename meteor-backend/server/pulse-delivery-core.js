@@ -116,6 +116,19 @@ export const SESSION_POST_NOTES = Object.freeze({
 
 export const SESSION_POST_GONE = 'The post this video was sent to is gone';
 
+export const SESSION_POST_LEFT_TEAM = "You're no longer on the team this video was sent to";
+
+/**
+ * Whether the uploader may still add the video to the post's team (`team`:
+ * the team, null when it's gone): a member or admin. Asked only of a video
+ * that hasn't landed, so one already attached keeps its outcome.
+ */
+export function sessionPostAccess(team, userId) {
+  if (!team) return { kept: SESSION_POST_GONE };
+  const onTeam = (team.members ?? []).includes(userId) || (team.admins ?? []).includes(userId);
+  return onTeam ? { ok: true } : { kept: SESSION_POST_LEFT_TEAM };
+}
+
 /** The post a clock type's video goes on: the one stored at Send. */
 export function sessionPostIdOf(row) {
   return row?.destination?.postId ?? row?.postId ?? null;
@@ -410,7 +423,9 @@ export function sweepIntervalMs(value) {
 export function overdueMark(row, now) {
   return {
     filter: { _id: row._id, state: { $in: [...OVERDUE_STATES] }, overdueAt: null },
-    update: { $set: { overdueAt: now } },
+    // The post's mark and the push follow; noticeDue stays until both have
+    // gone, so a pass that stops in between is finished by the next one.
+    update: { $set: { overdueAt: now, overdueNoticeDue: true } },
   };
 }
 

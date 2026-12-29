@@ -23,7 +23,7 @@ import {
   sessionPostIdOf,
   sweepIntervalMs,
 } from './pulse-delivery-core.js';
-import { overdueQuery } from './pulse-uploads-core.js';
+import { overdueNoticeDueQuery, overdueQuery } from './pulse-uploads-core.js';
 import { pulseUploadsCollection } from './pulse-uploads.js';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -31,35 +31,37 @@ const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 /** How many batches one pass marks at most; the rest wait for the next pass. */
 const MAX_BATCHES = 50;
 
-/** Mark one row overdue; its post and push only when this pass marked it (once, however many sweeps run). */
+/**
+ * Mark one row overdue, then its post and push. A row already marked whose
+ * notice is still due (a pass that stopped in between) only gets those. The
+ * notice is cleared once both went, so a failure is retried by the next pass.
+ */
 async function markOverdue(row, now) {
-  const mark = overdueMark(row, now);
-  const { modifiedCount } = await pulseUploadsCollection().updateOne(mark.filter, mark.update);
-  if (!modifiedCount) return false;
+  if (!row.overdueNoticeDue) {
+    const mark = overdueMark(row, now);
+    const { modifiedCount } = await pulseUploadsCollection().updateOne(mark.filter, mark.update);
+    if (!modifiedCount) return false;
+  }
+  const at = row.overdueAt ?? now;
   const postId = sessionPostIdOf(row);
   const postMark = overduePostMark({
     row,
     postId: typeof postId === 'string' && isObjectIdHex(postId) ? new ObjectId(postId.toLowerCase()) : null,
-    now,
+    now: at,
   });
   if (postMark) await rawDb().collection('huddlePosts').updateOne(postMark.filter, postMark.update);
   const push = overduePush(row);
-  if (push) {
-    try {
-      await createNotification(push);
-    } catch (err) {
-      console.error(`[pulse-uploads] overdue push for ${row._id} failed:`, err);
-    }
-  }
+  if (push) await createNotification(push);
+  await pulseUploadsCollection().updateOne({ _id: row._id }, { $unset: { overdueNoticeDue: '' } });
   return true;
 }
 
-/** One pass: marks every row overdue at `now`, and says how many it marked. */
-export async function sweepOverdueUploads(now = new Date()) {
+/** Run `markOverdue` over up to `batches` batches of `query`; says how many it marked. */
+async function markAll(query, batches, now) {
   let marked = 0;
-  for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
+  for (let batch = 0; batch < batches; batch += 1) {
     const rows = await pulseUploadsCollection()
-      .find(overdueQuery(now.getTime()))
+      .find(query)
       .sort({ sentAt: 1 })
       .limit(PULSE_SWEEP_BATCH)
       .toArray();
@@ -73,6 +75,16 @@ export async function sweepOverdueUploads(now = new Date()) {
     if (rows.length < PULSE_SWEEP_BATCH) break;
   }
   return marked;
+}
+
+/**
+ * One pass: finishes notices a pass before left due (one batch, so rows that
+ * keep failing aren't read again and again), then marks every row overdue at
+ * `now`. Says how many it marked.
+ */
+export async function sweepOverdueUploads(now = new Date()) {
+  const finished = await markAll(overdueNoticeDueQuery(), 1, now);
+  return finished + (await markAll(overdueQuery(now.getTime()), MAX_BATCHES, now));
 }
 
 function runSweep() {

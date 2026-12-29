@@ -178,6 +178,7 @@ describe('method timeouts', () => {
   it.each([
     ['a lost connection', new Error('DDP connection lost')],
     ['a rate limit', new DdpMethodError({ error: 'too-many-requests', reason: 'Slow down' })],
+    ['a server error', new DdpMethodError({ error: 500, reason: 'Internal server error' })],
   ])('keeps the stored login on %s', async (_, error) => {
     localStorage.setItem('meteor_resume_token', 'fine');
     vi.spyOn(client, 'call').mockRejectedValue(error);

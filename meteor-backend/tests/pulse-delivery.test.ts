@@ -226,52 +226,58 @@ describe('kept videos', () => {
   });
 });
 
+/** A clock session ended with a wrap-up post waiting for its video, and that video's intent row, for `userId`. */
+async function wrapUpWaiting(userId: string) {
+  const db = await getDb();
+  const session = new ObjectId();
+  await db.collection('clockevents').insertOne({ _id: session, userId, teamId, startTime: new Date(Date.now() - 3_600_000), endTime: new Date() });
+  const post = new ObjectId();
+  const intentId = randomUUID();
+  await db.collection('huddlePosts').insertOne({
+    _id: post,
+    teamId,
+    userId,
+    content: { text: 'Plan\n\n**Wrap-up:** Fix login', mentions: [] },
+    attachments: [],
+    clockEventId: session.toHexString(),
+    wrapUpAt: new Date(),
+    pendingVideos: [{ uploadId: intentId, role: 'wrapup', at: new Date() }],
+    likes: [],
+    commentCount: 0,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const draft = newDraft();
+  await db.collection('pulseUploads').insertOne({
+    _id: intentId as unknown as ObjectId,
+    userId,
+    clientKey: null,
+    draftKey: draft.draftKey,
+    type: 'clock.wrapup',
+    target: { kind: 'clock', id: session.toHexString() },
+    targetKey: `clock:${session.toHexString()}`,
+    destination: { kind: 'session-post', postId: post.toHexString(), role: 'wrapup' },
+    teamId,
+    label: 'Wrap-up',
+    sentAt: new Date(),
+    postId: post.toHexString(),
+    clockEventId: session.toHexString(),
+    artifactId: null,
+    replacedArtifactIds: [],
+    replacedClientKeys: [],
+    fallback: null,
+    overdueAt: null,
+    state: 'intent',
+    attempts: 0,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  return { db, session, post, intentId, draft };
+}
+
 describe('delivered videos', () => {
   it("go on the wrap-up post stored at Send, with captions, and leave it the session's post", async () => {
-    const db = await getDb();
-    const session = new ObjectId();
-    await db.collection('clockevents').insertOne({ _id: session, userId: ownerId, teamId, startTime: new Date(Date.now() - 3_600_000), endTime: new Date() });
-    const post = new ObjectId();
-    const intentId = randomUUID();
-    await db.collection('huddlePosts').insertOne({
-      _id: post,
-      teamId,
-      userId: ownerId,
-      content: { text: 'Plan\n\n**Wrap-up:** Fix login', mentions: [] },
-      attachments: [],
-      clockEventId: session.toHexString(),
-      wrapUpAt: new Date(),
-      pendingVideos: [{ uploadId: intentId, role: 'wrapup', at: new Date() }],
-      likes: [],
-      commentCount: 0,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const draft = newDraft();
-    await db.collection('pulseUploads').insertOne({
-      _id: intentId as unknown as ObjectId,
-      userId: ownerId,
-      clientKey: null,
-      draftKey: draft.draftKey,
-      type: 'clock.wrapup',
-      target: { kind: 'clock', id: session.toHexString() },
-      targetKey: `clock:${session.toHexString()}`,
-      destination: { kind: 'session-post', postId: post.toHexString(), role: 'wrapup' },
-      teamId,
-      label: 'Wrap-up',
-      sentAt: new Date(),
-      postId: post.toHexString(),
-      clockEventId: session.toHexString(),
-      artifactId: null,
-      replacedArtifactIds: [],
-      replacedClientKeys: [],
-      fallback: null,
-      overdueAt: null,
-      state: 'intent',
-      attempts: 0,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
+    const { db, session, post, intentId, draft } = await wrapUpWaiting(ownerId);
     const grant = await wormhole<Grant>(
       'pulseUploads.begin',
       { ...draft, type: 'clock.wrapup', target: { kind: 'clock', id: session.toHexString() }, sentAt: Date.now(), client },
@@ -294,6 +300,27 @@ describe('delivered videos', () => {
     expect(after!.pendingVideos).toEqual([]);
     expect(after!.clockEventId).toBe(session.toHexString());
     expect(after!.sessionUpdate).toBeUndefined();
+  });
+
+  it('stay in the library when the uploader left the team before the video landed', async () => {
+    const { db, session, post, intentId, draft } = await wrapUpWaiting(leaverId);
+    const team = { _id: new ObjectId(teamId) };
+    await db.collection('teams').updateOne(team, { $pull: { members: leaverId } as never });
+    try {
+      const grant = await wormhole<Grant>(
+        'pulseUploads.begin',
+        { ...draft, type: 'clock.wrapup', target: { kind: 'clock', id: session.toHexString() }, sentAt: Date.now(), client },
+        leaverJwt,
+      );
+      expect(grant.ok, grant.error).toBe(true);
+      await uploadVideo(grant.result);
+      const row = await landed(intentId);
+      expect(row).toMatchObject({ state: 'kept' });
+      expect(row!.reason).toMatch(/no longer on the team/);
+      expect((await db.collection('huddlePosts').findOne({ _id: post }))!.attachments).toEqual([]);
+    } finally {
+      await db.collection('teams').updateOne(team, { $addToSet: { members: leaverId } as never });
+    }
   });
 
   it('a Huddle post sent while clocked in joins that session as an update', async () => {
@@ -411,7 +438,11 @@ describe.skipIf(!SWEEP_MS)('the overdue sweep', () => {
     expect(await db.collection('notifications').countDocuments({ 'data.uploadId': grant.result.uploadId })).toBe(0);
   });
 
-  it("pushes once for a clock video and marks its post's pending entry", async () => {
+  it.each([
+    ['newly overdue', {}],
+    // A pass marked the row, then stopped before its post and push.
+    ['left with its notice due', { overdueAt: new Date(), overdueNoticeDue: true }],
+  ])("pushes once for a clock video and marks its post's pending entry: %s", async (_, earlier) => {
     const db = await getDb();
     const post = new ObjectId();
     const uploadId = randomUUID();
@@ -449,8 +480,13 @@ describe.skipIf(!SWEEP_MS)('the overdue sweep', () => {
       state: 'intent',
       createdAt: sentAt,
       updatedAt: sentAt,
+      ...earlier,
     });
-    const row = await waitFor(() => rowOf(uploadId), (value) => value?.overdueAt instanceof Date, SWEEP_MS * 3 + 5_000);
+    const row = await waitFor(
+      () => rowOf(uploadId),
+      (value) => value?.overdueAt instanceof Date && value?.overdueNoticeDue === undefined,
+      SWEEP_MS * 3 + 5_000,
+    );
     expect(row!.state).toBe('intent');
     const flagged = await db.collection('huddlePosts').findOne({ _id: post });
     expect(flagged!.pendingVideos[0].overdueAt).toBeInstanceOf(Date);

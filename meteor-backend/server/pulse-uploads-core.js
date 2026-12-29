@@ -694,6 +694,11 @@ export function overdueQuery(now) {
   };
 }
 
+/** Rows marked overdue whose post mark or push hasn't gone yet (still waiting for the video). */
+export function overdueNoticeDueQuery() {
+  return { state: { $in: [...OVERDUE_STATES] }, overdueNoticeDue: true };
+}
+
 // ─── Errors ──────────────────────────────────────────────────────────────────
 
 /**

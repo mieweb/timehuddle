@@ -30,6 +30,7 @@ import {
   landedPush,
   landedRowFields,
   missingPush,
+  sessionPostAccess,
   sessionPostCheck,
   sessionPostDelivered,
   sessionPostFlagsCleared,
@@ -80,7 +81,19 @@ function postObjectId(postId) {
   return typeof postId === 'string' && isObjectIdHex(postId) ? new ObjectId(postId.toLowerCase()) : null;
 }
 
-const SESSION_POST_FIELDS = { projection: { _id: 1, userId: 1, attachments: 1 } };
+const SESSION_POST_FIELDS = { projection: { _id: 1, userId: 1, teamId: 1, attachments: 1 } };
+
+/** A team by its id as posts store it: a string, or a legacy ObjectId's hex. */
+async function teamOf(teamId) {
+  if (typeof teamId !== 'string' || !teamId) return null;
+  const teams = rawDb().collection('teams');
+  return (
+    (await teams.findOne({ _id: teamId }, { projection: { members: 1, admins: 1 } })) ??
+    (isObjectIdHex(teamId)
+      ? await teams.findOne({ _id: new ObjectId(teamId) }, { projection: { members: 1, admins: 1 } })
+      : null)
+  );
+}
 
 /**
  * A clock type's video, onto the post its clock call made at
@@ -95,6 +108,9 @@ async function deliverToSessionPost(row, video) {
   let check = sessionPostCheck(post, row);
   if (check.kept) return { state: 'kept', reason: check.kept };
   if (!sessionPostDelivered(post, video)) {
+    // Not yet landed: the uploader must still be on the post's team.
+    const access = sessionPostAccess(await teamOf(post.teamId), row.userId);
+    if (access.kept) return { state: 'kept', reason: access.kept };
     const mediaId = await addToLibrary(row.userId, video, { embedded: true });
     const write = sessionPostUpdate({
       postId,

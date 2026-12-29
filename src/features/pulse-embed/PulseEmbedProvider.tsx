@@ -504,9 +504,12 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
     }
     setStatus('ready');
     void (async () => {
-      await purgeOwed();
       await drainInbox();
-      if (await syncServer()) await purgeStale(accountId);
+      // Cleanup is background work: only once the server answered, unpaused.
+      if (await syncServer()) {
+        await purgeOwed();
+        await purgeStale(accountId);
+      }
     })();
   }, [accountId, drainInbox, syncServer, purgeStale, purgeOwed]);
 

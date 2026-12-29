@@ -392,9 +392,10 @@ class DdpClient {
     } catch (err) {
       // A timeout says nothing about the token; keep it so the next call can retry.
       if (err instanceof DdpTimeoutError) throw err;
-      // Only the server refusing the token ends the session. A socket that
-      // dropped, or a rate limit, keeps it for the next try.
-      if (err instanceof DdpMethodError && err.error !== 'too-many-requests') {
+      // Only the server refusing the token (Meteor answers 403: expired,
+      // logged out) ends the session. A dropped socket, a rate limit or a
+      // server error keeps it for the next try.
+      if (err instanceof DdpMethodError && err.error === 403) {
         localStorage.removeItem('meteor_resume_token');
         for (const fn of this.authRefusedListeners) fn();
         return false;

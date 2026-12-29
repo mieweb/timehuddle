@@ -19,6 +19,7 @@
 import type { DraftState, DraftSummary, PulseClient } from '@mieweb/pulse-embed';
 
 import type { PulseTeamSettings } from '../../lib/api';
+import { namespaceOf, owePurge, settlePurge } from './namespaces';
 import { setPulseAccount } from './usePulseEmbed';
 
 // ─── Words ────────────────────────────────────────────────────────────────────
@@ -238,11 +239,18 @@ type EndClient = Pick<PulseClient, 'isOpen' | 'close' | 'usage' | 'purge'>;
  * Resolves the notice to show on the sign-in screen, or null when nothing
  * was deleted. Never rejects.
  */
-export async function discardOnSharedPhone(client: EndClient): Promise<string | null> {
-  let open = false;
+export async function discardOnSharedPhone(
+  client: EndClient,
+  namespace: string | null = null,
+): Promise<string | null> {
+  // Owed first, so a purge that fails (or never finishes) is done at the next start.
+  if (namespace) owePurge(namespace);
+  let discarded = false;
   try {
-    open = await client.isOpen();
-    if (open) await client.close({ reason: 'host', discard: true });
+    if (await client.isOpen()) {
+      await client.close({ reason: 'host', discard: true });
+      discarded = true;
+    }
   } catch (error) {
     console.warn('[pulse-embed] discarding the open take failed:', error);
   }
@@ -253,9 +261,10 @@ export async function discardOnSharedPhone(client: EndClient): Promise<string | 
     console.warn('[pulse-embed] usage at session end failed:', error);
   }
   // Unknown counts as some: a shared phone keeps nothing back.
-  const purged = unsent !== 0 && (await deleteUnsent(client));
-  if (open && purged && unsent) return SIGN_OUT_TEXT.discardedAndDeletedOnExpiry(unsent);
-  if (open) return SIGN_OUT_TEXT.discardedOnExpiry;
+  const purged = unsent !== 0 && (await deleteUnsent(client, namespace));
+  if (namespace && (purged || unsent === 0)) settlePurge(namespace);
+  if (discarded && purged && unsent) return SIGN_OUT_TEXT.discardedAndDeletedOnExpiry(unsent);
+  if (discarded) return SIGN_OUT_TEXT.discardedOnExpiry;
   if (purged && unsent) return SIGN_OUT_TEXT.deletedOnExpiry(unsent);
   return null;
 }
@@ -323,7 +332,9 @@ export function reportPulseAccount(userId: string | null): Promise<void> {
         unsent: null,
         online: true,
       });
-      if (plan.kind === 'discard') setNotice(await discardOnSharedPhone(mine.client));
+      if (plan.kind === 'discard') {
+        setNotice(await discardOnSharedPhone(mine.client, previous ? namespaceOf(previous) : null));
+      }
     }
     await setPulseAccount(userId);
   });

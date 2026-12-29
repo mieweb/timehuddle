@@ -333,6 +333,8 @@ describe('PulseEmbedProvider', () => {
   });
 
   it('skips resumeOutbox, prewarm and cleanup while Pulse is paused for everyone', async () => {
+    localStorage.clear();
+    owePurge('com.mieweb.timehuddle-gone');
     const fake = fakePulse();
     void setPulseAccount('u1');
     const { loadTypes } = mount(fake.client, {
@@ -344,6 +346,8 @@ describe('PulseEmbedProvider', () => {
     expect(methods(fake)).not.toContain('prewarm');
     expect(methods(fake)).not.toContain('purge');
     expect(methods(fake)).not.toContain('listNamespaces');
+    // A deleted account's owed purge waits too.
+    expect(owedPurges()).toEqual(['com.mieweb.timehuddle-gone']);
     // The catalog is still read: unsent videos stay visible.
     expect(methods(fake)).toContain('usage');
     expect(embed.runtimePaused).toBe(true);

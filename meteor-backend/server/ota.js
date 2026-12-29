@@ -312,6 +312,16 @@ WebApp.connectHandlers.use('/ota/bundles', (req, res, next) => {
 
 // ── Publish ───────────────────────────────────────────────────────────────────
 
+/** Each channel's publishes and min-version changes, one at a time. */
+const publishing = new Map();
+
+/** Run `work` after every earlier one for `channel`; resolves when it is done. */
+function inOrder(channel, work) {
+  const run = (publishing.get(channel) ?? Promise.resolve()).then(work, work);
+  publishing.set(channel, run.catch(() => {}));
+  return run;
+}
+
 WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'method_not_allowed', message: 'POST required' });
@@ -364,6 +374,12 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
     });
     return;
   }
+  // One publish per channel at a time: another's prune would otherwise delete
+  // this archive before its manifest names it (one process; see ota-floors-core.js).
+  await inOrder(channel, () => publishTo(res, channel, version, zip, requestedMin, queryOf(req).get('nativeFloor')));
+});
+
+async function publishTo(res, channel, version, zip, requestedMin, requestedFloor) {
   const previous = await readLatest(channel);
   const minVersion = requestedMin ?? previous?.minVersion;
 
@@ -383,7 +399,7 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
   const plan = publishPlan({
     previous,
     manifest,
-    requestedFloor: queryOf(req).get('nativeFloor') ?? undefined,
+    requestedFloor: requestedFloor ?? undefined,
   });
   if (plan.error) {
     sendJson(res, 400, { error: plan.error, message: plan.message });
@@ -404,7 +420,7 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
   const floorNote = plan.latest.nativeFloor ? `, native floor ${plan.latest.nativeFloor}` : '';
   console.log(`[ota] published ${channel} ${version} (${zip.length} bytes${floorNote})`);
   sendJson(res, 200, plan.latest);
-});
+}
 
 // ── Minimum version gate ──────────────────────────────────────────────────────
 
@@ -435,6 +451,11 @@ WebApp.connectHandlers.use('/ota/min-version', async (req, res) => {
     return;
   }
 
+  // In the channel's queue: a publish alongside would otherwise lose this write, or this one its.
+  await inOrder(channel, () => setMinVersion(res, channel, version));
+});
+
+async function setMinVersion(res, channel, version) {
   const latest = await readLatest(channel);
   if (!latest?.version) {
     sendJson(res, 404, { error: 'no_bundle', message: 'No bundle published for this channel' });
@@ -456,4 +477,4 @@ WebApp.connectHandlers.use('/ota/min-version', async (req, res) => {
 
   console.log(`[ota] ${channel} minVersion ${version || 'cleared'}`);
   sendJson(res, 200, manifest);
-});
+}

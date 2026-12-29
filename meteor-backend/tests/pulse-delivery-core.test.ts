@@ -446,7 +446,7 @@ describe('the overdue sweep', () => {
 
     expect(overdueMark(reserved, NOW)).toEqual({
       filter: { _id: UPLOAD, state: { $in: ['intent', 'reserved', 'uploading'] }, overdueAt: null },
-      update: { $set: { overdueAt: NOW } },
+      update: { $set: { overdueAt: NOW, overdueNoticeDue: true } },
     });
     // A flag, never a state: the row is not abandoned (O14).
     expect(JSON.stringify(overdueMark(reserved, NOW).update)).not.toMatch(/state/);
