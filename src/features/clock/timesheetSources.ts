@@ -8,7 +8,8 @@
  * Huddle ticket linked to one when its timer ran. Everything else is the
  * team's own tickets.
  */
-import { coveredSeconds } from '@timehuddle/time-spans';
+import { coveredSeconds, type TimeSpan } from '@timehuddle/time-spans';
+import { timeLogText } from '../timers/timeLogStrings';
 import type {
   ClockEvent,
   ShiftTicketAllocation,
@@ -65,6 +66,20 @@ function huddleSource(team: SourceTeam | undefined): TimesheetSource {
 
 export function goesToRedmine(ticket: ShiftTicketSession | ShiftTicketAllocation): boolean {
   return ticket.source === 'redmine' || Boolean(ticket.redmineIssueId);
+}
+
+type Ticket = ShiftTicketSession | ShiftTicketAllocation;
+const ticketKey = (ticket: Ticket) => `${ticket.source}:${ticket.ticketId}`;
+
+/** One ticket can include both local work and time linked to one or more issues. */
+export function ticketSourceLabels(
+  ticket: Ticket,
+  label: (ticket: Ticket) => string = (source) =>
+    goesToRedmine(source) ? FALLBACK_REDMINE_LABEL : timeLogText.ticketSource,
+): string {
+  if (!('parts' in ticket) || !ticket.parts?.length) return label(ticket);
+  const labels = ticket.parts.map(({ redmineIssueId }) => label({ ...ticket, redmineIssueId }));
+  return [...new Set(labels)].join(' / ');
 }
 
 /**
@@ -130,11 +145,30 @@ export function filterShiftsBySource(
   const teamById = new Map(teams.map((team) => [team.id, team]));
   return shifts.flatMap((shift) => {
     const team = teamById.get(shift.teamId);
-    const tickets = (shift.ticketSessions ?? []).filter((ticket) =>
-      picked.has(sourceOfTicket(ticket, team, sources).key),
-    );
-    const allocations = shift.ticketAllocations?.filter((ticket) =>
-      picked.has(sourceOfTicket(ticket, team, sources).key),
+    const selected = (ticket: Ticket) => picked.has(sourceOfTicket(ticket, team, sources).key);
+    const excluded = new Set<string>();
+    const allocations = shift.ticketAllocations?.flatMap((ticket) => {
+      if (!ticket.parts?.length) return selected(ticket) ? [ticket] : [];
+      const parts = ticket.parts.filter(({ redmineIssueId }) =>
+        selected({ ...ticket, redmineIssueId }),
+      );
+      if (!parts.length) {
+        // The allocation accounts for the entire ticket. A raw reference
+        // timer must not reappear as unreviewed time under another source.
+        excluded.add(ticketKey(ticket));
+        return [];
+      }
+      const redmineIssueId = parts.every((part) => part.redmineIssueId)
+        ? parts[0].redmineIssueId
+        : null;
+      const allocatedSeconds = parts.reduce(
+        (total, part) => total + part.reviewedSeconds + coveredSeconds(part.unreviewed),
+        0,
+      );
+      return [{ ...ticket, parts, redmineIssueId, allocatedSeconds }];
+    });
+    const tickets = (shift.ticketSessions ?? []).filter(
+      (ticket) => !excluded.has(ticketKey(ticket)) && selected(ticket),
     );
     return tickets.length || allocations?.length
       ? [{ ...shift, ticketSessions: tickets, ticketAllocations: allocations }]
@@ -143,23 +177,29 @@ export function filterShiftsBySource(
 }
 
 /**
- * The time on the shifts' tickets, closed timers only. Timers that ran side by
- * side (#981) count their shared time once; each spans its duration, which an
- * edit may have changed.
+ * Reviewed minutes are already split. Merge the remaining intervals across
+ * every ticket, including timers with no allocation, to count overlap once.
  */
 export function ticketSeconds(shifts: ClockEvent[]): number {
-  let allocated = 0;
-  const runs = shifts.flatMap((shift) => {
+  let reviewed = 0;
+  const runs: TimeSpan[] = [];
+  for (const shift of shifts) {
     const saved = new Set<string>();
     for (const share of shift.ticketAllocations ?? []) {
-      allocated += share.allocatedSeconds;
-      saved.add(`${share.source}:${share.ticketId}`);
+      saved.add(ticketKey(share));
+      if (!share.parts?.length) {
+        reviewed += share.allocatedSeconds;
+        continue;
+      }
+      for (const part of share.parts) {
+        reviewed += part.reviewedSeconds;
+        runs.push(...part.unreviewed);
+      }
     }
-    return (shift.ticketSessions ?? []).flatMap((t) =>
-      t.durationSeconds == null || saved.has(`${t.source}:${t.ticketId}`)
-        ? []
-        : [{ start: t.startTime, end: t.startTime + t.durationSeconds * 1000 }],
-    );
-  });
-  return allocated + coveredSeconds(runs);
+    for (const ticket of shift.ticketSessions ?? []) {
+      if (ticket.durationSeconds == null || saved.has(ticketKey(ticket))) continue;
+      runs.push({ start: ticket.startTime, end: ticket.startTime + ticket.durationSeconds * 1000 });
+    }
+  }
+  return reviewed + coveredSeconds(runs);
 }

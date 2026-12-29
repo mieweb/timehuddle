@@ -12,6 +12,8 @@ const projected = {
   'entries.key': 1,
   'entries.baseKey': 1,
   'entries.minutes': 1,
+  'entries.redmineIssueId': 1,
+  'entries.manual.issueId': 1,
   'shares.key': 1,
   'shares.baseKey': 1,
   'shares.issueId': 1,
@@ -201,7 +203,7 @@ export async function localAllocationsFor(userId, clockEventIds, viewerId) {
   return new Map(
     [...reports].map(([id, rows]) => [
       id,
-      rows.map(({ key, allocatedSeconds }) => {
+      rows.map(({ key, allocatedSeconds, parts }) => {
         const [source, ticketId] = key.split(':');
         const shown = source === HUDDLE ? display.get(ticketId) : null;
         return {
@@ -210,6 +212,10 @@ export async function localAllocationsFor(userId, clockEventIds, viewerId) {
           title: shown?.title ?? null,
           url: shown?.url ?? null,
           allocatedSeconds,
+          redmineIssueId: parts.every((part) => part.redmineIssueId)
+            ? parts[0].redmineIssueId
+            : null,
+          parts,
         };
       }),
     ]),

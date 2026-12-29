@@ -366,11 +366,14 @@ export async function roundingStepByShift(clockEventIds, account) {
   return steps;
 }
 
-/** Shares with minutes but no timer run, including tickets added at review. */
-function* untimedShares(ledger) {
+/**
+ * A cut can cover seconds on a still-running timer. Only the callers know
+ * whether a closed total already includes the allocation for this ticket-day.
+ */
+function* sentSessionShares(ledger) {
   for (const [issueDay, held] of ledger) {
     for (const [key, sent] of held.sessions) {
-      if (!sent.seconds && sent.minutes) yield { issueDay, key, seconds: sent.minutes * 60 };
+      if (sent.minutes > 0) yield { issueDay, key, seconds: sent.minutes * 60 };
     }
   }
 }
@@ -410,7 +413,7 @@ export async function roundedIssueSeconds(userId, issueIds) {
   }
   // A timed issue-day already includes every share via sessionsHeld, even
   // when a different ticket linked to that issue was added without a timer.
-  for (const { issueDay, seconds } of untimedShares(ledger)) {
+  for (const { issueDay, seconds } of sentSessionShares(ledger)) {
     if (timedDays.has(issueDay)) continue;
     const [issueId] = issueDay.split('|');
     if (wanted.has(issueId)) byIssue.set(issueId, (byIssue.get(issueId) ?? 0) + seconds);
@@ -498,10 +501,10 @@ export async function linkedSendAdjustment(userId, ticketIds) {
     const added = loggedDaySeconds(total.seconds, discarded, step, sent) - total.seconds;
     if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
   }
-  // A missed ticket may never have had a work item. Credit only its own
-  // allocation, even when several tickets share the same Redmine issue.
+  // Credit a ticket with no closed time yet only its own allocation, even
+  // when several tickets share the same Redmine issue.
   const wanted = new Map(ticketIds.map((id) => [refKey(HUDDLE, id), id]));
-  for (const { issueDay, key, seconds } of untimedShares(ledger)) {
+  for (const { issueDay, key, seconds } of sentSessionShares(ledger)) {
     const id = wanted.get(key);
     if (!id || byTicketDay.get(`${id}|${issueDay}`)?.seconds) continue;
     adjustment.set(id, (adjustment.get(id) ?? 0) + seconds);

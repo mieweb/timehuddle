@@ -12,6 +12,7 @@ export function formatHours(hours: number): string {
 }
 
 export const timeLogText = {
+  ticketSource: 'Ticket',
   allocated: (duration: string) => `${duration} allocated`,
   timerReference: (duration: string) => `Timer ${duration}`,
   /** The badge in a ticket page's header. */

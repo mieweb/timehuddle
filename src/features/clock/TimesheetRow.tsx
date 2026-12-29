@@ -35,6 +35,7 @@ import { receiptLine } from '../timers/redmineReceipt';
 import { RedmineReceiptNote } from '../timers/RedmineReceiptNote';
 import { timeLogText } from '../timers/timeLogStrings';
 import { shiftTicketRows } from './shiftTicketRows';
+import { ticketSourceLabels } from './timesheetSources';
 import {
   roundDurationSecondsForDisplay,
   STICKY_ACTIONS_CELL,
@@ -473,8 +474,7 @@ export const TimesheetRow: React.FC<Props> = ({
             <TableCell>
               <div className="timesheet-ticket-status flex flex-col items-start gap-1">
                 <Badge variant="outline" size="sm" className="font-mono">
-                  {ticketSourceLabel?.(row.ticket) ??
-                    (row.ticket.source === 'redmine' ? 'Redmine' : 'Ticket')}
+                  {ticketSourceLabels(row.ticket, ticketSourceLabel)}
                 </Badge>
                 {row.receipts.map((receipt) => (
                   <RedmineReceiptNote

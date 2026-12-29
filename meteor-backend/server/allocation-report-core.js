@@ -4,6 +4,8 @@
  * tickets) over the remaining budgets, so independently rounding several
  * tickets never puts more than the available minutes on the same shift.
  */
+import { coveredSeconds } from '@timehuddle/time-spans';
+
 import { dayTicketSplit, ledgerSecondsIn, ranIn, splitByWeights } from './time-log-core';
 
 const keyOf = (entry) => entry.baseKey ?? entry.key;
@@ -56,10 +58,50 @@ export function legacyDayAllocations(day, events, starts) {
   return dayAllocations(periods, day.entries, day.entries);
 }
 
+/** A ticket may have both local minutes and time on one or more Redmine
+ * issues. Keep those sources separate even on an unfiltered, single row. */
+function sourcePart(row, redmineIssueId) {
+  const issue = redmineIssueId ?? null;
+  if (!row.parts.has(issue)) {
+    row.parts.set(issue, { redmineIssueId: issue, reviewedSeconds: 0, unreviewed: [] });
+  }
+  return row.parts.get(issue);
+}
+
+/** Keep the actual intervals outside reviewed periods. The timesheet needs
+ * their union across tickets, including those with no allocation at all. */
+function addTimer(row, timer) {
+  const duration = timer.durationSeconds ?? 0;
+  // An edit can make the recorded duration shorter than the time before a cut.
+  const upTo = (at) => Math.min(duration, ledgerSecondsIn(timer, timer.startTime, at));
+  const addSpan = (from, to) => {
+    if (to <= from) return;
+    sourcePart(row, timer.redmineIssueId).unreviewed.push({
+      start: timer.startTime + from * 1000,
+      end: timer.startTime + to * 1000,
+    });
+  };
+  let cursor = 0;
+  // Periods are in cut order, followed by the final split if it was reviewed.
+  for (const { start, end, hasLocal, issues } of row.periods) {
+    const from = upTo(start);
+    const to = upTo(end);
+    addSpan(cursor, from);
+    cursor = to;
+    if (hasLocal && !issues.has(timer.redmineIssueId)) row.localDelta -= to - from;
+  }
+  addSpan(cursor, duration);
+}
+
+function recordedIssue(saved, timers, start, end) {
+  if (saved.manual) return saved.manual.issueId;
+  if (saved.redmineIssueId !== undefined) return saved.redmineIssueId;
+  return timers?.find((timer) => ranIn(timer, start, end))?.redmineIssueId;
+}
+
 /**
- * Merge editor rows by the real ticket only after identifying the rows paid
- * through the Redmine ledger. The timesheet displays the reviewed amount for
- * every ticket. Ticket totals adjust only the locally retained portion.
+ * Merge editor rows only after identifying which ones the Redmine ledger
+ * covers. Ticket totals adjust only the locally retained portion.
  */
 export function reportForShift(periods, runs) {
   const report = new Map();
@@ -71,40 +113,35 @@ export function reportForShift(periods, runs) {
     // cover the corresponding timers, just like an explicit zero in the editor.
     const omitted = [...ledger.values()].filter(
       (share) =>
-        !original.has(share.key) &&
-        runs.get(keyOf(share))?.some((timer) => ranIn(timer, start, end)),
+        !original.has(share.key) && runs.get(keyOf(share))?.some((t) => ranIn(t, start, end)),
     );
     for (const entry of [...entries, ...omitted.map((share) => ({ ...share, minutes: 0 }))]) {
-      const key = keyOf(original.get(entry.key) ?? entry);
-      const row = grouped.get(key) ?? { minutes: 0, local: 0, hasLocal: false, issues: new Set() };
-      row.minutes += entry.minutes;
-      if (ledger.has(entry.key)) row.issues.add(ledger.get(entry.key).issueId);
+      const saved = original.get(entry.key) ?? entry;
+      const key = keyOf(saved);
+      const row = report.get(key) ?? { key, localDelta: 0, parts: new Map(), periods: [] };
+      const period = grouped.get(key) ?? { start, end, hasLocal: false, issues: new Set() };
+      const share = ledger.get(entry.key);
+      // Single-destination local saves have no stored issue. Use the timer
+      // stamp in that case, preserving explicitly unlinked and manual rows.
+      const issue = share?.issueId ?? recordedIssue(saved, runs.get(key), start, end);
+      sourcePart(row, issue).reviewedSeconds += entry.minutes * 60;
+      if (share) period.issues.add(share.issueId);
       else {
-        row.hasLocal = true;
-        row.local += entry.minutes;
+        period.hasLocal = true;
+        row.localDelta += entry.minutes * 60;
       }
-      grouped.set(key, row);
-    }
-    for (const [key, part] of grouped) {
-      const timers = runs.get(key) ?? [];
-      const row = report.get(key) ?? {
-        key,
-        allocatedSeconds: timers.reduce((sum, t) => sum + (t.durationSeconds ?? 0), 0),
-        localDelta: 0,
-      };
-      row.allocatedSeconds += part.minutes * 60;
-      row.localDelta += part.local * 60;
-      for (const timer of timers) {
-        // An edited duration may be shorter than the wall time before a cut.
-        // Never subtract more than the raw seconds included above.
-        const upTo = (at) =>
-          Math.min(timer.durationSeconds ?? 0, ledgerSecondsIn(timer, timer.startTime, at));
-        const seconds = upTo(end) - upTo(start);
-        row.allocatedSeconds -= seconds;
-        if (part.hasLocal && !part.issues.has(timer.redmineIssueId)) row.localDelta -= seconds;
-      }
+      grouped.set(key, period);
       report.set(key, row);
     }
+    for (const [key, period] of grouped) report.get(key).periods.push(period);
   }
-  return [...report.values()];
+  return [...report.values()].map((row) => {
+    for (const timer of runs.get(row.key) ?? []) addTimer(row, timer);
+    const parts = [...row.parts.values()];
+    const allocatedSeconds = parts.reduce(
+      (sum, part) => sum + part.reviewedSeconds + coveredSeconds(part.unreviewed),
+      0,
+    );
+    return { key: row.key, allocatedSeconds, localDelta: row.localDelta, parts };
+  });
 }

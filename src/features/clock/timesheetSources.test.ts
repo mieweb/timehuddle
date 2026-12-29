@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ClockEvent, ShiftTicketSession } from '../../lib/api';
+import type { ClockEvent, ShiftTicketAllocation, ShiftTicketSession } from '../../lib/api';
 
+import { shiftTicketRows } from './shiftTicketRows';
 import {
   filterShiftsBySource,
   pickedAmong,
   sourceOfTicket,
   ticketSeconds,
+  ticketSourceLabels,
   timesheetSources,
 } from './timesheetSources';
 
@@ -100,6 +102,105 @@ describe('filterShiftsBySource', () => {
       ]),
     ];
     expect(ticketSeconds(sideBySide)).toBe(900);
+  });
+
+  it('filters a reviewed ticket by destination, preserving one row and the raw timer reference', () => {
+    const linked = ticket({ id: 'linked', redmineIssueId: '217', durationSeconds: 3600 });
+    const local = ticket({ id: 'local', durationSeconds: 1200 });
+    const allocation: ShiftTicketAllocation = {
+      ...linked,
+      redmineIssueId: null,
+      allocatedSeconds: 3600,
+      parts: [
+        { redmineIssueId: '217', reviewedSeconds: 1800, unreviewed: [] },
+        { redmineIssueId: '218', reviewedSeconds: 900, unreviewed: [] },
+        { redmineIssueId: null, reviewedSeconds: 600, unreviewed: [{ start: 0, end: 300_000 }] },
+      ],
+    };
+    const work = { ...shift('mixed', team.id, [linked, local]), ticketAllocations: [allocation] };
+    const check = (key: string | null, label: string, seconds: number, raw: number) => {
+      const shown = filterShiftsBySource([work], key ? new Set([key]) : null, [team], sources);
+      expect(ticketSeconds(shown)).toBe(seconds);
+      const rows = shiftTicketRows(shown[0].ticketSessions!, shown[0].ticketAllocations);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ durationSeconds: seconds, timerSeconds: raw });
+      expect(
+        ticketSourceLabels(rows[0].ticket, (row) => sourceOfTicket(row, team, sources).label),
+      ).toBe(label);
+    };
+    check('redmine', 'RM0', 2700, 3600);
+    check('huddle:TH', 'TH', 900, 1200);
+    check(null, 'RM0 / TH', 3600, 4800);
+    expect(allocation.parts).toHaveLength(3);
+  });
+
+  it('keeps a reviewed zero under Redmine even with a positive timer or no timer', () => {
+    const linked = ticket({ redmineIssueId: '217' });
+    const allocation = {
+      ...linked,
+      allocatedSeconds: 0,
+      parts: [{ redmineIssueId: '217', reviewedSeconds: 0, unreviewed: [] }],
+    };
+    const direct = {
+      ...allocation,
+      source: 'redmine' as const,
+      ticketId: '218',
+      redmineIssueId: null,
+      parts: [{ redmineIssueId: null, reviewedSeconds: 0, unreviewed: [] }],
+    };
+    const work = { ...shift('zero', team.id, [linked]), ticketAllocations: [allocation, direct] };
+    const [shown] = filterShiftsBySource([work], new Set(['redmine']), [team], sources);
+    expect(shown.ticketAllocations?.map((t) => t.allocatedSeconds)).toEqual([0, 0]);
+    expect(ticketSeconds([shown])).toBe(0);
+    expect(filterShiftsBySource([work], new Set(['huddle:TH']), [team], sources)).toEqual([]);
+  });
+
+  it('keeps an older linked allocation without parts in the Redmine subtotal', () => {
+    const linked = ticket({ redmineIssueId: '217', durationSeconds: 3600 });
+    const work = {
+      ...shift('old', team.id, [linked]),
+      ticketAllocations: [{ ...linked, allocatedSeconds: 2700 }],
+    };
+    const shown = filterShiftsBySource([work], new Set(['redmine']), [team], sources);
+    expect(ticketSeconds(shown)).toBe(2700);
+    expect(filterShiftsBySource([work], new Set(['huddle:TH']), [team], sources)).toEqual([]);
+  });
+
+  it('counts the second hour once across a partially reviewed ticket and other timers', () => {
+    const a = ticket({ ticketId: 'a', durationSeconds: 7200 });
+    const b = ticket({ ticketId: 'b', startTime: 3_600_000, durationSeconds: 3600 });
+    const work = {
+      ...shift('overlap', team.id, [a, b]),
+      ticketAllocations: [
+        {
+          ...a,
+          allocatedSeconds: 7200,
+          parts: [
+            {
+              redmineIssueId: null,
+              reviewedSeconds: 3600,
+              unreviewed: [{ start: 3_600_000, end: 7_200_000 }],
+            },
+          ],
+        },
+      ],
+    };
+    expect(ticketSeconds([work])).toBe(7200);
+    expect(
+      ticketSeconds(filterShiftsBySource([work], new Set(['huddle:TH']), [team], sources)),
+    ).toBe(7200);
+    work.ticketAllocations.push({
+      ...b,
+      allocatedSeconds: 3600,
+      parts: [
+        {
+          redmineIssueId: null,
+          reviewedSeconds: 0,
+          unreviewed: [{ start: 3_600_000, end: 7_200_000 }],
+        },
+      ],
+    });
+    expect(ticketSeconds([work])).toBe(7200);
   });
 });
 

@@ -259,7 +259,17 @@ describe('reporting reviewed local time', () => {
       sessions: [
         {
           id: clockEventId,
-          ticketAllocations: [{ ...ticket, allocatedSeconds: 3600 }],
+          ticketAllocations: [
+            {
+              ...ticket,
+              allocatedSeconds: 3600,
+              redmineIssueId: '101',
+              parts: [
+                { redmineIssueId: '101', reviewedSeconds: 1800, unreviewed: [] },
+                { redmineIssueId: '202', reviewedSeconds: 1800, unreviewed: [] },
+              ],
+            },
+          ],
         },
       ],
     });

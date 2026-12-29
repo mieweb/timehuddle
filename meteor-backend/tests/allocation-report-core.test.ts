@@ -96,11 +96,27 @@ describe('reviewed allocations in reports', () => {
     const entries = [{ key, minutes: 15 }];
     const cut = { start: 0, end: 30 * minute, log: { entries }, entries };
     expect(reportForShift([cut], new Map([[key, [timer]]]))).toEqual([
-      { key, allocatedSeconds: 2700, localDelta: -900 },
+      {
+        key,
+        allocatedSeconds: 2700,
+        localDelta: -900,
+        parts: [
+          {
+            redmineIssueId: null,
+            reviewedSeconds: 900,
+            unreviewed: [{ start: 30 * minute, end: 60 * minute }],
+          },
+        ],
+      },
     ]);
     const edited = { ...timer, durationSeconds: 600 };
     expect(reportForShift([cut], new Map([[key, [edited]]]))).toEqual([
-      { key, allocatedSeconds: 900, localDelta: 300 },
+      {
+        key,
+        allocatedSeconds: 900,
+        localDelta: 300,
+        parts: [{ redmineIssueId: null, reviewedSeconds: 900, unreviewed: [] }],
+      },
     ]);
   });
 
@@ -121,7 +137,51 @@ describe('reviewed allocations in reports', () => {
       ],
     ]);
     expect(reportForShift([{ log, entries, start: 0, end: timer.endTime }], runs)).toEqual([
-      { key, allocatedSeconds: 3600, localDelta: -600 },
+      {
+        key,
+        allocatedSeconds: 3600,
+        localDelta: -600,
+        parts: [
+          { redmineIssueId: null, reviewedSeconds: 1200, unreviewed: [] },
+          { redmineIssueId: '202', reviewedSeconds: 2400, unreviewed: [] },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps a linked cut separate from the local remainder of the same ticket', () => {
+    const entries = [{ key, minutes: 20 }];
+    const log = { entries, shares: [{ key, issueId: '101' }] };
+    const periods = [{ start: 0, end: 30 * minute, entries, log }];
+    const timers = [
+      { ...timer, endTime: 30 * minute, durationSeconds: 1800, redmineIssueId: '101' },
+      { ...timer, startTime: 30 * minute, durationSeconds: 1800 },
+    ];
+    expect(reportForShift(periods, new Map([[key, timers]]))).toEqual([
+      {
+        key,
+        allocatedSeconds: 3000,
+        localDelta: 0,
+        parts: [
+          { redmineIssueId: '101', reviewedSeconds: 1200, unreviewed: [] },
+          {
+            redmineIssueId: null,
+            reviewedSeconds: 0,
+            unreviewed: [{ start: 30 * minute, end: 60 * minute }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('uses the recorded issue on a single-destination local save', () => {
+    const entries = [{ key, minutes: 45 }];
+    const periods = [{ start: 0, end: timer.endTime, entries, log: { entries } }];
+    const timers = [{ ...timer, redmineIssueId: '202' }];
+    expect(reportForShift(periods, new Map([[key, timers]]))).toMatchObject([
+      {
+        parts: [{ redmineIssueId: '202', reviewedSeconds: 2700, unreviewed: [] }],
+      },
     ]);
   });
 
@@ -130,7 +190,7 @@ describe('reviewed allocations in reports', () => {
     const log = { entries, shares: [{ key: issue, issueId: '202' }] };
     expect(
       reportForShift([{ log, entries, start: 0, end: timer.endTime }], new Map([[issue, [timer]]])),
-    ).toEqual([
+    ).toMatchObject([
       { key, allocatedSeconds: 3600, localDelta: 3600 },
       { key: issue, allocatedSeconds: 0, localDelta: 0 },
     ]);

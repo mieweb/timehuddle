@@ -7,6 +7,7 @@
 // autoReconnectWs removed - no longer needed after migrating tickets to wormhole
 import { CapacitorHttp } from '@capacitor/core';
 import type { RecordStatus, SourceServer, TicketRecord } from '@timehuddle/ticket-sources';
+import type { TimeSpan } from '@timehuddle/time-spans';
 import type { DetailedError } from 'tus-js-client';
 
 import { getDdpClient } from './ddp.js';
@@ -1900,11 +1901,19 @@ export interface RedmineReceipt {
   unsentSeconds: number;
 }
 
-/** Saved minutes stay separate from the timers that actually ran. */
+/** One ticket across the shift, including any runs outside its reviewed periods. */
 export type ShiftTicketAllocation = Pick<
   ShiftTicketSession,
   'source' | 'ticketId' | 'title' | 'url' | 'redmineIssueId'
-> & { allocatedSeconds: number };
+> & {
+  allocatedSeconds: number;
+  /** Earlier responses only included the total. Intervals use epoch milliseconds. */
+  parts?: {
+    redmineIssueId: string | null;
+    reviewedSeconds: number;
+    unreviewed: TimeSpan[];
+  }[];
+};
 
 export interface ShiftTicketSession {
   id: string;

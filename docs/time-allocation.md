@@ -47,6 +47,16 @@ To check a saved split, expand the shift in your timesheet. The ticket totals us
 
 If you review several sessions together, the timesheet keeps each ticket’s original share in each session where possible. If you reduce a ticket, its minutes shrink proportionally across those sessions. TimeHuddle distributes any added minutes, including work on a missed ticket, across the time left in each session. If a ticket changed Redmine issues, its shares appear together on the original TimeHuddle ticket.
 
+Use **All sources** on your timesheet to check a ticket that was linked to Redmine for part of a shift. The ticket appears once and shows both source names. In this example, the person assigned 45 minutes to Redmine and kept 15 minutes in TimeHuddle.
+
+![The expanded one-hour shift shows a single ticket marked RM0 and TH.](./pr-assets/983/review/source-all-after-desktop.png)
+
+Choose the Redmine source to see only its share. Here the timer ran for 20 minutes while linked, and the person allocated 45 minutes after reviewing the hour. Select **All** to restore the full view. Filtering leaves your saved split unchanged.
+
+![The RM0 filter shows 45 minutes allocated and the 20-minute timer for reference.](./pr-assets/983/review/source-rm-after-desktop.png)
+
+After **Send time so far**, ticket totals include the minutes you sent even if the timer is still running. The timesheet counts overlapping time you haven’t reviewed yet only once in the source subtotal.
+
 **Redmine.** If you added the session’s first Redmine issue on the Clock card, choose **Review for Redmine**. This opens a review of that session alone. You still need to confirm the send.
 
 ![Review for Redmine is available after adding the first issue to a session with no timers.](./pr-assets/983/untimed-added-redmine-desktop.png)

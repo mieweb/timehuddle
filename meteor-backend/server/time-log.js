@@ -527,8 +527,10 @@ export async function handledShares(timeLogId) {
  * a log is done, every ticket it split is handled, a zero share included, so
  * the push dialog never offers that time again.
  */
-export async function coverZeroShares(userId, timeLogId, shares, at) {
-  const handled = await handledShares(timeLogId);
+export async function coverZeroShares(userId, timeLogId, shares, at, session) {
+  // Only a newly claimed empty period supplies a transaction. Its first
+  // coverage rows commit with the log itself, so there are no prior receipts.
+  const handled = session ? new Set() : await handledShares(timeLogId);
   for (const share of shares) {
     if (share.minutes > 0 || !share.seconds || handled.has(shareKey(share))) continue;
     await recordCovered(userId, share.issueId, share.date, {
@@ -537,6 +539,7 @@ export async function coverZeroShares(userId, timeLogId, shares, at) {
       timeLogId,
       ticketKey: share.baseKey ?? share.key,
       at: new Date(at),
+      session,
     });
   }
 }
@@ -694,7 +697,8 @@ async function unsentPeriods(userId, now, { preview = false, account } = {}) {
  * already covers the session's rounded time): it is logged as sent with every
  * ticket at zero, and its time is covered in the ledger with no Redmine entry,
  * so neither the day prompt nor the push dialog offers it again.
- * @returns whether it is settled (false when another call is settling it)
+ * Commit the final log and every covered share together. On failure the
+ * next queue read still sees an unsettled period and can try again.
  */
 async function settleEmptyPeriod(userId, period, now) {
   const entries = period.worked.map((ticket) => ({
@@ -704,30 +708,39 @@ async function settleEmptyPeriod(userId, period, now) {
     github: [],
   }));
   const shares = datedShares(period.account, period.worked, entries);
-  let log;
+  const key = { userId, clockEventId: period.clockEventId, cutAt: null };
   try {
-    log = await timeLogs().findOneAndUpdate(
-      { userId, clockEventId: period.clockEventId, cutAt: null, sendStartedAt: null },
-      {
-        $set: {
-          entries,
-          teamId: period.session.teamId,
-          savedAt: now,
-          sendStartedAt: now,
-          sentToRedmineAt: now,
-          redmineBaseUrl: destinationOf(period.account),
-          shares,
-        },
-        $setOnInsert: { createdAt: now },
-      },
-      { upsert: true, returnDocument: 'after' },
+    await rawDb().client.withSession((session) =>
+      session.withTransaction(async () => {
+        const log = await timeLogs().findOneAndUpdate(
+          { ...key, sendStartedAt: null },
+          {
+            $set: {
+              entries,
+              teamId: period.session.teamId,
+              savedAt: now,
+              sendStartedAt: now,
+              sentToRedmineAt: now,
+              redmineBaseUrl: destinationOf(period.account),
+              shares,
+            },
+            $setOnInsert: { createdAt: now },
+          },
+          { session, upsert: true, returnDocument: 'after' },
+        );
+        await coverZeroShares(userId, log._id.toHexString(), shares, now, session);
+      }),
     );
   } catch (error) {
-    // Another call settled it first (the row's unique index).
-    if (error?.code === 11000) return true;
-    throw error;
+    // Concurrent reads can race on the final-period unique index. A duplicate
+    // from the ledger instead must propagate so its failed settlement retries.
+    if (
+      error?.code !== 11000 ||
+      !(await timeLogs().findOne({ ...key, sendStartedAt: { $ne: null } }))
+    ) {
+      throw error;
+    }
   }
-  await coverZeroShares(userId, log._id.toHexString(), shares, now);
   return true;
 }
 

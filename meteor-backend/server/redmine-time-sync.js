@@ -231,9 +231,9 @@ export function recordCovered(
   userId,
   ticketId,
   date,
-  { seconds, timeLogId, ticketKey, at, coverage },
+  { seconds, timeLogId, ticketKey, at, coverage, session },
 ) {
-  return RedmineTimeSyncs.insertAsync({
+  const row = {
     userId,
     ticketId,
     date,
@@ -247,7 +247,10 @@ export function recordCovered(
     failureReason: null,
     timeLogId,
     ticketKey,
-  });
+  };
+  return session
+    ? RedmineTimeSyncs.rawCollection().insertOne(row, { session })
+    : RedmineTimeSyncs.insertAsync(row);
 }
 
 /**

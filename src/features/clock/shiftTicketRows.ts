@@ -7,7 +7,7 @@ import { distinctReceipts } from '../timers/redmineReceipt';
 
 export interface ShiftTicketRow {
   key: string;
-  /** The ticket's first session, which names and links the ticket. */
+  /** The first session names the ticket. An allocation supplies its recorded destinations. */
   ticket: ShiftTicketSession | ShiftTicketAllocation;
   startTime: number | null;
   /** Reference only when a reviewed allocation replaces timer time. */
@@ -46,6 +46,12 @@ export function shiftTicketRows(
     const key = `${ticket.source}:${ticket.ticketId}`;
     const row = byKey.get(key);
     if (row) {
+      row.ticket = {
+        ...row.ticket,
+        ...ticket,
+        title: row.ticket.title ?? ticket.title,
+        url: row.ticket.url ?? ticket.url,
+      };
       row.timerSeconds = row.durationSeconds;
       row.durationSeconds = ticket.allocatedSeconds;
     } else {

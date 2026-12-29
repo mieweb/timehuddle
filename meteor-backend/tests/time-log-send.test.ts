@@ -575,6 +575,60 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect(rest.earlierSends).toHaveLength(1);
   });
 
+  it('rolls back a zero-budget settlement if coverage fails and retries it exactly once', async () => {
+    const db = await getDb();
+    const cutAt = at(9, 15);
+    // The final 20 seconds still round to the 15 minutes sent at the cut.
+    const clockEventId = await session(at(9, 0), cutAt + 20_000, [
+      ['redmine:1301', cutAt, cutAt + 10_000],
+      ['redmine:1302', cutAt + 10_000, cutAt + 20_000],
+    ]);
+    const logs = db.collection('timelogs');
+    await logs.insertOne({
+      userId,
+      clockEventId,
+      teamId: TEAM,
+      cutAt,
+      entries: [{ key: 'redmine:1300', minutes: 15, github: [] }],
+      redmineBaseUrl: BASE_URL,
+      savedAt: cutAt,
+      sendStartedAt: cutAt,
+      sentToRedmineAt: cutAt,
+      createdAt: cutAt,
+    });
+    const final = { userId, clockEventId, cutAt: null };
+    const syncs = db.collection('redmine_time_syncs');
+    // Refuse the second coverage row for this test user only. Both writes
+    // and the completed log must roll back, even on a duplicate-key error.
+    const index = await syncs.createIndex(
+      { timeLogId: 1 },
+      {
+        name: `fail_second_coverage_${userId}`,
+        unique: true,
+        partialFilterExpression: { userId, coveredAt: { $type: 'date' } },
+      },
+    );
+    try {
+      expect((await wormhole('timeLog.days', {}, jwt)).ok).toBe(false);
+      expect(await logs.findOne(final)).toBeNull();
+      expect(await ledger({})).toEqual([]);
+    } finally {
+      await syncs.dropIndex(index);
+    }
+
+    const reads = await Promise.all([unsentDays(), unsentDays()]);
+    expect(reads).toEqual([[], []]);
+    const settled = await logs.findOne(final);
+    expect(settled?.sentToRedmineAt).toEqual(expect.any(Number));
+    expect(await ledger({ timeLogId: settled!._id.toHexString() })).toMatchObject([
+      { ticketId: '1301', syncedSeconds: 10, syncedHours: 0, coveredAt: expect.any(Date) },
+      { ticketId: '1302', syncedSeconds: 10, syncedHours: 0, coveredAt: expect.any(Date) },
+    ]);
+    const preview = await wormhole<{ rows: unknown[] }>('redmine.timeEntries.preview', {}, jwt);
+    expect(preview.result.rows).toEqual([]);
+    expect(created).toEqual([]);
+  });
+
   it('drops a cut not sent by clock-out', async () => {
     const db = await getDb();
     const start = Date.now() - 60 * MIN;
@@ -820,6 +874,46 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     expect((await unsentDays()).map((each) => each.date)).not.toContain(workDate);
   });
 
+  it('counts a mid-session send on the first open run and only the remainder when it stops', async () => {
+    const db = await getDb();
+    const start = Date.now() - 30 * MIN;
+    const clockEventId = await session(start, start, [[HUDDLE_TICKET, start, start, date, '1125']]);
+    await db
+      .collection('clockevents')
+      .updateOne({ _id: new ObjectId(clockEventId) }, { $set: { endTime: null } });
+    await db
+      .collection('timers')
+      .updateOne({ clockEventId }, { $set: { endTime: null, durationSeconds: null } });
+
+    const { cutAt } = (await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId }, jwt))
+      .result;
+    const sent = await wormhole<Sent>(
+      'timeLog.send',
+      {
+        clockEventId,
+        cutAt,
+        entries: [{ key: HUDDLE_TICKET, minutes: 20 }],
+      },
+      jwt,
+    );
+    expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+    const covered = Math.floor((cutAt - start) / 1000);
+    expect(await ledger({ ticketId: '1125' })).toMatchObject([
+      { syncedSeconds: covered, syncedHours: 0.33 },
+    ]);
+
+    // Only the approved 20 minutes are logged while the timer is running.
+    await expectLogged('redmine:1125', 20);
+    await expectLogged(HUDDLE_TICKET, 20);
+
+    const endTime = cutAt + 10 * MIN;
+    await db
+      .collection('timers')
+      .updateOne({ clockEventId }, { $set: { endTime, durationSeconds: covered + 10 * 60 } });
+    await expectLogged('redmine:1125', 30);
+    await expectLogged(HUDDLE_TICKET, 30);
+  });
+
   describe('reporting frozen splits', () => {
     async function missedTicket() {
       const db = await getDb();
@@ -938,6 +1032,27 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       await expectLogged('redmine:1123', 45);
       await expectLogged(HUDDLE_TICKET, 60);
       expect(await allocations(at(8, 0), at(9, 0))).toEqual({ [id]: { [HUDDLE_TICKET]: 3600 } });
+      const sheet = await wormhole(
+        'clock.timesheet',
+        { userId, startMs: at(8, 0), endMs: at(9, 0) },
+        jwt,
+      );
+      expect(sheet.result).toMatchObject({
+        sessions: [
+          {
+            id,
+            ticketAllocations: [
+              {
+                redmineIssueId: null,
+                parts: [
+                  { redmineIssueId: '1123', reviewedSeconds: 2700, unreviewed: [] },
+                  { redmineIssueId: null, reviewedSeconds: 900, unreviewed: [] },
+                ],
+              },
+            ],
+          },
+        ],
+      });
     });
 
     it.each(['period', 'day'])(
