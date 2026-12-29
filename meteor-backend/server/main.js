@@ -1803,6 +1803,21 @@ Meteor.startup(async () => {
     inputSchema: { ...periodInput, required: ['clockEventId', 'cutAt'] },
   });
 
+  Wormhole.expose('timeLog.previewTicket', {
+    description:
+      'Check access and preview a missed ticket for a session or day without starting a timer',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...periodInput.properties,
+        date: { type: 'string' },
+        key: { type: 'string' },
+        tz: { type: 'string' },
+      },
+      required: ['key'],
+    },
+  });
+
   const timeLogEntries = {
     type: 'array',
     items: {
@@ -1810,6 +1825,11 @@ Meteor.startup(async () => {
       properties: {
         key: { type: 'string' },
         minutes: { type: 'integer' },
+        manual: {
+          type: 'object',
+          properties: { date: { type: 'string' }, issueId: { type: ['string', 'null'] } },
+          required: ['date', 'issueId'],
+        },
         github: {
           type: 'array',
           items: {
@@ -1824,10 +1844,11 @@ Meteor.startup(async () => {
   };
 
   Wormhole.expose('timeLog.save', {
-    description: "Save a period's entries: minutes per ticket worked, and per GitHub item under it",
+    description:
+      "Save a period's entries: minutes per selected ticket, and per GitHub item under it",
     inputSchema: {
       ...periodInput,
-      properties: { ...periodInput.properties, entries: timeLogEntries },
+      properties: { ...periodInput.properties, tz: { type: 'string' }, entries: timeLogEntries },
       required: ['clockEventId', 'entries'],
     },
   });
@@ -1852,7 +1873,12 @@ Meteor.startup(async () => {
       "Send a period's entries to Redmine: one entry per ticket with minutes and an issue, under the activity, comment and Billable value confirmed for it. Irreversible; retrying sends only what failed",
     inputSchema: {
       ...periodInput,
-      properties: { ...periodInput.properties, entries: timeLogEntries, sends: timeLogSends },
+      properties: {
+        ...periodInput.properties,
+        tz: { type: 'string' },
+        entries: timeLogEntries,
+        sends: timeLogSends,
+      },
       required: ['clockEventId'],
     },
   });

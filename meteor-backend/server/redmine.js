@@ -366,6 +366,15 @@ export async function roundingStepByShift(clockEventIds, account) {
   return steps;
 }
 
+/** Shares with minutes but no timer run, including tickets added at review. */
+function* untimedShares(ledger) {
+  for (const [issueDay, held] of ledger) {
+    for (const [key, sent] of held.sessions) {
+      if (!sent.seconds && sent.minutes) yield { issueDay, key, seconds: sent.minutes * 60 };
+    }
+  }
+}
+
 /**
  * Each Redmine issue's logged time as it goes to Redmine, in seconds by issue
  * id: every day's total, linked time included, less what was marked "Never
@@ -386,8 +395,10 @@ export async function roundedIssueSeconds(userId, issueIds) {
     pushLedgerFor(userId),
   ]);
   const byIssue = new Map();
+  const timedDays = new Set();
   for (const total of totals) {
     const key = ticketDayKey(total.ticketId, total.date);
+    timedDays.add(key);
     const held = ledger.get(key);
     const seconds = loggedDaySeconds(
       total.seconds,
@@ -396,6 +407,13 @@ export async function roundedIssueSeconds(userId, issueIds) {
       held && sessionsHeld(held.sessions),
     );
     byIssue.set(String(total.ticketId), (byIssue.get(String(total.ticketId)) ?? 0) + seconds);
+  }
+  // A timed issue-day already includes every share via sessionsHeld, even
+  // when a different ticket linked to that issue was added without a timer.
+  for (const { issueDay, seconds } of untimedShares(ledger)) {
+    if (timedDays.has(issueDay)) continue;
+    const [issueId] = issueDay.split('|');
+    if (wanted.has(issueId)) byIssue.set(issueId, (byIssue.get(issueId) ?? 0) + seconds);
   }
   return byIssue;
 }
@@ -419,7 +437,6 @@ export async function linkedSendAdjustment(userId, ticketIds) {
       { projection: { ticketId: 1 } },
     )
     .toArray();
-  if (!items.length) return new Map();
   const ticketByItem = new Map(items.map((item) => [item._id.toHexString(), item.ticketId]));
   const days = await rawDb()
     .collection('timers')
@@ -480,6 +497,14 @@ export async function linkedSendAdjustment(userId, ticketIds) {
     const sent = ledger.get(issueDay)?.sessions.get(refKey(HUDDLE, total.ticketId));
     const added = loggedDaySeconds(total.seconds, discarded, step, sent) - total.seconds;
     if (added) adjustment.set(total.ticketId, (adjustment.get(total.ticketId) ?? 0) + added);
+  }
+  // A missed ticket may never have had a work item. Credit only its own
+  // allocation, even when several tickets share the same Redmine issue.
+  const wanted = new Map(ticketIds.map((id) => [refKey(HUDDLE, id), id]));
+  for (const { issueDay, key, seconds } of untimedShares(ledger)) {
+    const id = wanted.get(key);
+    if (!id || byTicketDay.get(`${id}|${issueDay}`)?.seconds) continue;
+    adjustment.set(id, (adjustment.get(id) ?? 0) + seconds);
   }
   return adjustment;
 }

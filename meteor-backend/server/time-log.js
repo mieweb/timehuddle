@@ -7,7 +7,8 @@
  *   cutAt            null for the final period (up to clock-out); otherwise the
  *                    server time "Send time so far" was pressed
  *   entries          [{ key, minutes, github: [{ url, minutes }] }], null until saved;
- *                    `key` is the ticket's `source:ticketId`
+ *                    `key` is the ticket's `source:ticketId`. Only a ticket added
+ *                    without a timer has `manual: { date, issueId }`.
  *   savedAt          when the entries were last saved
  *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
  *                    entries are frozen from then, and a cut sent is where the
@@ -42,7 +43,14 @@ import { findBreaksForEvent } from './clock-core';
 import { isValidId, rawDb } from './collections';
 import { linkedGithubWork } from './github-work';
 import { findRedmineAccount } from './redmine-account';
-import { issueDetails, roundingStepByShift, withPushLock } from './redmine';
+import {
+  accountLimiter,
+  enforceRedmineLimit,
+  issueDetails,
+  roundingStepByShift,
+  withPushLock,
+} from './redmine';
+import { manualTicket, readableManualKeys, resolveManualTicket } from './time-log-manual';
 import { onDefaultRedmine } from './redmine-client';
 import { buildPushRows, wholeMinutes } from './redmine-time-entries';
 import { RedmineTimeSyncs } from './collections';
@@ -60,6 +68,7 @@ import {
   periodDay,
   periodBudget,
   periodTickets,
+  ranIn,
   sentMinutesBefore,
   splitByDays,
   workedSeconds,
@@ -75,7 +84,7 @@ const workItems = () => rawDb().collection('workitems');
 const tickets = () => rawDb().collection('tickets');
 
 const ERRORS = {
-  'unknown-ticket': 'Only tickets worked in this period can be logged.',
+  'unknown-ticket': 'Choose each ticket once and add any missed tickets before saving.',
   'bad-minutes': 'Times must be whole, non-negative minutes.',
   'bad-github': 'GitHub work must be a pull request or issue link.',
   'github-over': 'A ticket’s GitHub work adds up to more than the ticket.',
@@ -263,9 +272,7 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
   const handledBefore = row?.sendStartedAt ?? frozenAt ?? Infinity;
   const actions = await dialogActions(userId, sessionTimers, issueOf, handledBefore);
   const actionsOf = (timer) => actions.get(`${issueOf(timer)}|${timer.date}`) ?? [];
-  const handledAt = new Map(
-    [...actions].map(([day, list]) => [day, list.at(-1).at]),
-  );
+  const handledAt = new Map([...actions].map(([day, list]) => [day, list.at(-1).at]));
   const handled = handledOutsideLogs(sessionTimers, issueOf, handledAt);
   const handledSet = new Set(handled);
   const ownTimers = sessionTimers.filter((timer) => !handledSet.has(timer));
@@ -317,6 +324,11 @@ export async function loadPeriod(userId, clockEventId, rawCutAt, { frozenAt } = 
     bounds,
     breaks,
     worked,
+    // Do not reopen a period whose only runs went through the old push dialog.
+    canAddTickets:
+      budget > 0 &&
+      row?.sendStartedAt == null &&
+      (worked.length > 0 || !sessionTimers.some((timer) => ranIn(timer, bounds.start, bounds.end))),
     step,
     sentMinutes,
     budget,
@@ -437,7 +449,7 @@ export async function handledShares(timeLogId) {
 export async function coverZeroShares(userId, timeLogId, shares, at) {
   const handled = await handledShares(timeLogId);
   for (const share of shares) {
-    if (share.minutes > 0 || handled.has(shareKey(share))) continue;
+    if (share.minutes > 0 || !share.seconds || handled.has(shareKey(share))) continue;
     await recordCovered(userId, share.issueId, share.date, {
       seconds: share.seconds,
       timeLogId,
@@ -447,11 +459,38 @@ export async function coverZeroShares(userId, timeLogId, shares, at) {
   }
 }
 
+/** Validate the proposed split before doing any per-ticket network lookups. */
+async function eligibleTickets(userId, log, entries, tz) {
+  const added = Array.isArray(entries) ? entries.filter((entry) => entry?.manual) : [];
+  const problem = entriesProblem(entries, {
+    keys: [...log.worked, ...added].map((ticket) => ticket.key),
+    budget: log.budget,
+  });
+  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  if (!added.length) return log.worked;
+  if (entries.reduce((sum, entry) => sum + entry.minutes, 0) !== log.budget) {
+    throw new Meteor.Error('bad-minutes', 'Allocate the full time before saving.');
+  }
+  const eligible = [...log.worked];
+  for (const { key, manual } of added) {
+    const ticket = await resolveManualTicket(userId, log, key, tz);
+    if (manual.date !== ticket.manual.date || manual.issueId !== ticket.manual.issueId) {
+      throw new Meteor.Error(
+        'ticket-changed',
+        'The ticket or date changed. Remove it and add it again.',
+      );
+    }
+    eligible.push(ticket);
+  }
+  return eligible;
+}
+
 /** Only the fields a log entry has, in whole minutes. */
 const cleanEntries = (entries) =>
   entries.map((entry) => ({
     key: entry.key,
     minutes: entry.minutes,
+    ...(entry.manual && { manual: { date: entry.manual.date, issueId: entry.manual.issueId } }),
     github: (entry.github ?? []).map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
 
@@ -461,19 +500,17 @@ const cleanEntries = (entries) =>
  * from then the entries are what Redmine was told.
  * @returns the period's row as written
  */
-export async function writeEntries(userId, period, entries, fields) {
+export async function writeEntries(userId, period, entries, fields, tz) {
   if (period.row?.sendStartedAt != null || (await sentByDay(userId, period))) {
     throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
   }
-  const problem = entriesProblem(entries, {
-    keys: period.worked.map((ticket) => ticket.key),
-    budget: period.budget,
-  });
-  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  const eligible = await eligibleTickets(userId, period, entries, tz);
+  const frozen =
+    fields.sendStartedAt != null ? { shares: datedShares(period.account, eligible, entries) } : {};
   return timeLogs().findOneAndUpdate(
     { userId, clockEventId: period.clockEventId, cutAt: period.cutAt },
     {
-      $set: { entries: cleanEntries(entries), teamId: period.session.teamId, ...fields },
+      $set: { entries: cleanEntries(entries), teamId: period.session.teamId, ...fields, ...frozen },
       $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
     },
     { upsert: true, returnDocument: 'after' },
@@ -492,7 +529,7 @@ async function sentByDay(userId, period) {
  * or whose final period was sent on its own, is left out, and so is a period
  * with no Redmine ticket: nothing of it would go.
  */
-async function unsentPeriods(userId, now) {
+async function unsentPeriods(userId, now, { preview = false } = {}) {
   const sessions = await clockEvents()
     .find({ userId, endTime: { $gte: now - UNSENT_WINDOW_MS } }, { projection: { _id: 1 } })
     .toArray();
@@ -516,7 +553,9 @@ async function unsentPeriods(userId, now) {
     await Promise.all(ids.filter((id) => !sent.has(id)).map((id) => loadPeriod(userId, id, null)))
   ).filter((period) => period.worked.some((ticket) => redmineIssueOf(ticket, period.account)));
   const settled = await Promise.all(
-    periods.map((period) => period.budget === 0 && settleEmptyPeriod(userId, period, now)),
+    periods.map(
+      (period) => period.budget === 0 && (preview || settleEmptyPeriod(userId, period, now)),
+    ),
   );
   return periods
     .filter((_, i) => !settled[i])
@@ -561,14 +600,14 @@ async function settleEmptyPeriod(userId, period, now) {
 }
 
 /**
- * The caller's mid-session sends that started and didn't finish, from sessions
+ * The caller's standalone sends that started and didn't finish, from sessions
  * ended in the last week, oldest first: `{clockEventId, cutAt, date}`. They are
  * offered on their own, so one stays retryable whatever happens to its day.
  */
 async function unfinishedCuts(userId, now) {
   const rows = await timeLogs()
     .find(
-      { userId, cutAt: { $ne: null }, sendStartedAt: { $ne: null }, sentToRedmineAt: null },
+      { userId, sendStartedAt: { $ne: null }, sentToRedmineAt: null },
       { projection: { clockEventId: 1, cutAt: 1 } },
     )
     .toArray();
@@ -588,7 +627,11 @@ async function unfinishedCuts(userId, now) {
       .filter((row) => endedIds.has(row.clockEventId))
       .map(async (row) => {
         const period = await loadPeriod(userId, row.clockEventId, row.cutAt);
-        return { clockEventId: row.clockEventId, cutAt: row.cutAt, date: periodDay(period.worked) };
+        return {
+          clockEventId: row.clockEventId,
+          cutAt: row.cutAt,
+          date: periodDay(period.worked) ?? period.row?.shares?.[0]?.date ?? null,
+        };
       }),
   );
   return cuts.sort((a, b) => a.cutAt - b.cutAt);
@@ -619,14 +662,14 @@ async function unsentDays(userId, now) {
  * added up, and its `timelogdays` row once a send started. That row's
  * sessions are the day until it finishes; before it, the day's unsent periods.
  */
-export async function loadDay(userId, date, now) {
+export async function loadDay(userId, date, now, options) {
   if (typeof date !== 'string' || !DATE.test(date)) {
     throw new Meteor.Error('bad-request', 'date must be a day');
   }
   const row = await timeLogDays().findOne({ userId, date, sentToRedmineAt: null });
   const periods = row
     ? await frozenDayPeriods(userId, row)
-    : (await unsentPeriods(userId, now)).filter((period) => period.date === date);
+    : (await unsentPeriods(userId, now, options)).filter((period) => period.date === date);
   // A frozen day retries from its frozen shares, even with every session gone.
   if (!periods.length && !row) {
     throw new Meteor.Error('not-found', 'Nothing left to send for that day');
@@ -687,18 +730,14 @@ export async function startDaySend(userId, day, entries, now, shown) {
       'This day changed since you opened it. Check the split again, then send.',
     );
   }
-  const problem = entriesProblem(entries, {
-    keys: day.worked.map((ticket) => ticket.key),
-    budget: day.budget,
-  });
-  if (problem) throw new Meteor.Error(problem, ERRORS[problem]);
+  const eligible = await eligibleTickets(userId, day, entries);
   const row = {
     userId,
     date: day.date,
     clockEventIds: day.periods.map((period) => period.clockEventId),
     entries: cleanEntries(entries),
     // Frozen with the entries: what each ticket-day is sent as on every retry.
-    shares: datedShares(day.account, day.worked, entries),
+    shares: datedShares(day.account, eligible, entries),
     savedAt: now,
     sendStartedAt: now,
     sentToRedmineAt: null,
@@ -740,21 +779,34 @@ function withFrozenTickets(worked, row) {
 }
 
 async function logView(userId, { worked: live, budget, row, account, even: given }) {
-  const worked = withFrozenTickets(live, row);
+  // An edited timer may now cover a ticket added to a saved draft. Prefer
+  // the real run in that case, but keep frozen destinations stable on retry.
+  const added = (row?.entries ?? []).filter((entry) => entry.manual);
+  const timed = new Set(live.map((ticket) => ticket.key));
+  const manual = added
+    .filter((entry) => row?.sendStartedAt != null || !timed.has(entry.key))
+    .map((entry) => manualTicket(entry.key, entry.manual));
+  const manualKeys = new Set(manual.map((ticket) => ticket.key));
+  const worked = withFrozenTickets(
+    [...live.filter((ticket) => !manualKeys.has(ticket.key)), ...manual],
+    row,
+  );
   const keys = worked.map((ticket) => ticket.key);
-  const even = given ?? evenSplit(budget, worked.length);
+  const readable = await readableManualKeys(userId, manual);
+  const displayKeys = keys.filter((key) => !manualKeys.has(key) || readable.has(key));
+  const even = given && !manual.length ? given : evenSplit(budget, worked.length);
   const entries = entriesOf(row, worked, even);
   const shares = account ? (row?.shares ?? datedShares(account, worked, entries)) : [];
   const [display, github, redmine, handled] = await Promise.all([
     resolveTicketRefs(
       userId,
-      keys.map((key) => {
+      displayKeys.map((key) => {
         const [source, ...id] = key.split(':');
         return { source, ticketId: id.join(':') };
       }),
     ),
     // Only the Redmine prompt lists them; the GitHub card has no sub-rows.
-    account ? githubByKey(userId, keys) : new Map(),
+    account ? githubByKey(userId, displayKeys) : new Map(),
     redmineRowsFor(userId, account, shares),
     handledShares(row?._id.toHexString()),
   ]);
@@ -771,6 +823,7 @@ async function logView(userId, { worked: live, budget, row, account, even: given
     tickets: worked.map((ticket, i) => ({
       key: ticket.key,
       timerSeconds: ticket.timerSeconds,
+      ...(ticket.manual && { manual: ticket.manual }),
       evenMinutes: even[i],
       title: display.get(ticket.key)?.title ?? null,
       url: display.get(ticket.key)?.url ?? null,
@@ -819,6 +872,7 @@ Meteor.methods({
       start: bounds.start,
       end: bounds.end,
       final: bounds.final,
+      canAddTickets: period.canAddTickets && !(await sentByDay(userId, period)),
       step: step ?? null,
       workedMinutes: periodWorkedMinutes(period),
       sessionWorkedMinutes: sessionWorkedMinutes(period),
@@ -830,7 +884,7 @@ Meteor.methods({
 
   /**
    * The days with clocked-out time not sent to Redmine yet, oldest first, and
-   * the mid-session sends of ended sessions that didn't finish (`cuts`).
+   * the unfinished standalone sends of ended sessions (`cuts`).
    */
   async 'timeLog.days'() {
     const { userId } = await requireIdentity(this);
@@ -929,13 +983,33 @@ Meteor.methods({
     return { cancelled: deletedCount === 1 };
   },
 
+  /** Preview only. No timer, work item, post, or allocation is written. */
+  async 'timeLog.previewTicket'({ clockEventId, cutAt = null, date, key, tz } = {}) {
+    const { userId } = await requireIdentity(this);
+    enforceRedmineLimit(accountLimiter, userId);
+    const log =
+      date != null
+        ? await loadDay(userId, date, Date.now(), { preview: true })
+        : await loadPeriod(userId, clockEventId, cutAt);
+    if (log.row?.sendStartedAt != null || (date == null && (await sentByDay(userId, log)))) {
+      throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
+    }
+    const ticket = await resolveManualTicket(userId, log, key, tz);
+    const view = await logView(userId, {
+      worked: [ticket],
+      budget: log.budget,
+      account: log.account,
+    });
+    return view.tickets[0];
+  },
+
   /** Saves a period's entries after checking them against the period. */
-  async 'timeLog.save'({ clockEventId, cutAt = null, entries } = {}) {
+  async 'timeLog.save'({ clockEventId, cutAt = null, entries, tz } = {}) {
     const { userId } = await requireIdentity(this);
     const save = async () => {
       const period = await loadPeriod(userId, clockEventId, cutAt);
       const now = Date.now();
-      await writeEntries(userId, period, entries, { savedAt: now });
+      await writeEntries(userId, period, entries, { savedAt: now }, tz);
       return { savedAt: now };
     };
     // Under the sends' lock, so a save can't land after a send froze the

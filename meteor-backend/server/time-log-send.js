@@ -126,7 +126,9 @@ async function sendLog(userId, account, stillHeld, { log, worked, choices }) {
   const results = [];
   for (const share of toSend) {
     const row = byShare.get(shareKey(share));
-    const handledBy = elsewhere.get(`${row.ticketId}|${row.date}`);
+    // The old panel only handles timer runs. A new run on the same issue
+    // and date cannot cover an allocation made without a timer.
+    const handledBy = share.seconds > 0 && elsewhere.get(`${row.ticketId}|${row.date}`);
     if (handledBy) {
       results.push({
         key: share.key,
@@ -168,7 +170,7 @@ Meteor.methods({
    * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
    *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
    */
-  async 'timeLog.send'({ clockEventId, cutAt = null, entries, sends = [] } = {}) {
+  async 'timeLog.send'({ clockEventId, cutAt = null, entries, sends = [], tz } = {}) {
     const { userId } = await requireIdentity(this);
     enforceRedmineLimit(accountLimiter, userId);
     const choices = requireChoices(sends);
@@ -183,12 +185,7 @@ Meteor.methods({
       const log =
         period.row?.sendStartedAt != null
           ? period.row
-          : await writeEntries(userId, period, entries, {
-              savedAt: now,
-              sendStartedAt: now,
-              // Frozen with the entries: what each ticket-day is sent as on every retry.
-              shares: datedShares(account, period.worked, Array.isArray(entries) ? entries : []),
-            });
+          : await writeEntries(userId, period, entries, { savedAt: now, sendStartedAt: now }, tz);
 
       const { results, sentToRedmineAt } = await sendLog(userId, account, stillHeld, {
         log,

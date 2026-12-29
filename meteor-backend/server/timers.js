@@ -498,7 +498,7 @@ async function trackedTicketSeconds(userId, ticketId, source) {
     { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
   ]).toArray();
   const total = agg[0]?.total ?? 0;
-  if (!total || normalizeSource(source) !== HUDDLE) return total;
+  if (normalizeSource(source) !== HUDDLE) return total;
   const extra = await linkedSendAdjustment(userId, [String(ticketId)]);
   return total + (extra.get(String(ticketId)) ?? 0);
 }
@@ -712,7 +712,7 @@ Meteor.methods({
    * with tickets that have none left out. The same time `getTicketTotal` counts
    * for one ticket: a Redmine issue's includes time on TimeHuddle tickets while
    * they were linked to it, and each of its days is rounded as a send rounds it.
-   * A source with no timers has nothing to add.
+   * An entry added at review can have logged time without a timer.
    */
   async 'timers.getTicketTotals'({ tickets } = {}) {
     const { userId } = await requireIdentity(this);
@@ -775,11 +775,11 @@ Meteor.methods({
     for (const [issueId, seconds] of await roundedIssueSeconds(userId, issueIds)) {
       totals[refKey(REDMINE, issueId)] = seconds;
     }
-    const huddleIds = (idsBySource.get(HUDDLE) ?? []).filter((id) => totals[refKey(HUDDLE, id)]);
+    const huddleIds = idsBySource.get(HUDDLE) ?? [];
     // Negative where time was marked "Never send", so applied as it is.
     for (const [ticketId, seconds] of await linkedSendAdjustment(userId, huddleIds)) {
       const key = refKey(HUDDLE, ticketId);
-      totals[key] = Math.max(0, totals[key] + seconds);
+      totals[key] = Math.max(0, (totals[key] ?? 0) + seconds);
     }
 
     // Your own time in Redmine that this TimeHuddle didn't send, on each issue

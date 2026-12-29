@@ -31,6 +31,7 @@ type Period = {
   tickets: {
     key: string;
     title: string | null;
+    manual?: { date: string; issueId: string | null };
     timerSeconds: number;
     evenMinutes: number;
     github: { url: string }[];
@@ -220,6 +221,96 @@ describe('timeLog.save', () => {
       .result;
     expect(period.entries).toEqual(entries);
     expect(period.savedAt).toBe(saved.result.savedAt);
+  });
+});
+
+describe('adding a ticket without a timer', () => {
+  it('keeps the local date of an untimed session without changing recorded activity', async () => {
+    const db = await getDb();
+    const clockEventId = await addSession(at(6, 0), at(8, 0));
+    // 06:00–08:00 UTC is 20:00–22:00 the previous day in Honolulu.
+    const localDate = new Date(at(0, 0) - 24 * 60 * MIN).toISOString().slice(0, 10);
+    const activity = () =>
+      Promise.all(
+        ['clockevents', 'timers', 'workitems', 'huddlePosts'].map((name) =>
+          db.collection(name).find({ userId }).sort({ _id: 1 }).toArray(),
+        ),
+      );
+    const before = await activity();
+    const ref = { clockEventId, tz: 'Pacific/Honolulu' };
+    const [key] = keys();
+    const preview = await wormhole<Period['tickets'][number]>(
+      'timeLog.previewTicket',
+      { ...ref, key },
+      jwt,
+    );
+    expect(preview.result).toMatchObject({
+      key,
+      title: 'Parallel timers',
+      timerSeconds: 0,
+      manual: { date: localDate, issueId: null },
+    });
+    expect(await db.collection('timelogs').countDocuments({ clockEventId })).toBe(0);
+    const entries = [{ key, minutes: 120, github: [], manual: preview.result.manual }];
+    expect((await wormhole('timeLog.save', { ...ref, entries }, jwt)).ok).toBe(true);
+    const read = await wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
+    expect(read.result).toMatchObject({
+      budget: 120,
+      entries,
+      tickets: [{ key, timerSeconds: 0, manual: { date: localDate, issueId: null } }],
+    });
+    expect(await activity()).toEqual(before);
+  });
+
+  it('checks the session, ticket, date, uniqueness and budget on the server', async () => {
+    const db = await getDb();
+    const clockEventId = await addSession(at(5, 0), at(6, 0));
+    const ref = { clockEventId, tz: 'UTC' };
+    const [key] = keys();
+    const entry = { key, minutes: 60, manual: { date, issueId: null } };
+    const preview = (args: object, token = jwt) =>
+      wormhole('timeLog.previewTicket', { ...ref, key, ...args }, token);
+    expect((await preview({}, otherJwt)).ok).toBe(false);
+    expect((await preview({ clockEventId: open })).ok).toBe(false);
+    expect((await preview({ key: 'unknown:1' })).ok).toBe(false);
+    expect((await preview({ key: 'huddle:invalid' })).ok).toBe(false);
+    const save = (entries: unknown[], id = clockEventId) =>
+      wormhole('timeLog.save', { ...ref, clockEventId: id, entries }, jwt);
+    expect((await save([{ ...entry, minutes: 485 }], ended)).ok).toBe(false);
+    const half = { ...entry, minutes: 30 };
+    expect((await save([half, half])).ok).toBe(false);
+    expect((await save([half])).error).toMatch(/allocate the full time/i);
+    expect((await save([{ ...entry, minutes: 61 }])).ok).toBe(false);
+    expect((await save([{ ...entry, key: 'unknown:1' }])).ok).toBe(false);
+    const wrongDate = { ...entry.manual, date: '2000-01-01' };
+    expect((await save([{ ...entry, manual: wrongDate }])).ok).toBe(false);
+    expect(await db.collection('timelogs').countDocuments({ clockEventId })).toBe(0);
+  });
+
+  it('rechecks ticket access on save if the caller lost access after preview', async () => {
+    const db = await getDb();
+    const clockEventId = await addSession(at(4, 0), at(5, 0));
+    const ref = { clockEventId, tz: 'UTC' };
+    const { insertedId } = await db.collection('tickets').insertOne({ teamId, title: 'Moved' });
+    const key = `huddle:${insertedId.toHexString()}`;
+    const preview = () =>
+      wormhole<Period['tickets'][number]>('timeLog.previewTicket', { ...ref, key }, jwt);
+    try {
+      const first = await preview();
+      expect(first.ok).toBe(true);
+      const entries = [{ key, minutes: 60, manual: first.result.manual }];
+      expect((await wormhole('timeLog.save', { ...ref, entries }, jwt)).ok).toBe(true);
+      await db
+        .collection('tickets')
+        .updateOne({ _id: insertedId }, { $set: { teamId: new ObjectId().toHexString() } });
+      expect((await preview()).ok).toBe(false);
+      const read = await wormhole<Period>('timeLog.forPeriod', { clockEventId }, jwt);
+      expect(read.result.tickets).toMatchObject([{ key, title: null, url: null, github: [] }]);
+      expect(read.result.entries).toMatchObject(entries);
+      expect((await wormhole('timeLog.save', { ...ref, entries }, jwt)).ok).toBe(false);
+    } finally {
+      await db.collection('tickets').deleteOne({ _id: insertedId });
+    }
   });
 });
 
