@@ -23,7 +23,7 @@ import {
   type MediaFeedRenderContext,
 } from '@mieweb/ui';
 import type { SuperChatMediaItem } from '@mieweb/ui/components/SuperChat';
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { resolveMediaUrl } from '@lib/api';
@@ -176,6 +176,26 @@ export type FeedPlayerContext = Pick<
   'active' | 'autoPlay' | 'muted' | 'loop' | 'playbackRequestId'
 >;
 
+/** Where a feed's video was, and whether the person had it playing. */
+interface FeedPlayback {
+  timeMs: number;
+  playing: boolean;
+}
+
+/**
+ * A feed's playback, by video source, kept for the feed's life
+ * ({@link useFeedPlayback}). MediaFeed hands its own player this, so a video
+ * opened fullscreen (a second player) carries on where the card's left off,
+ * and back; its `renderMedia` context doesn't, so a feed of FeedPlayers keeps
+ * its own.
+ */
+export type FeedPlaybackStore = Map<string, FeedPlayback>;
+
+/** One {@link FeedPlaybackStore} for the calling feed's life. */
+export function useFeedPlayback(): FeedPlaybackStore {
+  return useState<FeedPlaybackStore>(() => new Map())[0];
+}
+
 interface FeedPlayerProps {
   /** The item's media, as MediaFeed hands it to `renderMedia`. */
   media: MediaFeedMedia;
@@ -184,6 +204,8 @@ interface FeedPlayerProps {
   captionsUrl?: string | null;
   /** What to call it, for screen readers. */
   title?: string;
+  /** The feed's playback, for a feed that opens its videos fullscreen. */
+  playback?: FeedPlaybackStore;
 }
 
 /**
@@ -245,6 +267,7 @@ function FeedPlayerVideo({
   context: { active, autoPlay, muted, loop, playbackRequestId },
   title,
   track,
+  playback,
 }: FeedPlayerProps & { track: CaptionTrackProps | null }) {
   const element = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   // MediaPlayer hands its element over here as it mounts, before the browser
@@ -270,17 +293,33 @@ function FeedPlayerVideo({
   const handledRequest = useRef<string | number | undefined>(undefined);
 
   // Only the active item plays: it starts on its own when the feed autoplays,
+  // or when the player it takes over from (fullscreen and back) was playing,
   // and stops when another item takes over. A Play request not yet handled
   // starts it below instead, so it isn't started twice (as MediaFeed's own
-  // player leaves autoplay to a pending request).
+  // player leaves autoplay to a pending request). Leaving active (or going
+  // away), it records where it was before it pauses, for the next player.
   useEffect(() => {
     const el = element.current;
     if (!el) return;
+    const saved = playback?.get(media.src);
+    const restore = () => {
+      if (saved && saved.timeMs > 0 && Math.abs(el.currentTime * 1000 - saved.timeMs) > 500) {
+        el.currentTime = saved.timeMs / 1000;
+      }
+    };
+    if (active) {
+      if (el.readyState >= 1) restore();
+      else el.addEventListener('loadedmetadata', restore, { once: true });
+    }
     const requestPending =
       playbackRequestId !== undefined && playbackRequestId !== handledRequest.current;
-    if (active && autoPlay && !requestPending) play(el);
+    if (active && (autoPlay || saved?.playing) && !requestPending) play(el);
     else if (!active) el.pause();
-  }, [active, autoPlay, playbackRequestId]);
+    return () => {
+      el.removeEventListener('loadedmetadata', restore);
+      if (active) playback?.set(media.src, { timeMs: el.currentTime * 1000, playing: !el.paused });
+    };
+  }, [active, autoPlay, playbackRequestId, playback, media.src]);
 
   useEffect(() => {
     if (!active || playbackRequestId === undefined || playbackRequestId === handledRequest.current)

@@ -136,12 +136,18 @@ async function stopSession(userId, value) {
   }
 }
 
+/** The session a start recorded on its row (`clockEventId`), or null before it clocked in. */
+async function recordedSession(row) {
+  return isObjectIdHex(row.clockEventId) ? sessions().findOne({ _id: new ObjectId(row.clockEventId) }) : null;
+}
+
 /** Run what is left of the call for `row`, and answer with what the server recorded. */
 async function runSteps(userId, value, row, session) {
   const stop = value.clock === 'stop';
   const sentAt = new Date(row.sentAt).getTime();
   const written = await callPosts(userId, row);
-  let { steps, postId } = clockCallSteps(value.clock, { row, posts: written, session });
+  const recorded = stop ? null : await recordedSession(row);
+  let { steps, postId } = clockCallSteps(value.clock, { row, posts: written, session: stop ? session : recorded });
   let conversationId = written.find((p) => idOf(p._id) === postId)?.conversationId ?? null;
 
   if (steps.includes('post')) {
@@ -155,7 +161,7 @@ async function runSteps(userId, value, row, session) {
       conversationId = created.conversationId ?? null;
     }
   }
-  if (postId !== (row.postId ?? null)) {
+  if (postId && postId !== (row.postId ?? null)) {
     await recordOnRow(row._id, { postId, 'destination.postId': postId });
   }
 
@@ -168,14 +174,23 @@ async function runSteps(userId, value, row, session) {
       const { clockStart } = await clockModule();
       clockEvent = await clockStart(userId, { teamId: value.teamId, planPostId: postId, reuseOpen: true });
     } else {
-      const linked = await sessions().findOne({ _id: new ObjectId(post.clockEventId) });
+      // Its post's session, or (the post deleted since) the one the row recorded.
+      const linkedId = post?.clockEventId ?? null;
+      const linked = linkedId
+        ? await sessions().findOne({ _id: new ObjectId(linkedId) })
+        : recorded;
       if (!linked) throw new Meteor.Error('not-found', 'The clock session for that plan is gone');
       clockEvent = await publicEvent(linked);
     }
     if (clockEvent.id !== row.clockEventId) await recordOnRow(row._id, { clockEventId: clockEvent.id });
   }
 
-  return { uploadId: row._id, postId, clockEvent, ...(conversationId ? { conversationId: String(conversationId) } : {}) };
+  return {
+    uploadId: row._id,
+    postId: postId ?? row.postId ?? null,
+    clockEvent,
+    ...(conversationId ? { conversationId: String(conversationId) } : {}),
+  };
 }
 
 /**

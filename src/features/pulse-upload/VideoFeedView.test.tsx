@@ -259,6 +259,31 @@ describe('FeedPlayer', () => {
     );
     expect(pause.mock.contexts).toContain(video);
   });
+
+  it('carries the position and playing over to the player that takes over (fullscreen and back)', () => {
+    const { play } = spies();
+    const playback = new Map();
+    const Feed = ({ fullscreen }: { fullscreen: boolean }) => (
+      <>
+        <FeedPlayer media={MEDIA} context={context({ active: !fullscreen })} playback={playback} />
+        {fullscreen && <FeedPlayer media={MEDIA} context={context({})} playback={playback} />}
+      </>
+    );
+    const { container, rerender } = render(<Feed fullscreen={false} />);
+    const card = container.querySelector('video')!;
+    Object.defineProperties(card, {
+      currentTime: { value: 12, writable: true },
+      paused: { value: false },
+    });
+    play.mockClear();
+
+    rerender(<Feed fullscreen />);
+    const full = container.querySelectorAll('video')[1];
+    expect(play.mock.contexts).toContain(full);
+    Object.defineProperty(full, 'currentTime', { value: 0, writable: true });
+    full.dispatchEvent(new Event('loadedmetadata'));
+    expect(full.currentTime).toBe(12);
+  });
 });
 
 describe('renderSuperChatMedia', () => {

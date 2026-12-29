@@ -32,6 +32,8 @@ export const SIGN_OUT_TEXT = {
     'Signing out pauses uploads until you sign back in. Kept videos stay on this phone and only you can see them.',
   sharedTitle: (n: number) =>
     `This phone is shared, so ${n === 1 ? '1 unsent video' : `${n} unsent videos`} will be deleted`,
+  /** A shared phone whose unsent count couldn't be read. */
+  sharedTitleUnknown: 'This phone is shared, so any unsent videos will be deleted',
   sharedBody: 'Send them now to keep them.',
   queueAndSignOut: 'Queue and sign out',
   queueing: 'Queuing…',
@@ -94,8 +96,8 @@ export type SendNowMode = 'queue' | 'offline';
 export type SignOutPlan =
   /** Sign out as without Pulse: the drafts are kept, and an open take is kept. */
   | { kind: 'signOut' }
-  /** Ask first (the dialog). */
-  | { kind: 'ask'; variant: 'personal' | 'shared'; unsent: number; sendNow: SendNowMode }
+  /** Ask first (the dialog). `unsent` is null only on a shared phone whose count couldn't be read. */
+  | { kind: 'ask'; variant: 'personal' | 'shared'; unsent: number | null; sendNow: SendNowMode }
   /** Shared phone, session ended: discard an open take and delete the unsent videos. */
   | { kind: 'discard' }
   /** Account deleted: purge this account's videos from the phone. */
@@ -113,8 +115,9 @@ export function decideSignOut(facts: SignOutFacts): SignOutPlan {
     case 'expiry':
       return facts.shared ? { kind: 'discard' } : { kind: 'signOut' };
     case 'user': {
-      // An unknown count keeps the drafts: nothing is lost by not asking.
-      if (facts.unsent === null || facts.unsent <= 0) return { kind: 'signOut' };
+      // An unknown count keeps the drafts on a personal phone: nothing is lost
+      // by not asking. A shared phone keeps nothing back, so it asks.
+      if (facts.unsent === null ? !facts.shared : facts.unsent <= 0) return { kind: 'signOut' };
       return {
         kind: 'ask',
         variant: facts.shared ? 'shared' : 'personal',

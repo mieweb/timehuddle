@@ -128,7 +128,7 @@ describe('corsDecision', () => {
     expect(d.preflight).toBe(true);
     expect(d.headers!['Access-Control-Max-Age']).toBe('86400');
     expect(listOf(CORS_ALLOW_HEADERS)).toEqual(
-      expect.arrayContaining(['range', 'tus-resumable', 'upload-offset', 'authorization', 'content-type']),
+      expect.arrayContaining(['range', 'cache-control', 'tus-resumable', 'upload-offset', 'authorization', 'content-type']),
     );
     expect(listOf(CORS_EXPOSE_HEADERS)).toEqual(expect.arrayContaining(['location', 'upload-offset']));
   });

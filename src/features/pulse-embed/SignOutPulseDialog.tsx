@@ -60,8 +60,8 @@ export type SignOutDialogStep =
 export interface SignOutPulseDialogProps {
   open: boolean;
   variant: 'personal' | 'shared';
-  /** Unsent videos on this phone for this account. */
-  unsent: number;
+  /** Unsent videos on this phone for this account; null when Pulse couldn't count them. */
+  unsent: number | null;
   step: SignOutDialogStep;
   /** What went wrong with the last choice (announced), or null. */
   error: string | null;
@@ -85,7 +85,12 @@ export function SignOutPulseDialog({
 }: SignOutPulseDialogProps) {
   const busy = step === 'sending' || step === 'deleting';
   const shared = variant === 'shared';
-  const title = shared ? SIGN_OUT_TEXT.sharedTitle(unsent) : SIGN_OUT_TEXT.title(unsent);
+  const title =
+    unsent === null
+      ? SIGN_OUT_TEXT.sharedTitleUnknown
+      : shared
+        ? SIGN_OUT_TEXT.sharedTitle(unsent)
+        : SIGN_OUT_TEXT.title(unsent);
   const body = shared ? SIGN_OUT_TEXT.sharedBody : SIGN_OUT_TEXT.personalBody;
 
   const sendLabel = shared ? SIGN_OUT_TEXT.sendNow : SIGN_OUT_TEXT.queueAndSignOut;
@@ -206,7 +211,7 @@ export interface PulseSignOut {
 
 interface Asking {
   variant: 'personal' | 'shared';
-  unsent: number;
+  unsent: number | null;
   step: SignOutDialogStep;
   error: string | null;
 }

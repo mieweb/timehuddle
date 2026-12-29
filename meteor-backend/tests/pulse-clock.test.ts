@@ -442,6 +442,24 @@ describe('clock.startWithPlan', () => {
     expect((await sessionOf(res.result.clockEvent.id))!.endTime).toBeNull();
   });
 
+  it('a retry after the shift ended and its plan post was deleted clocks in no one', async () => {
+    const teamId = await newTeam();
+    const draft = newDraft();
+    const res = await startWithPlan(teamId, draft.draftKey);
+    expect(res.ok, res.error).toBe(true);
+    const db = await getDb();
+    const endTime = new Date();
+    await db.collection('clockevents').updateOne({ _id: new ObjectId(res.result.clockEvent.id) }, { $set: { endTime } });
+    await db.collection('huddlePosts').deleteOne({ _id: new ObjectId(res.result.postId) });
+
+    const again = await startWithPlan(teamId, draft.draftKey);
+    expect(again.ok, again.error).toBe(true);
+    expect(again.result).toMatchObject({ uploadId: res.result.uploadId, postId: res.result.postId });
+    expect(again.result.clockEvent).toMatchObject({ id: res.result.clockEvent.id, endTime: endTime.getTime() });
+    expect(await db.collection('clockevents').countDocuments({ teamId })).toBe(1);
+    expect(await db.collection('huddlePosts').countDocuments({ teamId })).toBe(0);
+  });
+
   it('refuses a team the caller is not on, and a too-large video, writing nothing', async () => {
     const teamId = await newTeam();
     const db = await getDb();

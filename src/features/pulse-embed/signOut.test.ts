@@ -54,7 +54,7 @@ const facts = (over: Partial<SignOutFacts>): SignOutFacts => ({
 const signOut: SignOutPlan = { kind: 'signOut' };
 const ask = (
   variant: 'personal' | 'shared',
-  unsent: number,
+  unsent: number | null,
   sendNow: 'queue' | 'offline',
 ): SignOutPlan => ({ kind: 'ask', variant, unsent, sendNow });
 
@@ -69,6 +69,11 @@ describe('decideSignOut', () => {
     ['user, nothing unsent', { unsent: 0 }, signOut],
     ['user, shared phone, nothing unsent', { unsent: 0, shared: true }, signOut],
     ['user, count unknown', { unsent: null }, signOut],
+    [
+      'user, shared phone, count unknown',
+      { unsent: null, shared: true },
+      ask('shared', null, 'queue'),
+    ],
     // The app's own sign-outs keep the drafts, shared phone or not.
     ['programmatic', { initiator: 'programmatic' }, signOut],
     ['programmatic, shared phone', { initiator: 'programmatic', shared: true }, signOut],

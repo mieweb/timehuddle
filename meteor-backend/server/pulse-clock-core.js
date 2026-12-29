@@ -250,8 +250,11 @@ export function markedPostOf(row, posts) {
 /**
  * What is left of a clock call (`clock`: 'stop' or 'start'), from what
  * exists: `row` (the draft's clock row, null for none), `posts` (posts that
- * may be the call's) and, for a stop, `session` (the session it ends; a
- * plan is clocked in once its post is linked to one). Returns `{ steps, postId }`:
+ * may be the call's) and `session`: for a stop, the session it ends; for a
+ * start, the one the row recorded (`row.clockEventId`), if any. A plan is
+ * clocked in once its post is linked to a session; a start whose recorded
+ * session has ended is finished, so nothing is left even when its post was
+ * deleted meanwhile (a retry never starts a finished shift again). Returns `{ steps, postId }`:
  * `steps` in order, of `intent` (insert the row), `post` (make the wrap-up
  * or plan post) and `clock` (clockStop or clockStart); `postId` is
  * the call's post when it exists. Nothing left is a repeat: it answers as
@@ -266,10 +269,12 @@ export function clockCallSteps(clock, { row = null, posts = [], session = null }
   // A plan is clocked in once clockStart linked its post to a session; a plan
   // post made again (the first was deleted) is linked by clocking in again,
   // which joins the open session (reuseOpen).
-  const clocked = clock === 'stop' ? session != null && session.endTime != null : post?.clockEventId != null;
+  const ended = session != null && session.endTime != null;
+  const finished = clock === 'start' && ended;
+  const clocked = clock === 'stop' ? ended : finished || post?.clockEventId != null;
   const steps = [];
   if (!row) steps.push('intent');
-  if (!post) steps.push('post');
+  if (!post && !finished) steps.push('post');
   if (!clocked) steps.push('clock');
   return { steps, postId: post ? idOf(post._id) : null };
 }

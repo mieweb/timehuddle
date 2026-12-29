@@ -33,10 +33,11 @@ export const CORS_ALLOW_METHODS = 'GET, POST, PUT, DELETE, OPTIONS, PATCH, HEAD'
  * route) — tus-js-client sends Tus-Resumable on every request, so without it
  * the browser blocks the preflight before the upload ever reaches the handler
  * — and `Range`, which a player seeking a video sends (a multi-range or
- * open-ended one is not CORS-safelisted, so it needs a preflight).
+ * open-ended one is not CORS-safelisted, so it needs a preflight), and
+ * `Cache-Control`, which Pulse's uploader sends polling an artifact's status.
  */
 export const CORS_ALLOW_HEADERS =
-  'Content-Type, Authorization, X-Requested-With, Tus-Resumable, Upload-Length, Upload-Metadata, Upload-Offset, Upload-Concat, Upload-Defer-Length, Range';
+  'Content-Type, Authorization, X-Requested-With, Tus-Resumable, Upload-Length, Upload-Metadata, Upload-Offset, Upload-Concat, Upload-Defer-Length, Range, Cache-Control';
 
 /**
  * Response headers a cross-origin caller may read: the TUS ones an upload

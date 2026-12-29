@@ -239,6 +239,12 @@ describe('clockCallSteps', () => {
     // Made again after the first was deleted: linked by clocking in again (reuseOpen).
     const relinked = intentRow({ type: 'clock.plan', postId: 'post-gone', clockEventId: SESSION });
     expect(clockCallSteps('start', { row: relinked, posts: [] }).steps).toEqual(['post', 'clock']);
+    expect(clockCallSteps('start', { row: relinked, posts: [], session: open }).steps).toEqual(['post', 'clock']);
+  });
+
+  it('a plan whose recorded session ended is finished, even with its post deleted', () => {
+    const row = intentRow({ type: 'clock.plan', postId: 'post-gone', clockEventId: SESSION });
+    expect(clockCallSteps('start', { row, posts: [], session: ended })).toEqual({ steps: [], postId: null });
   });
 });
 
