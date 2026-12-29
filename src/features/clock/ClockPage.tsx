@@ -157,6 +157,7 @@ export const ClockPage: React.FC = () => {
     isSelectedTeamMember,
     activeClockEvent,
     currentTime,
+    clockReady,
     teamsReady,
     refetchClock,
   } = useTeam();
@@ -384,30 +385,31 @@ export const ClockPage: React.FC = () => {
     todaySeconds,
     last7DaysSeconds,
   } = useRecentSessions(recentSessionsTeamId, activeClockEvent, currentTime);
-  // The session just clocked out, for its time log (#981): today's latest only,
-  // so the card doesn't follow the user into later days.
-  const sessionToLog = isClockedIn
-    ? null
-    : recentSessions.reduce<ClockEvent | null>(
-        (latest, s) =>
-          s.endTime != null &&
-          s.endTime >= startOfDay(new Date(currentTime)).getTime() &&
-          s.endTime > (latest?.endTime ?? 0)
-            ? s
-            : latest,
-        null,
-      );
-  // The session clocked out while this page was open: its Redmine prompt opens by itself.
-  const [clockedOutId, setClockedOutId] = useState<string | null>(null);
-  const shiftIdRef = useRef(activeClockEvent?.id ?? null);
+  const latestCompleted = recentSessions.reduce<ClockEvent | null>(
+    (latest, session) =>
+      session.endTime != null && session.endTime > (latest?.endTime ?? 0) ? session : latest,
+    null,
+  );
+  // The local time log card stays on today's session only.
+  const sessionToLog =
+    !isClockedIn && (latestCompleted?.endTime ?? 0) >= startOfDay(new Date(currentTime)).getTime()
+      ? latestCompleted
+      : null;
+
+  // A live clock-out can beat the history refresh. On a fresh visit (including
+  // after an overnight auto clock-out), the completed history is all we have.
+  const activeId = activeClockEvent?.id ?? null;
+  const [lastActiveId, setLastActiveId] = useState(activeId);
+  const latestId = latestCompleted?.id ?? null;
   useEffect(() => {
-    const previous = shiftIdRef.current;
-    shiftIdRef.current = activeClockEvent?.id ?? null;
-    if (previous && !activeClockEvent) setClockedOutId(previous);
-  }, [activeClockEvent]);
-  // Clocked-out time not sent to Redmine yet, by day (#981): the Redmine card
-  // opens its prompt, which also opens by itself after clock-out.
-  const unsentRedmineDays = useUnsentRedmineDays(clockedOutId);
+    if (activeId || (!recentSessionsLoading && latestId === lastActiveId)) {
+      setLastActiveId(activeId);
+    }
+  }, [activeId, recentSessionsLoading, latestId, lastActiveId]);
+  const waitingForHistory = !activeId && !lastActiveId && recentSessionsLoading;
+  const promptFor =
+    !clockReady || waitingForHistory ? undefined : activeId ? null : (lastActiveId ?? latestId);
+  const unsentRedmineDays = useUnsentRedmineDays(promptFor);
 
   // The composer being submitted stays on screen until its post and clock
   // action have both finished. Otherwise the gate flips first — a posted
@@ -1429,11 +1431,14 @@ export const ClockPage: React.FC = () => {
         )}
 
         {/* ── Redmine push — renders itself away when there is nothing to send ── */}
-        <RedminePushPanel
-          isClockedIn={isClockedIn}
-          unsentDays={unsentRedmineDays.dates}
-          onSendDays={unsentRedmineDays.open}
-        />
+        {unsentRedmineDays.ready && (
+          <RedminePushPanel
+            isClockedIn={isClockedIn}
+            unsentDays={unsentRedmineDays.dates}
+            reservedEntries={unsentRedmineDays.reservedEntries}
+            onSendDays={unsentRedmineDays.open}
+          />
+        )}
         {unsentRedmineDays.prompt}
 
         {/* ── Session time log (#981) for a session with no Redmine ticket ── */}

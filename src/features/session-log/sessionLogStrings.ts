@@ -38,6 +38,10 @@ export const sessionLogText = {
   review: 'Review for Redmine',
   explainGithub: 'This time log stays in TimeHuddle.',
   reviewHint: 'Review the Redmine entries before sending. Other tickets stay in TimeHuddle.',
+  relinkedSplit:
+    'A ticket changed Redmine issues. Its share is divided by the time recorded under each issue. Check each destination before sending.',
+  destination: (label: string, issueId: string | null) =>
+    issueId ? `#${issueId} · ${label}` : `TimeHuddle · ${label}`,
   defaultSplit:
     'Each session starts with an equal split, including time without a timer. Timer lengths don’t set the shares.',
   timerRef: (seconds: number) => `Timer ${formatDuration(seconds)}`,
@@ -65,27 +69,30 @@ export const sessionLogText = {
     `${dayText(date)} · ${sessionsText(sessions)} · ${hm(workedMinutes)} worked`,
   roundedDay: (worked: number, sessions: number, step: number, sent: number, budget: number) =>
     `${hm(worked)} worked over ${sessionsText(sessions)}, each rounded up to ${step}-minute steps${
-      sent ? `, less ${formatHmm(sent)} already sent` : ''
+      sent ? `, less ${formatHmm(sent)} already logged` : ''
     }: ${formatHmm(budget)} to share.`,
   dayLabel: 'Day',
   dayOption: (date: string, sessions: number) => `${dayText(date)} · ${sessionsText(sessions)}`,
   rounded: (worked: number, budget: number, step: number) =>
     `${hm(worked)} worked, rounded up once to ${formatHmm(budget)} (${step}-minute steps).`,
   roundedRunning: (worked: number, rounded: number, sent: number, budget: number, step: number) =>
-    `Session so far: ${hm(worked)} worked, rounded up to ${formatHmm(rounded)} (${step}-minute steps). ${formatHmm(sent)} already sent, so ${formatHmm(budget)} is left to share.`,
+    `Session so far: ${hm(worked)} worked, rounded up to ${formatHmm(rounded)} (${step}-minute steps). ${formatHmm(sent)} already logged, so ${formatHmm(budget)} is left to share.`,
   explainDraft:
     'Your clock and timers keep running. This sends the time up to the moment you pressed Send time so far; what comes after it is sent at clock-out or in your next send.',
   earlierSend: (minutes: number, sentAt: number) =>
-    `${formatHmm(minutes)} sent to Redmine at ${clock(sentAt)}`,
-  earlierSendsLabel: 'Sent earlier in this session',
+    `${formatHmm(minutes)} logged at ${clock(sentAt)}`,
+  earlierSendsLabel: 'Logged earlier in this session',
   unfinishedSend: (minutes: number, sentAt: number) =>
     `${formatHmm(minutes)} sent at ${clock(sentAt)}, but not every entry went to Redmine`,
   retrySend: 'Send again',
   retrySendLabel: (sentAt: number) => `Send again what didn’t go at ${clock(sentAt)}`,
-  nothingLeft: 'Nothing left to send: what you already sent covers this session’s rounded time.',
+  nothingLeft: 'You’ve already logged all the rounded time for this session.',
   sendSoFar: 'Send time so far',
   sendSoFarOnBreak: 'Resume from your break to send time so far',
   sendSoFarFailed: 'Couldn’t start sending time so far.',
+  overnight: 'For overnight work, Redmine gets a separate entry for each date with allocated time.',
+  datedMinutes: (date: string, minutes: number, sent: boolean) =>
+    `${dayText(date)} · ${formatHmm(minutes)}${sent ? ' · Sent' : ''}`,
   explainRedmine:
     'Share the session’s time across the tickets you worked. Each Redmine ticket goes as one entry.',
   entriesLabel: 'Entries to send',
@@ -104,9 +111,29 @@ export const sessionLogText = {
   /** Sent, but an entry needs a look (unconfirmed, other hours, sent from the Clock page). */
   sentToCheck: (checks: string[]) => `Sent to Redmine. To check: ${checks.join('; ')}.`,
   someNotSent: 'Some entries didn’t go to Redmine. Check them below, then send again.',
+  checkSendStatus: 'Check send status',
+  saveSplit: 'Save split',
+  localSplitHint:
+    'Saving locks this split and clears these timers from the queue. No entries will be sent to Redmine.',
+  savedLocalSplit: 'Split saved in TimeHuddle. No entries sent to Redmine.',
+  saveShortcuts: 'Cmd/Ctrl+Enter saves · Esc dismisses',
+  finishSend: 'Finish send',
+  finishSendHint:
+    'TimeHuddle has a receipt for every Redmine entry. Finish the send to close this log without sending any entries again.',
+  checkingSend: 'Checking whether your time was sent…',
+  unknownSend:
+    'We couldn’t confirm what reached Redmine. Check the send status before making changes or sending again.',
+  sendNotStarted:
+    'The send didn’t start. Your changes are still here. Try again when you’re ready.',
+  sendIncomplete:
+    'The send started but didn’t finish. The original split is locked. Review the remaining entries before sending again.',
+  sendCompleted:
+    'TimeHuddle marked this send complete. Check the entries in Redmine for any warnings you may have missed.',
   sendFailed: 'Couldn’t send the time to Redmine. Try again, or close this to send it later.',
 
   // The Clock page line for a Redmine user's unsent days
+  daysLoadFailed: 'Couldn’t load time waiting to be sent to Redmine.',
+  retryDays: 'Try again',
   notSentYet: (dates: string[]) =>
     dates.length === 1
       ? `Your time from ${dayText(dates[0])} hasn’t been sent to Redmine yet.`

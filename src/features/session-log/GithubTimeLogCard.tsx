@@ -14,6 +14,7 @@ import {
 import { useRouter } from '@ui/router';
 import React from 'react';
 
+import { refreshTicketTimes } from '../clock/redminePushStrings';
 import { LogSummary, OverAlert, ShareControls } from './SessionLogParts';
 import { sessionLogText as text } from './sessionLogStrings';
 import type { SessionLog, SessionLogRow } from './useSessionLog';
@@ -57,7 +58,10 @@ export const GithubTimeLogCard: React.FC<{ log: SessionLog; onReview?: () => voi
 
   const save = () =>
     log.save().then(
-      () => toast.success(text.saved),
+      () => {
+        refreshTicketTimes();
+        toast.success(text.saved);
+      },
       () => toast.error(text.saveFailed),
     );
 

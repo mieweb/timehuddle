@@ -75,6 +75,22 @@ describe('filterShiftsBySource', () => {
     expect(ticketSeconds(shown)).toBe(600);
   });
 
+  it('filters and counts locally allocated time once, including a missed ticket', () => {
+    const a = ticket({ ticketId: 'a' });
+    const withLog = {
+      ...shift('saved', 't1', [a]),
+      ticketAllocations: [
+        { ...a, allocatedSeconds: 450 },
+        { ...a, ticketId: 'b', allocatedSeconds: 150 },
+      ],
+    };
+    const missed = { ...withLog, ticketSessions: [] };
+    const chosen = new Set([sources[0].key]);
+    expect(ticketSeconds(filterShiftsBySource([withLog], chosen, [team], sources))).toBe(600);
+    expect(ticketSeconds(filterShiftsBySource([missed], chosen, [team], sources))).toBe(600);
+    expect(filterShiftsBySource([missed], new Set(['redmine']), [team], sources)).toEqual([]);
+  });
+
   it('counts the time of timers that ran side by side once (#981)', () => {
     const sideBySide = [
       shift('a', 't1', [

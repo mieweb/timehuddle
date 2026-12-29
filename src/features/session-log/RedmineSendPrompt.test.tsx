@@ -1,0 +1,270 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { TimeLogPeriod } from '../../lib/api';
+import { RedmineSendPrompt } from './RedmineSendPrompt';
+import { sessionLogText as text } from './sessionLogStrings';
+import { type LogRef, useSessionLog } from './useSessionLog';
+
+const { api, toast, done } = vi.hoisted(() => ({
+  api: {
+    forPeriod: vi.fn(),
+    forDay: vi.fn(),
+    send: vi.fn(),
+    sendDay: vi.fn(),
+    sendStatus: vi.fn(),
+  },
+  toast: { success: vi.fn(), warning: vi.fn() },
+  done: vi.fn(),
+}));
+vi.mock('../../lib/api', () => ({ timeLogApi: api, ApiError: class extends Error {} }));
+vi.mock('@mieweb/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@mieweb/ui')>()),
+  useToast: () => toast,
+}));
+vi.mock('./MissedTicketPicker', () => ({ MissedTicketPicker: () => null }));
+
+const day = { date: '2026-12-21' };
+const cut = { clockEventId: 'clock-1', cutAt: 1 };
+function period(ref: LogRef): TimeLogPeriod {
+  const tickets = ['1', '2'].map((id) => ({
+    key: `redmine:${id}`,
+    title: `Issue ${id}`,
+    url: null,
+    timerSeconds: 1800,
+    evenMinutes: 30,
+    sent: false,
+    github: [],
+    redmine: {
+      ticketId: id,
+      date: day.date,
+      subject: `Issue ${id}`,
+      seconds: 1800,
+      alreadySentSeconds: 0,
+      runSeconds: [1800],
+      hours: 0.5,
+      trackerName: null,
+      issueMissing: false,
+      activityId: null,
+      activityName: null,
+      activityReason: 'named',
+      activityOptions: [],
+      billable: null,
+      blockedReason: null,
+    },
+  }));
+  return {
+    ...('date' in ref
+      ? { ...ref, clockEventId: null, clockEventIds: ['a', 'b'], cutAt: null }
+      : ref),
+    final: 'date' in ref,
+    interface: 'redmine',
+    start: 0,
+    end: 3600000,
+    budget: 60,
+    workedMinutes: 60,
+    sessionWorkedMinutes: 60,
+    sentMinutes: 0,
+    step: 15,
+    earlierSends: [],
+    tickets,
+    entries: tickets.map(({ key }) => ({ key, minutes: 30, github: [] })),
+    sendStartedAt: null,
+    sentToRedmineAt: null,
+    savedAt: null,
+  };
+}
+
+function Prompt({ target }: { target: LogRef }) {
+  const log = useSessionLog(target);
+  return log.period && <RedmineSendPrompt log={log} onDone={done} />;
+}
+
+const time = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Time for Issue 1' });
+const comment = () =>
+  screen.getByRole<HTMLInputElement>('textbox', { name: 'Comment for Issue 1' });
+const clickSend = async () =>
+  fireEvent.click(await screen.findByRole('button', { name: /^Send 2 entries/ }));
+
+beforeEach(() => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  api.forDay.mockResolvedValue(period(day));
+  api.forPeriod.mockResolvedValue(period(cut));
+  api.sendDay.mockRejectedValue(new TypeError('Response lost'));
+  api.send.mockRejectedValue(new TypeError('Response lost'));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+describe('reconciling Redmine sends', () => {
+  it('checks a lost day response without re-sending or reading another log for the same day', async () => {
+    let finish!: (value: unknown) => void;
+    api.sendStatus.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(<Prompt target={day} />);
+    await clickSend();
+    await screen.findByText(text.checkingSend);
+    expect(api.sendStatus).toHaveBeenCalledWith({ ...day, clockEventIds: ['a', 'b'] });
+    expect(time().disabled).toBe(true);
+    expect(comment().disabled).toBe(true);
+    fireEvent.keyDown(time(), { key: 'Enter', ctrlKey: true });
+    expect(api.sendDay).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ state: 'complete' }));
+    expect(api.forDay).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith(true);
+    expect(toast.warning).toHaveBeenCalledWith(text.sendCompleted);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('allows repeated status checks offline and preserves the draft when the send never began', async () => {
+    api.sendStatus
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockRejectedValueOnce(new Error('Still offline'))
+      .mockResolvedValue({ state: 'not-started' });
+    render(<Prompt target={cut} />);
+    await screen.findByRole('button', { name: /^Send 2 entries/ });
+    fireEvent.change(time(), { target: { value: '0:40' } });
+    fireEvent.blur(time());
+    fireEvent.change(comment(), { target: { value: 'My review' } });
+    await clickSend();
+    await screen.findByText(text.unknownSend);
+    expect(api.sendStatus).toHaveBeenCalledWith(cut);
+    expect(time().disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /^Send 2 entries/ })).toBeNull();
+    const retry = () => screen.getByRole('button', { name: text.checkSendStatus });
+    fireEvent.click(retry());
+    await waitFor(() => expect(api.sendStatus).toHaveBeenCalledTimes(2));
+    await screen.findByText(text.unknownSend);
+    fireEvent.click(retry());
+    await screen.findByText(text.sendNotStarted);
+    expect(time().value).toBe('0:40');
+    expect(time().disabled).toBe(false);
+    expect(comment().value).toBe('My review');
+    expect(api.forPeriod).toHaveBeenCalledTimes(1);
+    expect(api.send).toHaveBeenCalledTimes(1);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it('requires a frozen read before offering to send the remaining entry', async () => {
+    const frozen = period(day);
+    frozen.sendStartedAt = 1;
+    frozen.entries[0].minutes = 42;
+    frozen.entries[1].minutes = 18;
+    frozen.tickets[0].sent = true;
+    api.sendStatus.mockResolvedValue({ state: 'partial' });
+    api.forDay
+      .mockResolvedValueOnce(period(day))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue(frozen);
+    render(<Prompt target={day} />);
+    await clickSend();
+    await screen.findByText(text.unknownSend);
+    expect(time().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: text.checkSendStatus }));
+    await screen.findByText(text.sendIncomplete);
+    expect(time().value).toBe('0:42');
+    expect(time().disabled).toBe(true);
+    expect(api.sendDay).toHaveBeenCalledTimes(1);
+    api.sendDay.mockResolvedValue({
+      results: [{ ok: true, key: 'redmine:2' }],
+      sentToRedmineAt: 2,
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Send 1 entry.*0:18/ }));
+    await waitFor(() => expect(done).toHaveBeenCalledWith(true));
+    expect(api.sendDay).toHaveBeenLastCalledWith(
+      day.date,
+      frozen.entries,
+      [expect.objectContaining({ key: 'redmine:2' })],
+      expect.anything(),
+    );
+    expect(toast.success).toHaveBeenCalledWith(text.sent(18, 1));
+  });
+
+  it('previews each local date and counts only the dates still to send', async () => {
+    const overnight = period(day);
+    overnight.tickets[0].redmineDays = [
+      { date: day.date, seconds: 900, minutes: 15, sent: true },
+      { date: '2026-12-22', seconds: 900, minutes: 15, sent: false },
+    ];
+    overnight.tickets[1].sent = true;
+    overnight.sendStartedAt = 1;
+    api.forDay.mockResolvedValue(overnight);
+    render(<Prompt target={day} />);
+    await screen.findByText(text.datedMinutes(day.date, 15, true));
+    expect(screen.getByText(text.datedMinutes('2026-12-22', 15, false))).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Send 1 entry.*0:15/ })).toBeTruthy();
+  });
+
+  it('updates both overnight dates when the user changes the ticket allocation', async () => {
+    const overnight = period(day);
+    overnight.tickets[0].redmineDays = [
+      { date: day.date, seconds: 900, minutes: 15, sent: false },
+      { date: '2026-12-22', seconds: 900, minutes: 15, sent: false },
+    ];
+    api.forDay.mockResolvedValue(overnight);
+    render(<Prompt target={day} />);
+    await screen.findByRole('button', { name: /^Send 3 entries.*1:00/ });
+    fireEvent.change(time(), { target: { value: '0:41' } });
+    fireEvent.blur(time());
+    expect(screen.getByText(text.datedMinutes(day.date, 21, false))).toBeTruthy();
+    expect(screen.getByText(text.datedMinutes('2026-12-22', 20, false))).toBeTruthy();
+  });
+
+  it('saves a split with zero Redmine time without requesting an outgoing entry', async () => {
+    const local = period(day);
+    local.tickets[1] = { ...local.tickets[1], key: 'huddle:abc', redmine: null };
+    local.entries = [
+      { key: 'redmine:1', minutes: 0, github: [] },
+      { key: 'huddle:abc', minutes: 60, github: [] },
+    ];
+    api.forDay.mockResolvedValue(local);
+    api.sendDay.mockResolvedValue({ results: [], sentToRedmineAt: 2 });
+    render(<Prompt target={day} />);
+    await screen.findByText(text.localSplitHint);
+    expect(screen.queryByText(/Send 0 entries/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: text.saveSplit }));
+    await waitFor(() => expect(done).toHaveBeenCalledWith(true));
+    expect(api.sendDay).toHaveBeenCalledWith(day.date, local.entries, [], {
+      clockEventIds: ['a', 'b'],
+      budget: 60,
+      localOnly: true,
+    });
+    expect(toast.success).toHaveBeenCalledWith(text.savedLocalSplit);
+  });
+
+  it('can finish an interrupted log with all positive entries already sent', async () => {
+    const frozen = period(cut);
+    frozen.sendStartedAt = 1;
+    frozen.tickets[0].sent = true;
+    frozen.entries[0].minutes = 60;
+    frozen.entries[1].minutes = 0;
+    api.forPeriod.mockResolvedValue(frozen);
+    api.send.mockResolvedValue({ results: [], sentToRedmineAt: 2 });
+    render(<Prompt target={cut} />);
+    await screen.findByText(text.finishSendHint);
+    expect(api.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: text.finishSend }));
+    await waitFor(() => expect(done).toHaveBeenCalledWith(true));
+    expect(api.send).toHaveBeenCalledWith(cut, frozen.entries, []);
+    expect(toast.warning).toHaveBeenCalledWith(text.sendCompleted);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});

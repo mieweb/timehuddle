@@ -30,21 +30,24 @@ export function rebalance(current: number[], index: number, value: number, total
   if (current.length < 2) return [total];
   const own = Math.max(0, Math.min(total, Math.round(value)));
   const rest = total - own;
-  const othersSum = current.reduce((a, m, i) => (i === index ? a : a + Math.max(0, m)), 0);
-  const share = current.map((m, i) =>
-    i === index
-      ? 0
-      : othersSum > 0
-        ? (Math.max(0, m) / othersSum) * rest
-        : rest / (current.length - 1),
-  );
-  const out = share.map(Math.floor);
-  let left = rest - out.reduce((a, m) => a + m, 0);
-  share
-    .map((s, i) => ({ i, frac: s - Math.floor(s) }))
-    .filter(({ i }) => i !== index)
-    .sort((a, b) => b.frac - a.frac)
-    .forEach(({ i }) => left-- > 0 && out[i]++);
+  const others = current.map((m, i) => (i === index ? 0 : Math.max(0, m)));
+  const weights = others.some(Boolean) ? others : others.map((_, i) => (i === index ? 0 : 1));
+  const out = distribute(rest, weights);
   out[index] = own;
+  return out;
+}
+
+/** Mirror the server's splitByDays, including whole-minute ties in date order. */
+export function distribute(total: number, weights: number[]) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  if (!sum) return weights.map((_, i) => (i === 0 ? total : 0));
+  const exact = weights.map((weight) => (total * weight) / sum);
+  const out = exact.map(Math.floor);
+  const left = total - out.reduce((a, b) => a + b, 0);
+  exact
+    .map((value, i) => ({ i, fraction: value - out[i] }))
+    .sort((a, b) => b.fraction - a.fraction || a.i - b.i)
+    .slice(0, left)
+    .forEach(({ i }) => out[i]++);
   return out;
 }

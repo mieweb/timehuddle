@@ -82,14 +82,14 @@ export const LogSummary: React.FC<{ log: SessionLog; onRetry?: RetrySend }> = ({
           !log.period?.savedAt &&
           !log.rows.some((row) => row.manual) && (
             <Text size="xs" variant="muted">
-              {text.defaultSplit}
+              {log.rows.some((row) => row.baseKey) ? text.relinkedSplit : text.defaultSplit}
             </Text>
           )
         )}
         {log.period?.canAddTickets !== false && (
           <MissedTicketPicker
             key={log.period?.date ?? `${log.period?.clockEventId}|${log.period?.cutAt}`}
-            existingKeys={log.rows.map((row) => row.key)}
+            existingKeys={log.rows.map((row) => row.baseKey ?? row.key)}
             includeRedmine={log.period?.interface === 'redmine'}
             onAdd={log.addTicket}
             disabled={!log.ready || log.saving}

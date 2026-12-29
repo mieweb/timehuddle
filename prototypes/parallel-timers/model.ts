@@ -434,12 +434,11 @@ export function openPeriod(t: TeamState, now: number): Period | null {
   };
 }
 
-/** Worked minutes in the period itself (for display). */
-export const periodWorked = (p: Period) => Math.floor(workedMs(p.start, p.end, p.breaks) / MIN);
-
-/** Worked minutes from the session's start to the period's end, at least 1. */
-export const sessionWorked = (p: Period) =>
-  Math.max(1, Math.floor(workedMs(p.sessionStart, p.end, p.breaks) / MIN));
+// Mirror the server's wholeMinutes for both the displayed duration and
+// the budget. No work is zero. Any positive duration counts at least once.
+const wholeMinutes = (ms: number) => (ms <= 0 ? 0 : Math.max(1, Math.round(ms / MIN)));
+export const periodWorked = (p: Period) => wholeMinutes(workedMs(p.start, p.end, p.breaks));
+export const sessionWorked = (p: Period) => wholeMinutes(workedMs(p.sessionStart, p.end, p.breaks));
 
 /** Redmine rounds up to the org's step; GitHub keeps it exact. */
 export function roundUp(team: TeamId, worked: number) {

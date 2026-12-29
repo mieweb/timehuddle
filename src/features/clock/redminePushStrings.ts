@@ -11,6 +11,13 @@ import type { RedmineTimeEntryPushOutcome } from '../../lib/api';
  */
 export const REDMINE_TIME_SENT_EVENT = 'redmine:time-sent';
 
+export const pushPanelText = {
+  send: 'Send work entries to Redmine',
+  reviewOther: 'Review other entries',
+  requiresIdle: 'Clock out and stop every ticket timer before sending time to Redmine',
+  noneLeft: 'There are no entries left to review here.',
+};
+
 /**
  * Tells open screens a ticket's time changed (#916): "Never send" lowers its
  * logged time, and a send turns "not sent yet" into "Sent" in its Activity.

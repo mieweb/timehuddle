@@ -4,22 +4,66 @@
  * total and what blocks saving. Sliding a share rebalances the others so the
  * tickets always add up to the budget. The server checks every save again.
  */
+import { github, matchIssueUrl } from '@timehuddle/ticket-sources';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   timeLogApi,
+  type GithubWorkItem,
   type TimeLogEntry,
   type TimeLogPeriod,
   type TimeLogSendChoice,
 } from '../../lib/api';
-import { formatHmm, parseDuration, rebalance } from './durations';
+import { distribute, formatHmm, parseDuration, rebalance } from './durations';
 import { sessionLogText as text } from './sessionLogStrings';
 
 /** Which log: one period of a clock session, or a day's clocked-out sessions. */
 export type LogRef = { clockEventId: string; cutAt: number | null } | { date: string };
 
-const load = (ref: LogRef) =>
-  'date' in ref ? timeLogApi.forDay(ref.date) : timeLogApi.forPeriod(ref);
+// A saved allocation can outlive an open link or access to its ticket. Restore
+// only the URL the user saved and derive its label locally. Live metadata wins
+// when available, while saved order keeps the generated send comment stable.
+function githubItems(saved: TimeLogEntry['github'], live: GithubWorkItem[]) {
+  if (!saved.length) return live;
+  const items = new Map<string, GithubWorkItem>();
+  for (const { url } of saved) {
+    if (!url.startsWith('https://github.com/')) continue;
+    const ref = matchIssueUrl(github, url);
+    if (!ref?.container) continue;
+    items.set(url, {
+      url,
+      label: `${ref.container}#${ref.key}`,
+      isPR: url.startsWith(`https://github.com/${ref.container}/pull/`),
+    });
+  }
+  for (const item of live) items.set(item.url, item);
+  return [...items.values()];
+}
+
+async function load(ref: LogRef) {
+  const period = await ('date' in ref ? timeLogApi.forDay(ref.date) : timeLogApi.forPeriod(ref));
+  const saved = new Map(period.entries.map((entry) => [entry.key, entry.github]));
+  return {
+    ...period,
+    tickets: period.tickets.map((ticket) => ({
+      ...ticket,
+      github: githubItems(saved.get(ticket.key) ?? [], ticket.github),
+    })),
+  };
+}
+
+/** A date can have another unsent log by the time a failed response is checked. */
+function sameLog(before: TimeLogPeriod, after: TimeLogPeriod) {
+  if (!before.date) {
+    return after.clockEventId === before.clockEventId && after.cutAt === before.cutAt;
+  }
+  const ids = before.clockEventIds ?? [];
+  return (
+    before.date === after.date &&
+    ids.length === after.clockEventIds?.length &&
+    ids.every((id) => after.clockEventIds?.includes(id))
+  );
+}
 
 /** Each ticket's typed share, by ticket key. */
 type Typed = Record<string, string>;
@@ -57,16 +101,19 @@ export function useSessionLog(ref: LogRef | null) {
     null,
   );
   const period = refKey ? (loaded?.period ?? null) : null;
-  const ready = period != null && loaded?.request === request;
+  const [sendCheck, setSendCheck] = useState<'unknown' | 'partial' | null>(null);
+  const needsSendCheck = sendCheck != null;
+  const ready = period != null && loaded?.request === request && !needsSendCheck;
   const setPeriod = (next: TimeLogPeriod) => setLoaded({ request, period: next });
   const [typed, setTyped] = useState<Typed>({});
   const [githubTyped, setGithubTyped] = useState<GithubTyped>({});
-  const [busy, setBusy] = useState<'adding' | 'saving' | null>(null);
+  const [busy, setBusy] = useState<'adding' | 'saving' | 'checking' | null>(null);
   const busyRef = useRef(false);
 
   useEffect(() => {
     busyRef.current = false;
     setBusy(null);
+    setSendCheck(null);
     if (!refKey) return setLoaded(null);
     activeRequest.current = request;
     let cancelled = false;
@@ -86,8 +133,8 @@ export function useSessionLog(ref: LogRef | null) {
   }, [refKey, request]);
 
   // Acquire synchronously so two actions before the next render cannot both start.
-  const run = async <T>(action: 'adding' | 'saving', work: () => Promise<T>) => {
-    if (!ready || activeRequest.current !== request || busyRef.current) {
+  const run = async <T>(action: NonNullable<typeof busy>, work: () => Promise<T>) => {
+    if ((!ready && action !== 'checking') || activeRequest.current !== request || busyRef.current) {
       throw new Error(action === 'adding' ? text.missedAddFailed : text.saveFailed);
     }
     busyRef.current = true;
@@ -107,6 +154,15 @@ export function useSessionLog(ref: LogRef | null) {
     const parsed = parseDuration(typed[ticket.key] ?? '');
     const invalid = parsed === null || Number.isNaN(parsed);
     const minutes = invalid ? 0 : parsed;
+    const days = ticket.redmineDays;
+    const amounts =
+      days && period?.sendStartedAt == null
+        ? distribute(
+            minutes,
+            days.map((day) => day.seconds),
+          )
+        : null;
+    const redmineDays = days?.map((day, i) => ({ ...day, minutes: amounts?.[i] ?? day.minutes }));
     // The ticket's linked GitHub work, each with the time typed against it.
     const github = ticket.github.map((item) => {
       const itemTyped = githubTyped[ticket.key]?.[item.url] ?? '';
@@ -115,8 +171,11 @@ export function useSessionLog(ref: LogRef | null) {
     const githubMinutes = github.reduce((sum, item) => sum + item.minutes, 0);
     return {
       ...ticket,
+      redmineDays,
       index,
-      label: ticket.title ?? ticket.key,
+      label: ticket.baseKey
+        ? text.destination(ticket.title ?? ticket.baseKey, ticket.redmineIssueId ?? null)
+        : (ticket.title ?? ticket.key),
       typed: typed[ticket.key] ?? '',
       invalid,
       minutes,
@@ -169,6 +228,7 @@ export function useSessionLog(ref: LogRef | null) {
     key: row.key,
     minutes: row.minutes,
     ...(row.manual ? { manual: row.manual } : {}),
+    ...(row.baseKey && { redmineIssueId: row.redmineIssueId }),
     github: row.github
       .filter((item) => item.minutes > 0)
       .map((item) => ({ url: item.url, minutes: item.minutes })),
@@ -257,6 +317,48 @@ export function useSessionLog(ref: LogRef | null) {
     });
   };
 
+  // A lost response can hide a persisted split or even a completed send. Keep
+  // the draft visible and read-only until the exact attempt is accounted for.
+  const checkSendStatus = async (knownPartial = false) => {
+    if (!period || !ref || loaded?.request !== request || busyRef.current) return;
+    return run('checking', async () => {
+      setSendCheck(knownPartial || locked || sendCheck === 'partial' ? 'partial' : 'unknown');
+      try {
+        const state = knownPartial
+          ? 'partial'
+          : (
+              await timeLogApi.sendStatus(
+                'date' in ref ? { date: ref.date, clockEventIds: period.clockEventIds ?? [] } : ref,
+              )
+            ).state;
+        if (activeRequest.current !== request) return;
+        if (state === 'complete') return state;
+        if (state === 'partial') {
+          setSendCheck('partial');
+          const frozen = await load(ref);
+          if (
+            activeRequest.current !== request ||
+            !sameLog(period, frozen) ||
+            frozen.sendStartedAt == null
+          )
+            return;
+          if (frozen.sentToRedmineAt != null) return 'complete';
+          setPeriod(frozen);
+          setTyped(typedFrom(frozen.entries));
+          setGithubTyped(githubTypedFrom(frozen.entries));
+        } else if (state !== 'not-started' || locked || sendCheck === 'partial') {
+          return;
+        }
+        // A confirmed non-send keeps every local edit, including manual tickets.
+        setSendCheck(null);
+        return state;
+      } catch {
+        // Stay read-only. The prompt offers another status check, never a blind retry.
+        return;
+      }
+    });
+  };
+
   return {
     period,
     budget,
@@ -269,6 +371,9 @@ export function useSessionLog(ref: LogRef | null) {
     locked,
     saving: busy === 'saving',
     adding: busy === 'adding',
+    needsSendCheck,
+    checkingSend: busy === 'checking',
+    checkSendStatus,
     addTicket,
     removeTicket,
     setTyped: (key: string, value: string) => {
@@ -282,20 +387,27 @@ export function useSessionLog(ref: LogRef | null) {
     splitEvenly,
     save,
     /** Irreversible: sends the split to Redmine, with what was chosen per entry. */
-    sendToRedmine: async (sends: TimeLogSendChoice[]) => {
+    sendToRedmine: async (sends: TimeLogSendChoice[], localOnly = false) => {
       if (blocked || !period) throw new Error(text.sendFailed);
-      return run('saving', () =>
-        period.date
-          ? timeLogApi.sendDay(period.date, entries, sends, {
-              clockEventIds: period.clockEventIds ?? [],
-              budget: period.budget,
-            })
-          : timeLogApi.send(
-              { clockEventId: period.clockEventId!, cutAt: period.cutAt },
-              entries,
-              sends,
-            ),
-      );
+      return run('saving', async () => {
+        try {
+          const intent = localOnly ? { localOnly: true as const } : {};
+          return await (period.date
+            ? timeLogApi.sendDay(period.date, entries, sends, {
+                clockEventIds: period.clockEventIds ?? [],
+                budget: period.budget,
+                ...intent,
+              })
+            : timeLogApi.send(
+                { clockEventId: period.clockEventId!, cutAt: period.cutAt, ...intent },
+                entries,
+                sends,
+              ));
+        } catch (error) {
+          if (activeRequest.current === request) setSendCheck(locked ? 'partial' : 'unknown');
+          throw error;
+        }
+      });
     },
     reload,
   };

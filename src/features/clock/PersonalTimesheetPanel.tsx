@@ -48,6 +48,7 @@ import {
   isPendingChange,
   timesheetApprovalApi,
   type ClockEvent,
+  type ShiftTicketAllocation,
   type ShiftTicketSession,
   type Team,
   type TimesheetChangeRequest,
@@ -666,7 +667,7 @@ export const PersonalTimesheetPanel: React.FC<Props> = ({ fill }) => {
     ? sources.filter((s) => pickedSources.has(s.key)).map((s) => s.label)
     : null;
   const ticketSourceLabel = useCallback(
-    (shift: ClockEvent) => (ticket: ShiftTicketSession) =>
+    (shift: ClockEvent) => (ticket: ShiftTicketSession | ShiftTicketAllocation) =>
       sourceOfTicket(ticket, teamOf(shift.teamId), sources).label,
     [teamOf, sources],
   );

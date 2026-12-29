@@ -15,8 +15,8 @@
  *     which is what makes "is the day finished?" answerable at all.
  *
  * While clocked-out sessions are waiting to go by day (#981), the card's
- * button opens their Send time to Redmine prompt instead (`onSendDays`): that
- * is the one way to send them, and it doesn't wait for timers to stop.
+ * main button opens their Send time to Redmine prompt (`onSendDays`). When idle,
+ * independent ticket-days remain available through Review other entries.
  *
  * A row can also be marked **Never send** (e.g. one Redmine keeps rejecting):
  * nothing goes to Redmine, the time stays in TimeHuddle, and the row stops
@@ -62,6 +62,7 @@ import {
   entryCardText,
   failureText,
   hoursLabel,
+  pushPanelText,
 } from './redminePushStrings';
 
 /** Stable row identity; mirrors the server's `{ticketId, date}` grain. */
@@ -71,6 +72,8 @@ interface RedminePushPanelProps {
   isClockedIn: boolean;
   /** The days with clocked-out time not sent yet, oldest first (#981). */
   unsentDays?: string[];
+  /** Ticket-days accounted for by pending session logs, including frozen retries. */
+  reservedEntries?: { ticketId: string; date: string }[];
   /** Opens the Send time to Redmine prompt for those days. */
   onSendDays?: () => void;
 }
@@ -78,10 +81,14 @@ interface RedminePushPanelProps {
 export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
   isClockedIn,
   unsentDays = [],
+  reservedEntries,
   onSendDays,
 }) => {
   const [preview, setPreview] = useState<RedmineTimeEntryPreview | null>(null);
-  const [open, setOpen] = useState(false);
+  // Refreshes may remove entries during review. Never add a new entry to a
+  // permanent send just because a preview or a session reservation changed.
+  const [reviewKeys, setReviewKeys] = useState<Set<string> | null>(null);
+  const open = reviewKeys != null;
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   // Each row's comment about the work. A row without one is sent as logged by TimeHuddle.
   const [comments, setComments] = useState<Record<string, string>>({});
@@ -99,7 +106,7 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
   const [pushedRows, setPushedRows] = useState<RedmineTimeEntryRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   // The row waiting for "Never send" to be confirmed, and one being discarded.
-  const [confirmDiscard, setConfirmDiscard] = useState<RedmineTimeEntryRow | null>(null);
+  const [discardKey, setDiscardKey] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
   // The Never send button that asked, so "Keep it" can hand focus back to it.
   const discardTrigger = useRef<HTMLElement | null>(null);
@@ -110,8 +117,7 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
       setPreview(await redmineApi.timeEntries.preview());
       setError(null);
     } catch {
-      // An unlinked or unreachable Redmine is the normal case on this page, not
-      // something to shout about — the panel simply does not render.
+      // The independently loaded day queue can still be reviewed.
       setPreview(null);
     }
   }, []);
@@ -129,7 +135,16 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
     return () => window.removeEventListener(REDMINE_TIME_SENT_EVENT, reload);
   }, [load]);
 
-  const rows = useMemo(() => preview?.rows ?? [], [preview]);
+  const rows = useMemo(() => {
+    // Older servers only identify the dates. Keep the entire date in the
+    // session prompt until exact reservations are available.
+    const reserved = reservedEntries && new Set(reservedEntries.map(rowKey));
+    return (preview?.rows ?? []).filter((row) => {
+      const key = rowKey(row);
+      if (reviewKeys && !reviewKeys.has(key)) return false;
+      return reserved ? !reserved.has(key) : !unsentDays.includes(row.date);
+    });
+  }, [preview, reservedEntries, reviewKeys, unsentDays]);
   const sendable = useMemo(() => rows.filter((row) => row.blockedReason === null), [rows]);
   // New time Redmine already covers has nothing to send: it stays unsent and
   // accumulates, so it neither summons the panel nor counts as blocked.
@@ -141,6 +156,11 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
     () => rows.filter((row) => row.blockedReason !== 'too-short'),
     [rows],
   );
+  const offeredByKey = useMemo(
+    () => new Map(offeredRows.map((row) => [rowKey(row), row])),
+    [offeredRows],
+  );
+  const confirmDiscard = discardKey && offeredByKey.get(discardKey);
   const totalHours = useMemo(() => sendable.reduce((sum, row) => sum + row.hours, 0), [sendable]);
   // Rows Redmine will refuse until a Billable status is picked for them (#786).
   const needBillable = sendable.filter((row) => billableMissing(row, billableValues[rowKey(row)]));
@@ -184,7 +204,7 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
     try {
       await redmineApi.timeEntries.discard(row.ticketId, row.date);
       setPushedRows((prev) => prev.filter((r) => rowKey(r) !== rowKey(row)));
-      setConfirmDiscard(null);
+      setDiscardKey(null);
       setError(null);
       await load();
       refreshTicketTimes();
@@ -196,18 +216,18 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
   };
 
   const keepRow = () => {
-    setConfirmDiscard(null);
+    setDiscardKey(null);
     discardTrigger.current?.focus();
   };
 
   const closeModal = () => {
-    setOpen(false);
+    setReviewKeys(null);
     setResults(null);
     setOverrides({});
     setComments({});
     setBillableValues({});
     setError(null);
-    setConfirmDiscard(null);
+    setDiscardKey(null);
   };
 
   // Nothing to offer: not linked, or nothing unsent beyond a few seconds. Kept
@@ -215,15 +235,19 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
   // show its results.
   const byDay = unsentDays.length > 0 && !!onSendDays;
   const hasSomethingToShow = byDay || sendable.length > 0 || blocked.length > 0;
-  if (!open && (!preview?.connected || !hasSomethingToShow)) return null;
-  if (!preview) return null;
+  if (!open && !byDay && (!preview?.connected || !hasSomethingToShow)) return null;
 
   const tableRows = results ? pushedRows : offeredRows;
 
-  const idle = preview.idle;
+  const idle = !!preview?.idle && !isClockedIn;
   // Opens with only blocked rows too, so one can still be marked Never send;
   // the Send button inside needs a sendable row.
   const canOpen = idle && offeredRows.length > 0;
+  const reviewEntries = () => {
+    setReviewKeys(new Set(offeredByKey.keys()));
+    // Re-read the hours in case the organization changed its rounding.
+    void load();
+  };
 
   return (
     <Card padding="lg" className="redmine-push-panel mb-4 shrink-0">
@@ -245,38 +269,37 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
             </Text>
           </div>
 
-          <Button
-            variant="primary"
-            onClick={() => {
-              if (byDay) return onSendDays();
-              // Read again: the organization may have changed the rounding since.
-              void load();
-              setOpen(true);
-            }}
-            disabled={!byDay && !canOpen}
-            title={
-              idle || byDay
-                ? undefined
-                : 'Clock out and stop every ticket timer before sending time to Redmine'
-            }
-          >
-            Send work entries to Redmine
-          </Button>
+          <ButtonGroup className="max-w-full flex-wrap justify-start">
+            {byDay && canOpen && (
+              <Button variant="outline" onClick={reviewEntries}>
+                {pushPanelText.reviewOther}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              onClick={byDay ? onSendDays : reviewEntries}
+              disabled={!byDay && !canOpen}
+              title={idle || byDay ? undefined : pushPanelText.requiresIdle}
+            >
+              {pushPanelText.send}
+            </Button>
+          </ButtonGroup>
         </div>
       </CardContent>
 
-      <AppModal
-        open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : closeModal())}
-        size="lg"
-      >
+      <AppModal open={open} onOpenChange={(next) => !next && closeModal()} size="lg">
         <ModalHeader>
-          <ModalTitle>{results ? 'Sent to Redmine' : 'Send work entries to Redmine'}</ModalTitle>
+          <ModalTitle>{results ? 'Sent to Redmine' : pushPanelText.send}</ModalTitle>
           <ModalClose />
         </ModalHeader>
 
         <ModalBody>
-          {!results && (
+          {!results && !tableRows.length && (
+            <Alert>
+              <AlertDescription>{pushPanelText.noneLeft}</AlertDescription>
+            </Alert>
+          )}
+          {!results && tableRows.length > 0 && (
             <Text variant="muted" size="xs" className="mb-3 block">
               These become permanent Redmine time entries. They cannot be edited or deleted from
               TimeHuddle afterwards, so check the hours and activity now, and add a comment about
@@ -397,7 +420,7 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
                       ))}
 
                     {/* Anything not sent can be discarded; a sent row is permanent. */}
-                    {!outcome?.ok && (
+                    {!outcome?.ok && offeredByKey.has(key) && (
                       <Button
                         variant="ghost"
                         size="sm"
@@ -407,7 +430,7 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
                         disabled={pushing || discarding}
                         onClick={(event) => {
                           discardTrigger.current = event.currentTarget;
-                          setConfirmDiscard(row);
+                          setDiscardKey(key);
                         }}
                       >
                         Never send
@@ -486,7 +509,7 @@ export const RedminePushPanel: React.FC<RedminePushPanelProps> = ({
                   onClick={handlePush}
                   isLoading={pushing}
                   loadingText="Sending…"
-                  disabled={sendable.length === 0 || needBillable.length > 0}
+                  disabled={!idle || sendable.length === 0 || needBillable.length > 0}
                 >
                   Send {sendable.length} {sendable.length === 1 ? 'entry' : 'entries'} ·{' '}
                   {hoursText(totalHours)}

@@ -5,65 +5,120 @@
  * their time added up.
  *
  * The Clock page's Redmine card opens the prompt (`open`) while any day is
- * unsent. It also opens by itself right after clock-out (`promptFor`, the
- * session just ended) on the latest day. With more than one day unsent it has
+ * unsent. It also opens once for the latest clock-out, including one that
+ * happened while away, on that session's day. With more than one day unsent it has
  * a day picker, and once a day has gone it moves on to the next. A mid-session
  * send that didn't finish can be reopened from the day's prompt and sent
  * again; with no day left it is what the card opens.
  */
-import { Select } from '@mieweb/ui';
-import React, { useEffect, useRef, useState } from 'react';
+import { Alert, AlertDescription, Button, Select } from '@mieweb/ui';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
-import { timeLogApi, type UnfinishedTimeLogCut, type UnsentTimeLogDay } from '../../lib/api';
+import { timeLogApi } from '../../lib/api';
 import { useRedmineStatus } from '../../lib/useRedmineStatus';
+import { useSession } from '../../lib/useSession';
 import { RedmineSendPrompt } from './RedmineSendPrompt';
 import { sessionLogText as text } from './sessionLogStrings';
 import { useSessionLog } from './useSessionLog';
 
-export function useUnsentRedmineDays(promptFor: string | null) {
+type Days = Awaited<ReturnType<typeof timeLogApi.days>>;
+type Selection = { date: string; automaticFor?: string };
+
+function seenSessions(key: string): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Undefined until the initial clock and history reads settle, null for no automatic review. */
+export function useUnsentRedmineDays(promptFor: string | null | undefined) {
+  const userId = useSession().user?.id;
   const connected = useRedmineStatus()?.connected === true;
-  // The days, and the clock-out they were read after: the prompt opens on
-  // days read after its clock-out, never on a list from before it.
-  const [loaded, setLoaded] = useState<{
-    after: string | null;
-    days: UnsentTimeLogDay[];
-    cuts: UnfinishedTimeLogCut[];
-  }>({ after: null, days: [], cuts: [] });
   const [reads, setReads] = useState(0);
-  // The day the prompt shows; null while it is closed.
-  const [date, setDate] = useState<string | null>(null);
+  // Reservations and automatic reviews must come from the same person's read
+  // after this clock-out. A failed read never exposes unreserved push entries.
+  const request = useMemo(
+    () => ({ userId, connected, promptFor, reads }),
+    [userId, connected, promptFor, reads],
+  );
+  const [loaded, setLoaded] = useState<{ request: typeof request; result: Days | null } | null>(
+    null,
+  );
+  const result = loaded?.request === request ? loaded.result : undefined;
+  const days = result?.days ?? [];
+  const cuts = result?.cuts ?? [];
+  const latest = days.at(-1)?.date ?? null;
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const date = selected?.date ?? null;
   // An earlier mid-session send that didn't finish, reopened to send again:
   // from the day's prompt (the day comes back once it closes), or on its own.
   const [retrying, setRetrying] = useState<{ clockEventId: string; cutAt: number | null } | null>(
     null,
   );
   const log = useSessionLog(retrying ?? (date ? { date } : null));
-  const days = connected ? loaded.days : [];
-  const cuts = connected ? loaded.cuts : [];
-  const latest = days.at(-1)?.date ?? null;
 
   useEffect(() => {
-    if (!connected) return;
+    setSelected(null);
+    setRetrying(null);
+  }, [userId, connected]);
+
+  useEffect(() => {
+    if (!request.connected || !request.userId || request.promptFor === undefined) return;
     let current = true;
     timeLogApi
       .days()
-      .then(
-        (result) =>
-          current && setLoaded({ after: promptFor, days: result.days, cuts: result.cuts ?? [] }),
-      )
-      .catch(() => {});
+      .then((result) => current && setLoaded({ request, result }))
+      .catch(() => current && setLoaded({ request, result: null }));
     return () => {
       current = false;
     };
-  }, [connected, promptFor, reads]);
+  }, [request]);
 
-  // Once per clock-out, as soon as the days after it have loaded.
-  const prompted = useRef<string | null>(null);
+  // A day groups sessions by their work dates, which can differ from the
+  // clock-out date. Never substitute another pending day for this session.
+  const seenKey = 'timehuddle:redmine-reviewed:' + userId;
+  const requested = useRef<string | null>(null);
   useEffect(() => {
-    if (!promptFor || loaded.after !== promptFor || prompted.current === promptFor) return;
-    prompted.current = promptFor;
-    setDate(latest);
-  }, [promptFor, loaded.after, latest]);
+    if (selected?.automaticFor && selected.automaticFor !== promptFor) {
+      setSelected(null);
+      return;
+    }
+    if (!promptFor || !result || retrying || selected) return;
+    const match = result.days.find((day) => day.clockEventIds?.includes(promptFor));
+    const key = seenKey + ':' + promptFor;
+    if (!match || requested.current === key || seenSessions(seenKey).includes(promptFor)) return;
+    requested.current = key;
+    setSelected({ date: match.date, automaticFor: promptFor });
+  }, [promptFor, result, selected, retrying, seenKey]);
+
+  // Recheck after forDay: another device may have sent this session since
+  // days() ran, leaving different sessions under the same date.
+  const period = log.period;
+  const automaticFor = selected?.automaticFor;
+  const showing =
+    !!result &&
+    period != null &&
+    period.sentToRedmineAt == null &&
+    (retrying
+      ? period.clockEventId === retrying.clockEventId && period.cutAt === retrying.cutAt
+      : period.date === date &&
+        (!automaticFor ||
+          (automaticFor === promptFor && period.clockEventIds?.includes(automaticFor))));
+  useEffect(() => {
+    if (!showing || !period?.clockEventIds?.length) return;
+    // Only a displayed review counts. Later can be reopened from the card.
+    const ids = new Set([...period.clockEventIds, ...seenSessions(seenKey)]);
+    try {
+      localStorage.setItem(seenKey, JSON.stringify([...ids].slice(0, 100)));
+    } catch {
+      // Storage can be disabled. The in-memory guard still covers this visit.
+    }
+  }, [showing, period?.clockEventIds, seenKey]);
+
+  const pickDay = (date: string | null) => setSelected(date ? { date } : null);
 
   const done = (sent: boolean) => {
     if (retrying) {
@@ -73,7 +128,7 @@ export function useUnsentRedmineDays(promptFor: string | null) {
     }
     // A day sent: on to the next one left, newest first.
     const rest = sent ? days.filter((day) => day.date !== date) : [];
-    setDate(rest.at(-1)?.date ?? null);
+    pickDay(rest.at(-1)?.date ?? null);
     setReads((n) => n + 1);
   };
 
@@ -88,22 +143,37 @@ export function useUnsentRedmineDays(promptFor: string | null) {
           label: text.dayOption(day.date, day.sessions),
         }))}
         value={date}
-        onValueChange={setDate}
+        onValueChange={pickDay}
       />
     ) : null;
 
   return {
+    ready: !!result,
+    reservedEntries: result?.reservedEntries,
     /** The unsent days' dates, an unfinished send's day among them, oldest first. */
     dates: [
       ...new Set([...days.map((day) => day.date), ...cuts.flatMap((cut) => cut.date ?? [])]),
     ].sort(),
     /** Opens the prompt on the latest unsent day, else on an unfinished send. */
     open: () => {
-      if (latest || !cuts[0]) return setDate(latest);
+      // A failed forDay/forPeriod read keeps its reference. Setting that same
+      // reference again would otherwise leave the review impossible to reopen.
+      log.reload();
+      if (retrying || (date && !period)) return;
+      if (latest || !cuts[0]) return pickDay(latest);
       setRetrying({ clockEventId: cuts[0].clockEventId, cutAt: cuts[0].cutAt });
     },
     prompt:
-      (date || retrying) && log.period ? (
+      result === null ? (
+        <Alert variant="warning">
+          <AlertDescription>
+            {text.daysLoadFailed}{' '}
+            <Button variant="link" size="sm" onClick={() => setReads((n) => n + 1)}>
+              {text.retryDays}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : showing ? (
         <RedmineSendPrompt
           log={log}
           onDone={done}

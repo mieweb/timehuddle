@@ -5,7 +5,7 @@
  * and for a cut from Send time so far. A day is every clocked-out session of
  * it not sent yet, each rounded once and added up, its tickets merged; a cut
  * is the time up to it. That time is shared across the tickets worked, with
- * one Redmine entry per Redmine ticket under the activity, comment and
+ * one Redmine entry per ticket and work date under the activity, comment and
  * Billable status chosen here. Tickets with no Redmine issue keep
  * their share in TimeHuddle and send nothing.
  *
@@ -17,6 +17,8 @@
  * dismisses. Plain Enter does not send: a sent entry is permanent.
  */
 import {
+  Alert,
+  AlertDescription,
   Badge,
   Button,
   ButtonGroup,
@@ -82,7 +84,10 @@ interface RedmineSendPromptProps {
 
 /** How the budget was reached: each session rounded once, less what was sent before it. */
 function budgetLine(period: TimeLogPeriod): string {
-  if (!period.step) return text.explainRedmine;
+  if (!period.step)
+    return period.tickets.some((ticket) => ticket.redmineDays?.length)
+      ? text.overnight
+      : text.explainRedmine;
   if (period.date) {
     return text.roundedDay(
       period.sessionWorkedMinutes,
@@ -143,11 +148,27 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
 
   // The entries this Send would create: Redmine tickets with time, not sent yet.
   const toSend = log.rows.filter((row) => row.redmine && row.minutes > 0 && !row.sent);
-  const minutesToSend = toSend.reduce((sum, row) => sum + row.minutes, 0);
+  const pending = toSend.flatMap(
+    (row) =>
+      row.redmineDays?.filter((day) => !day.sent && day.minutes > 0).map((day) => day.minutes) ?? [
+        row.minutes,
+      ],
+  );
+  const minutesToSend = pending.reduce((sum, minutes) => sum + minutes, 0);
+  const localOnly =
+    period.sentToRedmineAt == null &&
+    log.rows.every((row) => !row.redmine || row.minutes === 0) &&
+    log.rows.some((row) => !row.redmine && row.minutes > 0);
+  // A disconnect after the final receipt can leave only bookkeeping to finish.
+  const finishOnly =
+    log.locked &&
+    period.sentToRedmineAt == null &&
+    !toSend.length &&
+    log.rows.some((row) => row.redmine && row.minutes > 0 && row.sent);
   const canSend =
     !sending &&
     !log.blocked &&
-    toSend.length > 0 &&
+    (toSend.length > 0 || finishOnly || localOnly) &&
     !toSend.some(
       (row) => blockedOf(row) || billableMissing(row.redmine, choices[row.key]?.billableValue),
     );
@@ -158,17 +179,35 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
     // The push dialog's summary and tickets' logged time are now out of date.
     window.dispatchEvent(new CustomEvent(REDMINE_TIME_SENT_EVENT));
     refreshTicketTimes();
+    // The session card can stay mounted after Later. Never return it to an
+    // editable pre-send state if we still couldn't establish what happened.
+    if (!sent && log.needsSendCheck) log.reload();
     onDone(sent);
   };
 
-  const send = async () => {
+  const reconcile = async (knownPartial: boolean, cause?: unknown) => {
+    const state = await log.checkSendStatus(knownPartial);
+    if (state === 'complete') {
+      // The status confirms completion, but cannot reconstruct per-entry warnings.
+      if (localOnly) toast.success(text.savedLocalSplit);
+      else toast.warning(text.sendCompleted);
+      finish(true);
+    } else if (state === 'partial') {
+      setError(knownPartial ? text.someNotSent : text.sendIncomplete);
+    } else if (state === 'not-started') {
+      setError(cause instanceof ApiError && cause.code ? cause.message : text.sendNotStarted);
+    }
+  };
+
+  const send = async (checkOnly = false) => {
     // The ref is the guard: two key presses can land before the state does,
     // and a sent entry is permanent.
-    if (busyRef.current || !canSendRef.current) return;
+    if (busyRef.current || (checkOnly ? !log.needsSendCheck : !canSendRef.current)) return;
     busyRef.current = true;
     setSending(true);
     setError(null);
     try {
+      if (checkOnly) return await reconcile(false);
       const { results, sentToRedmineAt } = await log.sendToRedmine(
         toSend.map((row) => {
           const choice = choices[row.key] ?? {};
@@ -182,6 +221,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
             ...(choice.billableValue !== undefined ? { billableValue: choice.billableValue } : {}),
           };
         }),
+        localOnly,
       );
       const failed = results.filter((result) => !result.ok && result.entryId == null);
       if (sentToRedmineAt) {
@@ -193,19 +233,21 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
             return `${label}: ${failureText(result)}`;
           });
         if (checks.length) toast.warning(text.sentToCheck(checks));
+        else if (localOnly) toast.success(text.savedLocalSplit);
+        else if (finishOnly) toast.warning(text.sendCompleted);
         else toast.success(text.sent(minutesToSend, results.length));
         finish(true);
         return;
       }
       setFailures(Object.fromEntries(failed.map((result) => [result.key, failureText(result)])));
-      setError(text.someNotSent);
-      // Read the period again: what went is marked sent, and Billable re-read.
-      log.reload();
+      await reconcile(true);
     } catch (err) {
-      // Nothing was decided (a push already running, the network): stay open.
-      setError(err instanceof ApiError && err.message ? err.message : text.sendFailed);
-      // The day changed since it opened: show it as it is now.
-      if (err instanceof ApiError && err.code === 'day-changed') log.reload();
+      if (err instanceof ApiError && err.code === 'day-changed') {
+        setError(err.message);
+        log.reload();
+      } else {
+        await reconcile(false, err);
+      }
     } finally {
       busyRef.current = false;
       setSending(false);
@@ -244,7 +286,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
       </ModalHeader>
       <ModalBody>
         <div ref={bodyRef} className="redmine-send-body flex flex-col gap-4">
-          {dayPicker}
+          {!sending && !log.needsSendCheck && dayPicker}
           <div className="redmine-send-period flex flex-col gap-1">
             <Text size="sm" weight="medium" className="tabular-nums">
               {period.date
@@ -261,7 +303,14 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
             )}
           </div>
 
-          <LogSummary log={log} onRetry={onRetrySend} />
+          {log.needsSendCheck && (
+            <Alert variant={log.checkingSend ? 'default' : 'warning'}>
+              <AlertDescription>
+                {log.checkingSend ? text.checkingSend : text.unknownSend}
+              </AlertDescription>
+            </Alert>
+          )}
+          <LogSummary log={log} onRetry={sending || log.needsSendCheck ? undefined : onRetrySend} />
 
           <ul aria-label={text.entriesLabel} className="redmine-send-entries flex flex-col gap-2">
             {log.rows.map((row) => (
@@ -270,7 +319,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
                   <RedmineEntryCard
                     ticketId={row.redmine.ticketId}
                     subject={row.redmine.subject ?? row.label}
-                    date={row.redmine.date}
+                    date={row.redmineDays?.length ? null : row.redmine.date}
                     hours={Math.round((row.minutes / 60) * 100) / 100}
                     decimalHours={decimalHours}
                     onToggleHours={() => setDecimalHours((on) => !on)}
@@ -278,8 +327,13 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
                     billableField={row.redmine.billableField}
                     billableValue={choices[row.key]?.billableValue}
                     onBillableChange={(billableValue) => choose(row.key, { billableValue })}
-                    disabled={sending || row.sent}
+                    disabled={sending || !log.ready || row.sent}
                   >
+                    {row.redmineDays?.map((day) => (
+                      <Text key={day.date} size="sm" className="tabular-nums">
+                        {text.datedMinutes(day.date, day.minutes, day.sent)}
+                      </Text>
+                    ))}
                     <RedmineEntryField label={text.share} hideLabelOnMobile>
                       <ShareControls log={log} row={row} onRemove={removeTicket} />
                     </RedmineEntryField>
@@ -293,7 +347,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
                         row={row}
                         choice={choices[row.key] ?? {}}
                         onChange={(choice) => choose(row.key, choice)}
-                        disabled={sending}
+                        disabled={sending || !log.ready}
                       />
                     )}
                     {failures[row.key] && !row.sent && (
@@ -319,12 +373,18 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
 
           <OverAlert log={log} />
           <Text size="xs" variant="muted" className="redmine-send-permanent">
-            {ticketTimerText.redmineSendPermanent}
+            {localOnly ? text.localSplitHint : ticketTimerText.redmineSendPermanent}
           </Text>
-          {error && (
-            <Text size="xs" className="text-danger" role="alert">
-              {error}
-            </Text>
+          {finishOnly && !log.needsSendCheck ? (
+            <Alert>
+              <AlertDescription>{text.finishSendHint}</AlertDescription>
+            </Alert>
+          ) : (
+            error && (
+              <Text size="xs" className="text-danger" role="alert">
+                {error}
+              </Text>
+            )
           )}
         </div>
       </ModalBody>
@@ -337,10 +397,11 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
           variant="muted"
           className="redmine-send-shortcuts me-auto pointer-coarse:hidden"
         >
-          {ticketTimerText.redmineSendShortcuts}
+          {!log.needsSendCheck &&
+            (localOnly ? text.saveShortcuts : ticketTimerText.redmineSendShortcuts)}
         </Text>
         <ButtonGroup className="flex-wrap justify-end">
-          {!log.locked && log.rows.length > 1 && (
+          {!log.needsSendCheck && !log.locked && log.rows.length > 1 && (
             <Button
               variant="outline"
               onClick={log.splitEvenly}
@@ -352,15 +413,30 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
           <Button variant="outline" onClick={() => finish()} disabled={sending}>
             {ticketTimerText.redmineSendLater}
           </Button>
-          <Button
-            variant="primary"
-            onClick={() => void send()}
-            isLoading={sending}
-            disabled={!canSend}
-            aria-keyshortcuts="Meta+Enter Control+Enter"
-          >
-            {text.send(toSend.length, hoursLabel(minutesToSend / 60, decimalHours))}
-          </Button>
+          {log.needsSendCheck ? (
+            <Button
+              variant="primary"
+              onClick={() => void send(true)}
+              isLoading={log.checkingSend}
+              disabled={sending}
+            >
+              {text.checkSendStatus}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              onClick={() => void send()}
+              isLoading={sending}
+              disabled={!canSend}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              {localOnly
+                ? text.saveSplit
+                : finishOnly
+                  ? text.finishSend
+                  : text.send(pending.length, hoursLabel(minutesToSend / 60, decimalHours))}
+            </Button>
+          )}
         </ButtonGroup>
       </ModalFooter>
     </AppModal>

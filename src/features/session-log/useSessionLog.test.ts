@@ -7,6 +7,7 @@ import { useSessionLog } from './useSessionLog';
 const forPeriod = vi.fn<() => Promise<TimeLogPeriod>>();
 const forDay = vi.fn<(date: string) => Promise<TimeLogPeriod>>();
 const sendDay = vi.fn();
+const sendStatus = vi.fn();
 const previewTicket = vi.fn();
 const save = vi.fn();
 vi.mock('../../lib/api', () => ({
@@ -14,6 +15,7 @@ vi.mock('../../lib/api', () => ({
     forPeriod: () => forPeriod(),
     forDay: (date: string) => forDay(date),
     sendDay: (...args: unknown[]) => sendDay(...args),
+    sendStatus: (...args: unknown[]) => sendStatus(...args),
     previewTicket: (...args: unknown[]) => previewTicket(...args),
     save: (...args: unknown[]) => save(...args),
   },
@@ -24,6 +26,7 @@ afterEach(() => {
   forPeriod.mockReset();
   forDay.mockReset();
   sendDay.mockReset();
+  sendStatus.mockReset();
   previewTicket.mockReset();
   save.mockReset();
 });
@@ -82,6 +85,62 @@ describe('useSessionLog linked GitHub work', () => {
     expect(result.current.entries[0].github).toEqual([{ url: PR.url, minutes: 60 }]);
   });
 
+  it('restores an editable saved link without live ticket metadata and saves the correction', async () => {
+    const draft = period([{ url: PR.url, minutes: 35 }]);
+    draft.savedAt = 1;
+    draft.tickets[0] = { ...draft.tickets[0], title: null, url: null, github: [] };
+    forPeriod.mockResolvedValue(draft);
+    save.mockResolvedValue({ savedAt: 2 });
+    const { result } = renderHook(() => useSessionLog({ clockEventId: 'clock-1', cutAt: null }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    expect(result.current.rows[0]).toMatchObject({
+      title: null,
+      url: null,
+      github: [{ ...PR, minutes: 35 }],
+      githubComment: 'o/r#7 0:35',
+    });
+    act(() => result.current.setGithubTyped('huddle:a', PR.url, '0:25'));
+    await act(() => result.current.save());
+    expect(save).toHaveBeenCalledWith({ clockEventId: 'clock-1', cutAt: null }, [
+      { key: 'huddle:a', minutes: 90, github: [{ url: PR.url, minutes: 25 }] },
+    ]);
+  });
+
+  it('keeps the frozen comment in saved order when a link closes and another appears', async () => {
+    const github = [
+      { url: ISSUE.url, minutes: 15 },
+      { url: PR.url, minutes: 60 },
+    ];
+    const draft = { ...period(), date: '2026-12-21', clockEventId: null, clockEventIds: ['a'] };
+    const frozen = { ...draft, entries: period(github).entries, sendStartedAt: 1 };
+    const extra = { ...ISSUE, url: 'https://github.com/o/r/issues/4', label: 'o/r#4' };
+    frozen.tickets = [{ ...draft.tickets[0], github: [extra, PR] }];
+    forDay.mockResolvedValueOnce(draft).mockResolvedValue(frozen);
+    const { result } = renderHook(() => useSessionLog({ date: draft.date }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(() => result.current.checkSendStatus(true));
+    expect(result.current.locked).toBe(true);
+    const [row] = result.current.rows;
+    expect(row.github).toMatchObject([
+      { ...ISSUE, minutes: 15 },
+      { ...PR, minutes: 60 },
+      { ...extra, minutes: 0 },
+    ]);
+    expect(row.githubComment).toBe('o/r#3 0:15, o/r#7 1:00');
+    expect(result.current.entries[0].github).toEqual(github);
+
+    act(() => result.current.reload());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.rows[0].githubComment).toBe(row.githubComment);
+  });
+
+  it('does not turn arbitrary saved text containing a GitHub URL into a link', async () => {
+    const { result } = await load([{ url: `not-a-link ${PR.url}`, minutes: 30 }]);
+    expect(result.current.rows[0].github.map((item) => item.url)).toEqual([PR.url, ISSUE.url]);
+    expect(result.current.rows[0].githubComment).toBe('');
+  });
+
   it('saves only the items given time, and lists them all in the comment', async () => {
     const { result } = await load();
 
@@ -118,6 +177,58 @@ describe('useSessionLog linked GitHub work', () => {
 });
 
 describe('useSessionLog for a day', () => {
+  it('echoes the reviewed destinations when a Huddle ticket was relinked', async () => {
+    const baseKey = 'huddle:a';
+    const tickets = ['101', '202'].map((redmineIssueId) => ({
+      ...period().tickets[0],
+      baseKey,
+      key: `${baseKey}:${redmineIssueId}`,
+      redmineIssueId,
+    }));
+    const entries = tickets.map(({ key }) => ({ key, minutes: 45, github: [] }));
+    forDay.mockResolvedValue({
+      ...period(),
+      date: '2026-12-21',
+      clockEventId: null,
+      tickets,
+      entries,
+    });
+    const { result } = renderHook(() => useSessionLog({ date: '2026-12-21' }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.entries).toEqual([
+      { ...entries[0], redmineIssueId: '101' },
+      { ...entries[1], redmineIssueId: '202' },
+    ]);
+  });
+
+  it('rejects an unfrozen or different log when reconciling a partial send', async () => {
+    const date = '2026-12-21';
+    const draft = { ...period(), date, clockEventId: null, clockEventIds: ['a', 'b'] };
+    const frozen = { ...draft, sendStartedAt: 1 };
+    forDay
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce({ ...frozen, clockEventIds: ['a', 'c'] })
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValue(frozen);
+    sendStatus
+      .mockResolvedValueOnce({ state: 'not-started' })
+      .mockResolvedValue({ state: 'partial' });
+    const { result } = renderHook(() => useSessionLog({ date }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(() => result.current.checkSendStatus(true));
+    expect(sendStatus).not.toHaveBeenCalled();
+    expect(result.current.blocked).toBe(true);
+    await act(() => result.current.checkSendStatus());
+    expect(result.current.blocked).toBe(true);
+    await act(() => result.current.checkSendStatus());
+    expect(result.current.blocked).toBe(true);
+    await expect(result.current.sendToRedmine([])).rejects.toThrow();
+    expect(sendDay).not.toHaveBeenCalled();
+    await act(() => result.current.checkSendStatus());
+    expect(result.current.locked).toBe(true);
+    expect(result.current.needsSendCheck).toBe(false);
+  });
+
   it('loads the day and sends it as a day', async () => {
     forDay.mockResolvedValue({
       ...period(),
@@ -362,7 +473,7 @@ describe('missed tickets in a session log', () => {
     expect(result.current.entries).toEqual(period().entries);
   });
 
-  it('prevents edits while a day send is pending, and releases controls on failure', async () => {
+  it('blocks edits and repeat sends until a failed request is confirmed not to have started', async () => {
     const date = '2026-12-21';
     forDay.mockResolvedValue({ ...period(), clockEventId: null, date });
     const { result } = renderHook(() => useSessionLog({ date }));
@@ -388,6 +499,11 @@ describe('missed tickets in a session log', () => {
       await expect(pending).rejects.toThrow('Try again');
     });
     expect(result.current.saving).toBe(false);
+    expect(result.current.blocked).toBe(true);
+    await expect(result.current.sendToRedmine([])).rejects.toThrow();
+    expect(sendDay).toHaveBeenCalledTimes(1);
+    sendStatus.mockResolvedValue({ state: 'not-started' });
+    await act(() => result.current.checkSendStatus());
     expect(result.current.blocked).toBe(false);
   });
 });

@@ -1900,6 +1900,12 @@ export interface RedmineReceipt {
   unsentSeconds: number;
 }
 
+/** Saved minutes stay separate from the timers that actually ran. */
+export type ShiftTicketAllocation = Pick<
+  ShiftTicketSession,
+  'source' | 'ticketId' | 'title' | 'url' | 'redmineIssueId'
+> & { allocatedSeconds: number };
+
 export interface ShiftTicketSession {
   id: string;
   workItemId: string;
@@ -1948,6 +1954,7 @@ export interface ClockEvent {
   autoClockoutAgreed?: boolean | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
+  ticketAllocations?: ShiftTicketAllocation[];
   /**
    * Today's plan's revision — null before one is set. Read the plan through
    * `clockApi.getPlan`; this is here to say it changed.
@@ -3514,6 +3521,8 @@ export interface TimeLogEntry {
   key: string;
   /** Present only for a ticket the user added without a timer. Rechecked at save/send. */
   manual?: { date: string; issueId: string | null };
+  /** The destination reviewed when the same ticket was relinked. */
+  redmineIssueId?: string | null;
   minutes: number;
   github: { url: string; minutes: number }[];
 }
@@ -3559,10 +3568,14 @@ export interface TimeLogPeriod {
     url: string | null;
     timerSeconds: number;
     manual?: TimeLogEntry['manual'];
+    baseKey?: string;
+    redmineIssueId?: string | null;
     evenMinutes: number;
     github: GithubWorkItem[];
     /** Its Redmine entry as the push dialog shows it; null for a ticket with no issue or no minutes. */
     redmine: RedmineTimeEntryRow | null;
+    /** Present when the ticket spans more than one Redmine date. */
+    redmineDays?: { date: string; seconds: number; minutes: number; sent: boolean }[];
     /** Its entry already went to Redmine. */
     sent: boolean;
   }[];
@@ -3595,6 +3608,7 @@ export interface UnfinishedTimeLogCut {
 
 export interface UnsentTimeLogDay {
   date: string;
+  clockEventIds?: string[];
   sessions: number;
 }
 
@@ -3604,6 +3618,11 @@ type TimeLogSendResult = {
 };
 
 export const timeLogApi = {
+  /** Check this exact send, even if another log is now open for the same date. */
+  sendStatus: (
+    ref: PeriodRef | { date: string; clockEventIds: string[] },
+  ): Promise<{ state: 'not-started' | 'partial' | 'complete' }> =>
+    wormholeCall('timeLog.sendStatus', ref),
   forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
   previewTicket: (
     ref: PeriodRef | { date: string },
@@ -3623,14 +3642,17 @@ export const timeLogApi = {
     wormholeCall('timeLog.sends', { clockEventId }),
   /** Irreversible: one Redmine entry per ticket with minutes and an issue. Retrying sends what failed. */
   send: (
-    ref: PeriodRef,
+    ref: PeriodRef & { localOnly?: true },
     entries: TimeLogEntry[],
     sends: TimeLogSendChoice[],
   ): Promise<TimeLogSendResult> =>
     wormholeCall('timeLog.send', { ...ref, entries, sends, tz: clientTz() }),
   /** The days with clocked-out time not sent to Redmine yet, oldest first. */
-  days: (): Promise<{ days: UnsentTimeLogDay[]; cuts: UnfinishedTimeLogCut[] }> =>
-    wormholeCall('timeLog.days', {}),
+  days: (): Promise<{
+    days: UnsentTimeLogDay[];
+    cuts: UnfinishedTimeLogCut[];
+    reservedEntries?: { ticketId: string; date: string }[];
+  }> => wormholeCall('timeLog.days', {}),
   /** One day's clocked-out sessions as one log: tickets merged, budgets added up. */
   forDay: (date: string): Promise<TimeLogPeriod> => wormholeCall('timeLog.forDay', { date }),
   /** Irreversible: one Redmine entry per ticket for the day. Retrying sends what failed. */
@@ -3639,7 +3661,7 @@ export const timeLogApi = {
     date: string,
     entries: TimeLogEntry[],
     sends: TimeLogSendChoice[],
-    shown: { clockEventIds: string[]; budget: number },
+    shown: { clockEventIds: string[]; budget: number; localOnly?: true },
   ): Promise<TimeLogSendResult> =>
     wormholeCall('timeLog.sendDay', { date, entries, sends, ...shown }),
 };

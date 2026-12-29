@@ -9,7 +9,12 @@
  * team's own tickets.
  */
 import { coveredSeconds } from '@timehuddle/time-spans';
-import type { ClockEvent, ShiftTicketSession, SourcePrefix } from '../../lib/api';
+import type {
+  ClockEvent,
+  ShiftTicketAllocation,
+  ShiftTicketSession,
+  SourcePrefix,
+} from '../../lib/api';
 
 export interface TimesheetSource {
   key: string;
@@ -58,7 +63,7 @@ function huddleSource(team: SourceTeam | undefined): TimesheetSource {
   return { key: `huddle:${prefix}`, label: prefix };
 }
 
-export function goesToRedmine(ticket: ShiftTicketSession): boolean {
+export function goesToRedmine(ticket: ShiftTicketSession | ShiftTicketAllocation): boolean {
   return ticket.source === 'redmine' || Boolean(ticket.redmineIssueId);
 }
 
@@ -83,7 +88,7 @@ export function timesheetSources(
 
 /** The source a ticket timer's time belongs to, on a shift of `team`. */
 export function sourceOfTicket(
-  ticket: ShiftTicketSession,
+  ticket: ShiftTicketSession | ShiftTicketAllocation,
   team: SourceTeam | undefined,
   sources: TimesheetSource[],
 ): TimesheetSource {
@@ -128,7 +133,12 @@ export function filterShiftsBySource(
     const tickets = (shift.ticketSessions ?? []).filter((ticket) =>
       picked.has(sourceOfTicket(ticket, team, sources).key),
     );
-    return tickets.length ? [{ ...shift, ticketSessions: tickets }] : [];
+    const allocations = shift.ticketAllocations?.filter((ticket) =>
+      picked.has(sourceOfTicket(ticket, team, sources).key),
+    );
+    return tickets.length || allocations?.length
+      ? [{ ...shift, ticketSessions: tickets, ticketAllocations: allocations }]
+      : [];
   });
 }
 
@@ -138,13 +148,18 @@ export function filterShiftsBySource(
  * edit may have changed.
  */
 export function ticketSeconds(shifts: ClockEvent[]): number {
-  return coveredSeconds(
-    shifts.flatMap((shift) =>
-      (shift.ticketSessions ?? []).flatMap((t) =>
-        t.durationSeconds == null
-          ? []
-          : [{ start: t.startTime, end: t.startTime + t.durationSeconds * 1000 }],
-      ),
-    ),
-  );
+  let allocated = 0;
+  const runs = shifts.flatMap((shift) => {
+    const saved = new Set<string>();
+    for (const share of shift.ticketAllocations ?? []) {
+      allocated += share.allocatedSeconds;
+      saved.add(`${share.source}:${share.ticketId}`);
+    }
+    return (shift.ticketSessions ?? []).flatMap((t) =>
+      t.durationSeconds == null || saved.has(`${t.source}:${t.ticketId}`)
+        ? []
+        : [{ start: t.startTime, end: t.startTime + t.durationSeconds * 1000 }],
+    );
+  });
+  return allocated + coveredSeconds(runs);
 }

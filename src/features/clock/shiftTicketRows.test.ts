@@ -50,6 +50,22 @@ describe('shiftTicketRows', () => {
     });
   });
 
+  it('uses saved minutes, keeps timer time and never invents an interval for a missed ticket', () => {
+    const tickets = [session('1', 'A', 0, 1), session('2', 'B', 0, 1)];
+    const rows = shiftTicketRows(tickets, [
+      { ...tickets[0], allocatedSeconds: 2700 },
+      { ...tickets[1], allocatedSeconds: 600 },
+      { source: 'huddle', ticketId: 'C', title: 'Review', url: null, allocatedSeconds: 300 },
+    ]);
+    expect(rows.map((row) => [row.durationSeconds, row.timerSeconds])).toEqual([
+      [2700, 3600],
+      [600, 3600],
+      [300, 0],
+    ]);
+    expect(rows[2]).toMatchObject({ startTime: null, endTime: null, receipts: [] });
+    expect(tickets[0].durationSeconds).toBe(3600);
+  });
+
   it('has no end while a session on the ticket still runs', () => {
     const [row] = shiftTicketRows([session('a1', 'A', 0, 1), session('a2', 'A', 2, null)]);
     expect(row.endTime).toBeNull();
