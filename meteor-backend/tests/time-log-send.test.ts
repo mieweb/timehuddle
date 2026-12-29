@@ -2066,6 +2066,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     refusing.add(992);
     const first = await wormhole<Sent>('timeLog.send', { ...ref, entries: [entry] }, jwt);
     expect(first.result.sentToRedmineAt).toBeNull();
+    // Verifying the missed issue takes a Redmine round trip, but the first
+    // send creates and freezes this log in a single action.
+    const log = await (await getDb()).collection('timelogs').findOne({ userId, clockEventId });
+    expect(log).toMatchObject({ createdAt: log!.savedAt, sendStartedAt: log!.savedAt });
     expect(await unfinished()).toEqual([{ clockEventId, cutAt: null, date }]);
     // A legacy client sends a different run on the same issue and date.
     // It cannot have covered the hour with no timer that we are retrying.

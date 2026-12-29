@@ -696,7 +696,7 @@ export async function writeEntries(
             ...fields,
             ...frozen,
           },
-          $setOnInsert: { sentToRedmineAt: null, createdAt: Date.now() },
+          $setOnInsert: { sentToRedmineAt: null, createdAt: fields.savedAt },
         },
         { session, upsert: true, returnDocument: 'after' },
       );

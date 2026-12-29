@@ -218,6 +218,18 @@ describe('timeLog.save', () => {
       .result;
     expect(period.entries).toEqual(entries);
     expect(period.savedAt).toBe(saved.result.savedAt);
+    const logs = (await getDb()).collection('timelogs');
+    const key = { userId, clockEventId: ended, cutAt: null };
+    expect(await logs.findOne(key)).toMatchObject({ createdAt: saved.result.savedAt });
+    const revised = await wormhole<{ savedAt: number }>(
+      'timeLog.save',
+      { clockEventId: ended, entries },
+      jwt,
+    );
+    expect(await logs.findOne(key)).toMatchObject({
+      createdAt: saved.result.savedAt,
+      savedAt: revised.result.savedAt,
+    });
   });
 });
 
