@@ -42,9 +42,13 @@ You can review timer history on the Work page, under the shift in your Dashboard
 
 ### 6. Send your time to Redmine
 
-**At clock-out**, review **Send time to Redmine**. It groups the day’s unsent sessions with Redmine work and combines repeated tickets. If several days are waiting, use **Day** to choose one. **Later** closes the prompt without sending. Reopen it from **Clock → Send work entries to Redmine**.
+**At clock-out**, review **Send time to Redmine**. It groups the day’s unsent sessions with Redmine work and combines repeated tickets. If your shift ended automatically while the app was closed, the review opens when you return to Clock and your latest session has time waiting. If several days are waiting, use **Day** to choose one. **Later** closes the prompt without sending. This browser remembers which sessions you’ve already reviewed. Reopen it from **Clock → Send work entries to Redmine**.
 
-![The Clock page lists an unsent day and a Send work entries to Redmine button.](./pr-assets/981/clock-card-unsent-days.png)
+![On returning to Clock, the latest session opens for review with a Later button.](./pr-assets/983/review/return-after-desktop.png)
+
+If the list fails to load, choose **Try again**. If a particular day doesn’t open, select **Send work entries to Redmine** again to reload it.
+
+![A warning above Recent sessions offers Try again.](./pr-assets/983/review/retry-after-desktop.png)
 
 **During a shift**, choose **Send time so far** on the Clock page. You can review time up to that moment while the clock and ticket timers continue. **Later** drops that draft and leaves the time available. After a successful send, you’ll see the amount and time under the button.
 
@@ -54,9 +58,19 @@ You can review timer history on the Work page, under the shift in your Dashboard
 
 - **Billable.** Choose a status when required. TimeHuddle uses the most recent status it can find on the issue, in the project or on your own entries as a starting point. Redmine exposes the full list of choices only to administrators. Until an administrator previews time, choices may be limited to values visible on recent entries.
 - **Rounding.** Organization owners can set a 5-, 10- or 15-minute step for each server under **Settings → Organization → Ticket IDs**. TimeHuddle rounds each session’s worked total up to that step, subtracts prior sends, then adds the remaining amounts for the day. For example, three consecutive 7-minute tickets in one 21-minute session give you 30 minutes to divide at a 15-minute step.
-- **Confirmation.** Choose **Send** or press Cmd/Ctrl+Enter. The first attempt locks the split. TimeHuddle creates entries and reads them back to check the hours. If Redmine rejects one, review the message and retry that entry. If the connection drops or an entry is unconfirmed, check Redmine before retrying. Corrections to submitted entries must be made in Redmine.
+- **Confirmation.** Choose **Send** or press Cmd/Ctrl+Enter. The first attempt locks the split. TimeHuddle creates entries and reads them back to check the hours. If Redmine rejects one, review the message and retry that entry. Corrections to submitted entries must be made in Redmine.
 
-The day picker looks back seven days for completed sessions. When no session sends are waiting, **Send work entries to Redmine** can open the older issue-by-day dialog for remaining timer history. It requires you to clock out and stop all timers. It rounds each issue’s time separately, so review overlapping time carefully. **Never send** in that dialog leaves the selected time in TimeHuddle and removes it from the send list.
+If the connection drops, TimeHuddle checks whether the send started. Choose **Check send status** if it still can’t tell. This check sends no time. If the send never started, you can keep editing. If only some entries went through, the original amounts and saved GitHub links stay in place for the retry. **Finish send** closes a log that already has all its receipts. Check any unconfirmed entries in Redmine.
+
+![The split is read-only while the result is unknown. Check send status checks for receipts.](./pr-assets/983/review/network-after-desktop.png)
+
+The day picker looks back seven days for completed sessions. To review older timer history, clock out and stop all timers. Use **Review other entries** if you also have a session waiting, or **Send work entries to Redmine** if you don’t.
+
+![The Clock card offers Review other entries alongside Send work entries to Redmine.](./pr-assets/983/review/panel-after-desktop.png)
+
+The older dialog excludes issues and dates reserved for session review. It rounds each issue’s time separately, so review overlapping time carefully. **Never send** leaves the selected time in TimeHuddle and removes it from the send list.
+
+![The older dialog lists an independent issue with its own activity, comment and Never send action.](./pr-assets/983/review/other-entries-after-desktop.png)
 
 ### 7. Create and update Redmine issues
 

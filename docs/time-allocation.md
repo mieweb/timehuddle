@@ -8,7 +8,7 @@ After clock-out, open **Clock** to review your time. With Redmine, you can also 
 
 Each session runs from clock-in to clock-out. TimeHuddle subtracts meal breaks and includes work without a ticket timer. Two timers running together for an hour still leave one hour to divide.
 
-Without Redmine, you divide the worked time in whole minutes. If your organization rounds Redmine time, TimeHuddle rounds up each session’s running total and subtracts earlier sends.
+TimeHuddle shows worked time to the nearest minute. Any positive amount counts as at least one minute. If your organization rounds Redmine time, TimeHuddle rounds up each session’s running total and subtracts earlier sends.
 
 For example, with 15-minute rounding, sending after **1:05** of work uses **1:15**. If you clock out after **2:05** of work, the rounded total is **2:15**. That leaves **1:00** to divide.
 
@@ -41,6 +41,10 @@ The first ticket in an empty log gets all the available time. Each additional ti
 
 ![Saved at 11:05 AM confirms the corrected split was saved in TimeHuddle.](./pr-assets/983/saved-github-desktop.png)
 
+To check a saved split, expand the shift in your timesheet. The ticket totals use the saved allocation. **Timer** still shows how long the timer ran. Here two timers ran for the full hour, but the person assigned 45 minutes to one ticket and 15 to the other.
+
+![The expanded timesheet shows the 45 and 15 minutes allocated, with each one-hour timer underneath.](./pr-assets/983/review/sheet-after-desktop.png)
+
 **Redmine.** If you added the session’s first Redmine issue on the Clock card, choose **Review for Redmine**. This opens a review of that session alone. You still need to confirm the send.
 
 ![Review for Redmine is available after adding the first issue to a session with no timers.](./pr-assets/983/untimed-added-redmine-desktop.png)
@@ -50,5 +54,17 @@ Check the day, issues, hours, activity, Billable status and comments before you 
 A missed ticket uses the date of the day you’re reviewing. In a single session, it uses the earliest timer date in the period, or the local date the period began if no timer ran.
 
 ![The Redmine review shows two entries totaling two hours, with Later and Send actions.](./pr-assets/983/after-redmine-desktop.png)
+
+If a ticket changed Redmine issues during a session, check both issue numbers. TimeHuddle first gives the ticket its usual share, then divides that share by the time recorded under each issue. You can adjust each amount.
+
+![One ticket was linked first to issue 4101 and then to issue 4102. The review shows 90 and 30 minutes respectively.](./pr-assets/983/review/relink-after-desktop.png)
+
+For overnight work, a timer from **11 PM to 1 AM** with a two-hour allocation sends one hour on each date. If you change the allocation to 90 minutes, each date gets 45 minutes. TimeHuddle uses the time zone recorded when the timer started. Older timers without a time zone keep the date on their work item.
+
+![The review shows one hour on December 21 and one on December 22 for the same ticket.](./pr-assets/983/review/overnight-after-desktop.png)
+
+If you assign all the time to TimeHuddle and leave every Redmine issue at zero, choose **Save split**. This locks the split and clears those timers from the queue without creating a Redmine entry. Choose **Later** if you still need to check the figures.
+
+![Save split is available with two hours assigned to a TimeHuddle ticket and zero minutes assigned to Redmine.](./pr-assets/983/review/zero-after-desktop.png)
 
 The first send locks the split, even if Redmine rejects an entry. Review any warnings before retrying. Make corrections to submitted entries in Redmine. See [Sending time to Redmine](./redmine-integration.md#6-send-your-time-to-redmine) for details.
