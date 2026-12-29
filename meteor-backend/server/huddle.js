@@ -595,6 +595,12 @@ async function enrichComment(comment) {
 }
 
 // Publication with real-time updates
+Meteor.onConnection((conn) => {
+  const opened = Date.now();
+  console.log('[DEBUG-881] connection open', conn.id, conn.clientAddress);
+  conn.onClose(() => console.log('[DEBUG-881] connection closed', conn.id, Date.now() - opened, new Error('closed at').stack?.split('\n').slice(1, 8).join(' | ')));
+});
+
 Meteor.publish('huddlePosts.byTeam', async function (teamId, since) {
   // Don't hold the connection's other subscriptions (teams, notifications,
   // tickets) behind this one's initial send — it is the largest on the page.
