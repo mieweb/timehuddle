@@ -500,6 +500,14 @@ describe('useClockPulse', () => {
     expect(settleClockSend('d-kept', 'clock.wrapup', late)).toBe(T.clockedOut(shown(at(17, 2))));
   });
 
+  it('after a kept wrap-up whose answer never came, says it could not confirm, never "still clocked in"', async () => {
+    noteClockSendUnsure('d-kept');
+    const embed = embedWith({ open: vi.fn(async () => kept()) });
+    const { result } = mountHook(embed, clockedIn);
+    await act(async () => result.current?.start());
+    expect(settleClockSend('d-kept', 'clock.wrapup', 'unknown')).toBe(T.unconfirmed);
+  });
+
   it('records the plan for clock-plan:<teamId>:<postDate>', async () => {
     const embed = embedWith({ open: vi.fn(async () => kept(planPlace.context)) });
     const { result } = mountHook(embed, { ...clockedIn, session: null });

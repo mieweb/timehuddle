@@ -28,6 +28,8 @@ export const CLOCK_PULSE_TEXT = {
   /** Kept after a Send the server hadn't answered yet: a toast follows once it does. */
   checking: (wrapUp: boolean) =>
     wrapUp ? 'Checking whether you were clocked out…' : 'Checking whether you were clocked in…',
+  /** The late answer never arrived (the connection dropped): the Clock page shows what the server has. */
+  unconfirmed: "Couldn't confirm the clock action. Your clock status shows what was saved.",
 
   // ── A session post's video (huddle-server §9.4, O14) ──
   note: {

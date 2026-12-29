@@ -32,6 +32,7 @@ import type {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
+  ApiError,
   pulseUploadApi,
   type PulseTeamSettings,
   type PulseUploadTypeInfo,
@@ -414,7 +415,13 @@ export const PulseEmbedProvider: React.FC<PulseEmbedProviderProps> = ({
               };
               settled.then(
                 (outcome) => told(settleClockSend(draftId, type, outcome)),
-                () => told(settleClockSend(draftId, type, null)),
+                // Only the server's own refusal (4xx) means nothing was clocked;
+                // a lost response or a gateway error may hide one that went through.
+                (error) => {
+                  const refused =
+                    error instanceof ApiError && error.status >= 400 && error.status < 500;
+                  told(settleClockSend(draftId, type, refused ? null : 'unknown'));
+                },
               );
             },
           }),

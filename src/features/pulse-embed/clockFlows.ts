@@ -113,20 +113,23 @@ export function clockSendUnsure(draftId: string | null | undefined): boolean {
 
 /**
  * The late answer to an unsure clock call (`outcome` null: the server
- * refused it). Noted for the flow's end as usual; if that end already said
+ * refused it; 'unknown': no answer came, so the Clock page's refetched state
+ * is the word on it). Noted for the flow's end as usual; if that end already said
  * "Checking…", the words for a toast instead, so the person learns how it went.
  */
 export function settleClockSend(
   draftId: string,
   type: ClockPulseType,
-  outcome: ClockSendOutcome | null,
+  outcome: ClockSendOutcome | null | 'unknown',
   locale: string = CLOCK_LOCALE,
 ): string | null {
   unsure.delete(draftId);
   if (!checkedAloud.delete(draftId)) {
-    if (outcome) noteClockSend(outcome);
+    if (outcome && outcome !== 'unknown') noteClockSend(outcome);
     return null;
   }
+  // No answer at all (the connection dropped): never guess "still clocked in".
+  if (outcome === 'unknown') return T.unconfirmed;
   return (outcome ? clockedNotice(type, outcome, locale) : notClockedNotice(type)).message;
 }
 
