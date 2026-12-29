@@ -1,9 +1,4 @@
-/**
- * "Log your session's time" for users without Redmine (#981): after clock-out,
- * the session's exact worked time shared across its tickets and saved in
- * TimeHuddle. Redmine users log in the Send time to Redmine prompt instead
- * (see `SessionTimeLog`).
- */
+/** Review a session on the Clock page. Only the Redmine dialog can send entries. */
 import {
   Button,
   ButtonGroup,
@@ -47,9 +42,18 @@ const TicketLink: React.FC<{ row: SessionLogRow }> = ({ row }) => {
   );
 };
 
-export const GithubTimeLogCard: React.FC<{ log: SessionLog }> = ({ log }) => {
+export const GithubTimeLogCard: React.FC<{ log: SessionLog; onReview?: () => void }> = ({
+  log,
+  onReview,
+}) => {
   const toast = useToast();
   const period = log.period!;
+  const saved =
+    period.savedAt &&
+    period.entries.length === log.entries.length &&
+    period.entries.every(
+      (entry, i) => entry.key === log.entries[i].key && entry.minutes === log.entries[i].minutes,
+    );
 
   const save = () =>
     log.save().then(
@@ -67,45 +71,60 @@ export const GithubTimeLogCard: React.FC<{ log: SessionLog }> = ({ log }) => {
       </CardHeader>
 
       <CardContent className="flex flex-col gap-4">
-        <Text variant="muted" size="sm" className="max-w-prose">
-          {text.explainGithub}
-        </Text>
         <LogSummary log={log} />
 
-        <ul className="session-log-rows flex flex-col divide-y divide-border border-y border-border">
-          {log.rows.map((row) => (
-            <li key={row.key} className="session-log-row flex flex-col gap-3 py-3">
-              <div className="session-log-ticket flex flex-wrap items-center gap-x-3 gap-y-2">
-                <TicketLink row={row} />
-                <Text variant="muted" size="sm" className="tabular-nums">
-                  {text.timerRef(row.timerSeconds)}
-                </Text>
-              </div>
-              <ShareControls log={log} row={row} />
-            </li>
-          ))}
-        </ul>
+        {log.rows.length > 0 && (
+          <ul className="session-log-rows flex flex-col divide-y divide-border border-y border-border">
+            {log.rows.map((row) => (
+              <li key={row.key} className="session-log-row flex flex-col gap-3 py-3">
+                <div className="session-log-ticket flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <TicketLink row={row} />
+                  {!row.manual && (
+                    <Text variant="muted" size="sm" className="tabular-nums">
+                      {text.timerRef(row.timerSeconds)}
+                    </Text>
+                  )}
+                </div>
+                <ShareControls log={log} row={row} />
+              </li>
+            ))}
+          </ul>
+        )}
         <OverAlert log={log} />
       </CardContent>
 
-      <CardFooter className="flex flex-wrap items-center gap-3">
-        <ButtonGroup role="group" aria-label={text.title}>
-          <Button variant="outline" onClick={log.splitEvenly}>
-            {text.splitEvenly}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={log.blocked}
-            isLoading={log.saving}
-            onClick={() => void save()}
-          >
-            {text.save}
-          </Button>
-        </ButtonGroup>
-        <Text variant="muted" size="sm" aria-live="polite">
-          {period.savedAt ? text.savedAt(period.savedAt) : text.notSaved}
-        </Text>
-      </CardFooter>
+      {log.rows.length > 0 && (
+        <CardFooter className="flex flex-wrap items-center gap-3">
+          <ButtonGroup role="group" aria-label={text.title}>
+            {!log.locked && log.rows.length > 1 && (
+              <Button
+                variant="outline"
+                disabled={log.saving || log.adding}
+                onClick={log.splitEvenly}
+              >
+                {text.splitEvenly}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              disabled={log.blocked}
+              isLoading={log.saving}
+              onClick={onReview ?? (() => void save())}
+            >
+              {onReview ? text.review : text.save}
+            </Button>
+          </ButtonGroup>
+          <Text variant="muted" size="sm" aria-live="polite">
+            {onReview
+              ? text.reviewHint
+              : period.savedAt
+                ? saved
+                  ? text.savedAt(period.savedAt)
+                  : text.notSaved
+                : text.explainGithub}
+          </Text>
+        </CardFooter>
+      )}
     </Card>
   );
 };

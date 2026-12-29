@@ -130,6 +130,17 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
   const choose = (key: string, choice: Choice) =>
     setChoices((all) => ({ ...all, [key]: { ...all[key], ...choice } }));
 
+  // Re-adding a ticket starts a fresh review, without an old comment or
+  // billable choice that might have been for a different linked issue.
+  const removeTicket = (key: string) => {
+    log.removeTicket(key);
+    setChoices((all) => {
+      const next = { ...all };
+      delete next[key];
+      return next;
+    });
+  };
+
   // The entries this Send would create: Redmine tickets with time, not sent yet.
   const toSend = log.rows.filter((row) => row.redmine && row.minutes > 0 && !row.sent);
   const minutesToSend = toSend.reduce((sum, row) => sum + row.minutes, 0);
@@ -269,8 +280,8 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
                     onBillableChange={(billableValue) => choose(row.key, { billableValue })}
                     disabled={sending || row.sent}
                   >
-                    <RedmineEntryField label={text.share}>
-                      <ShareControls log={log} row={row} />
+                    <RedmineEntryField label={text.share} hideLabelOnMobile>
+                      <ShareControls log={log} row={row} onRemove={removeTicket} />
                     </RedmineEntryField>
                     <LinkedGithubWork log={log} row={row} />
                     {row.sent ? (
@@ -296,7 +307,7 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
                     <Text size="sm" weight="medium">
                       {row.label}
                     </Text>
-                    <ShareControls log={log} row={row} />
+                    <ShareControls log={log} row={row} onRemove={removeTicket} />
                     <Text size="xs" variant="muted">
                       {text.notRedmine}
                     </Text>
@@ -329,8 +340,12 @@ export const RedmineSendPrompt: React.FC<RedmineSendPromptProps> = ({
           {ticketTimerText.redmineSendShortcuts}
         </Text>
         <ButtonGroup className="flex-wrap justify-end">
-          {!log.locked && (
-            <Button variant="outline" onClick={log.splitEvenly} disabled={sending}>
+          {!log.locked && log.rows.length > 1 && (
+            <Button
+              variant="outline"
+              onClick={log.splitEvenly}
+              disabled={!log.ready || sending || log.adding}
+            >
               {text.splitEvenly}
             </Button>
           )}

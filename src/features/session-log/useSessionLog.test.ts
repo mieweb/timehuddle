@@ -7,11 +7,15 @@ import { useSessionLog } from './useSessionLog';
 const forPeriod = vi.fn<() => Promise<TimeLogPeriod>>();
 const forDay = vi.fn<(date: string) => Promise<TimeLogPeriod>>();
 const sendDay = vi.fn();
+const previewTicket = vi.fn();
+const save = vi.fn();
 vi.mock('../../lib/api', () => ({
   timeLogApi: {
     forPeriod: () => forPeriod(),
     forDay: (date: string) => forDay(date),
     sendDay: (...args: unknown[]) => sendDay(...args),
+    previewTicket: (...args: unknown[]) => previewTicket(...args),
+    save: (...args: unknown[]) => save(...args),
   },
 }));
 
@@ -20,6 +24,8 @@ afterEach(() => {
   forPeriod.mockReset();
   forDay.mockReset();
   sendDay.mockReset();
+  previewTicket.mockReset();
+  save.mockReset();
 });
 
 const PR = { url: 'https://github.com/o/r/pull/7', label: 'o/r#7', isPR: true };
@@ -190,5 +196,198 @@ describe('useSessionLog with one ticket', () => {
     const { result } = await load();
     act(() => result.current.commitTyped(0, '0:30'));
     expect(result.current.rows[0].minutes).toBe(90);
+  });
+});
+
+const session = { clockEventId: 'clock-1', cutAt: null };
+const manual = { date: '2026-12-21', issueId: null };
+const missed = { ...period().tickets[0], key: 'huddle:b', timerSeconds: 0, manual };
+
+describe('missed tickets in a session log', () => {
+  it('starts an empty session at the full budget and saves the reviewed destination', async () => {
+    forPeriod.mockResolvedValue({ ...period(), tickets: [], entries: [], interface: 'github' });
+    previewTicket.mockResolvedValue(missed);
+    save.mockResolvedValue({ savedAt: 42 });
+    const { result } = renderHook(() => useSessionLog(session));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.blocked).toBe(true);
+    await act(() => result.current.addTicket(missed.key));
+    expect(previewTicket).toHaveBeenCalledWith(session, missed.key);
+    expect(result.current.blocked).toBe(false);
+    await act(() => result.current.save());
+    expect(save).toHaveBeenCalledWith(session, [
+      { key: missed.key, minutes: 90, github: [], manual },
+    ]);
+    expect(result.current.period?.savedAt).toBe(42);
+    act(() => result.current.removeTicket(missed.key));
+    expect(result.current.rows).toEqual([]);
+    expect(result.current.blocked).toBe(true);
+  });
+
+  it('preserves typed edits, prevents duplicates, and forgets GitHub edits on removal', async () => {
+    const { result } = await load();
+    previewTicket.mockResolvedValue(missed);
+    act(() => result.current.setTyped('huddle:a', '1:'));
+    await act(() => result.current.addTicket(missed.key));
+    expect(result.current.rows.map((row) => row.typed)).toEqual(['1:', '0:00']);
+    await act(() => result.current.addTicket(missed.key));
+    expect(previewTicket).toHaveBeenCalledTimes(1);
+    act(() => result.current.removeTicket('huddle:a'));
+    expect(result.current.rows).toHaveLength(2);
+    act(() => {
+      result.current.slide(1, 45);
+      result.current.setGithubTyped(missed.key, PR.url, '10m');
+    });
+    expect(result.current.entries[1].github).toEqual([{ url: PR.url, minutes: 10 }]);
+    act(() => result.current.removeTicket(missed.key));
+    expect(result.current.entries).toEqual(period().entries);
+    await act(() => result.current.addTicket(missed.key));
+    expect(result.current.entries[1].github).toEqual([]);
+  });
+
+  it('recalculates the whole split after removing a previously saved manual ticket', async () => {
+    const initial = period();
+    forPeriod.mockResolvedValue({
+      ...initial,
+      savedAt: 10,
+      tickets: [initial.tickets[0], missed].map((ticket) => ({ ...ticket, evenMinutes: 45 })),
+      entries: [
+        { key: 'huddle:a', minutes: 60, github: [] },
+        { key: missed.key, minutes: 30, github: [], manual },
+      ],
+    });
+    const { result } = renderHook(() => useSessionLog(session));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.entries[1].manual).toEqual(manual);
+    act(() => result.current.removeTicket(missed.key));
+    act(() => result.current.splitEvenly());
+    expect(result.current.entries).toEqual(initial.entries);
+    expect(result.current.blocked).toBe(false);
+  });
+
+  it('does not apply a late save response to a reloaded session', async () => {
+    const { result } = await load();
+    let finish!: (value: { savedAt: number }) => void;
+    save.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.save();
+    });
+    expect(result.current.saving).toBe(true);
+    forPeriod.mockResolvedValue({ ...period(), savedAt: 999 });
+    act(() => result.current.reload());
+    await waitFor(() => expect(result.current.period?.savedAt).toBe(999));
+    await act(async () => {
+      finish({ savedAt: 123 });
+      await pending;
+    });
+    expect(result.current.period?.savedAt).toBe(999);
+    expect(result.current.saving).toBe(false);
+  });
+
+  it('keeps prefilled shares distinct from the even split and rebalances on removal', async () => {
+    const date = '2026-12-21';
+    const first = { ...period().tickets[0], evenMinutes: 70 };
+    const second = { ...first, key: 'huddle:c', evenMinutes: 21 };
+    forDay.mockResolvedValue({
+      ...period(),
+      date,
+      clockEventId: null,
+      budget: 91,
+      tickets: [first, second],
+      entries: [
+        { key: first.key, minutes: 80, github: [] },
+        { key: second.key, minutes: 11, github: [] },
+      ],
+    });
+    previewTicket.mockResolvedValue(missed);
+    const { result } = renderHook(() => useSessionLog({ date }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const minutes = () => result.current.rows.map((row) => row.minutes);
+    expect(minutes()).toEqual([80, 11]);
+    await act(() => result.current.addTicket(missed.key));
+    expect(previewTicket).toHaveBeenCalledWith({ date }, missed.key);
+    expect(minutes()).toEqual([80, 11, 0]);
+    act(() => result.current.splitEvenly());
+    expect(minutes()).toEqual([31, 30, 30]);
+    act(() => result.current.removeTicket(missed.key));
+    expect(minutes()).toEqual([46, 45]);
+    act(() => result.current.splitEvenly());
+    expect(minutes()).toEqual([70, 21]);
+  });
+
+  it.each([{ sendStartedAt: 1 }, { canAddTickets: false }, { budget: 0 }])(
+    'does not preview tickets when the log disallows additions (%o)',
+    async (limits) => {
+      forPeriod.mockResolvedValue({ ...period(), ...limits });
+      const { result } = renderHook(() => useSessionLog(session));
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      await act(() => result.current.addTicket(missed.key));
+      expect(previewTicket).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['day change', 'reload'])('drops a pending preview after a %s', async (change) => {
+    let finish!: (ticket: typeof missed) => void;
+    previewTicket.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    forDay.mockImplementation(async (date) => ({ ...period(), clockEventId: null, date }));
+    const { result, rerender } = renderHook(({ date }) => useSessionLog({ date }), {
+      initialProps: { date: '2026-12-21' },
+    });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.addTicket(missed.key);
+    });
+    expect(result.current.adding).toBe(true);
+    expect(result.current.blocked).toBe(true);
+    await expect(result.current.sendToRedmine([])).rejects.toThrow();
+    expect(sendDay).not.toHaveBeenCalled();
+    if (change === 'reload') act(() => result.current.reload());
+    else rerender({ date: '2026-12-22' });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.adding).toBe(false);
+    await act(async () => {
+      finish(missed);
+      await pending;
+    });
+    expect(result.current.entries).toEqual(period().entries);
+  });
+
+  it('prevents edits while a day send is pending, and releases controls on failure', async () => {
+    const date = '2026-12-21';
+    forDay.mockResolvedValue({ ...period(), clockEventId: null, date });
+    const { result } = renderHook(() => useSessionLog({ date }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    let reject!: (reason: Error) => void;
+    sendDay.mockReturnValue(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = result.current.sendToRedmine([]);
+    });
+    expect(result.current.saving).toBe(true);
+    expect(result.current.blocked).toBe(true);
+    await act(() => result.current.addTicket(missed.key));
+    act(() => result.current.setTyped('huddle:a', '5m'));
+    expect(previewTicket).not.toHaveBeenCalled();
+    expect(result.current.entries).toEqual(period().entries);
+    await act(async () => {
+      reject(new Error('Try again'));
+      await expect(pending).rejects.toThrow('Try again');
+    });
+    expect(result.current.saving).toBe(false);
+    expect(result.current.blocked).toBe(false);
   });
 });

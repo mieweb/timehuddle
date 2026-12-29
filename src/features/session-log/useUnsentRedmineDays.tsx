@@ -34,7 +34,9 @@ export function useUnsentRedmineDays(promptFor: string | null) {
   const [date, setDate] = useState<string | null>(null);
   // An earlier mid-session send that didn't finish, reopened to send again:
   // from the day's prompt (the day comes back once it closes), or on its own.
-  const [retrying, setRetrying] = useState<{ clockEventId: string; cutAt: number } | null>(null);
+  const [retrying, setRetrying] = useState<{ clockEventId: string; cutAt: number | null } | null>(
+    null,
+  );
   const log = useSessionLog(retrying ?? (date ? { date } : null));
   const days = connected ? loaded.days : [];
   const cuts = connected ? loaded.cuts : [];

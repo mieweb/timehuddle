@@ -217,12 +217,19 @@ const RedmineEntryRuns: React.FC<{ runSeconds: number[] }> = ({ runSeconds }) =>
  * One thing to decide about an entry, with its name beside it. The name here
  * is for the eye; the control inside carries its own accessible name.
  */
-export const RedmineEntryField: React.FC<{ label: string; children: React.ReactNode }> = ({
-  label,
-  children,
-}) => (
+export const RedmineEntryField: React.FC<{
+  label: string;
+  children: React.ReactNode;
+  hideLabelOnMobile?: boolean;
+}> = ({ label, children, hideLabelOnMobile }) => (
   <div className="redmine-entry-field flex items-center gap-2">
-    <Text as="span" size="xs" variant="muted" className="w-16 shrink-0" aria-hidden="true">
+    <Text
+      as="span"
+      size="xs"
+      variant="muted"
+      className={hideLabelOnMobile ? 'hidden w-16 shrink-0 sm:inline' : 'w-16 shrink-0'}
+      aria-hidden="true"
+    >
       {label}
     </Text>
     <div className="redmine-entry-field-control min-w-0 flex-1">{children}</div>

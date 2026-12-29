@@ -4,7 +4,7 @@
  * total and what blocks saving. Sliding a share rebalances the others so the
  * tickets always add up to the budget. The server checks every save again.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   timeLogApi,
@@ -13,6 +13,7 @@ import {
   type TimeLogSendChoice,
 } from '../../lib/api';
 import { formatHmm, parseDuration, rebalance } from './durations';
+import { sessionLogText as text } from './sessionLogStrings';
 
 /** Which log: one period of a clock session, or a day's clocked-out sessions. */
 export type LogRef = { clockEventId: string; cutAt: number | null } | { date: string };
@@ -46,27 +47,33 @@ function readTyped(typed: string) {
 export function useSessionLog(ref: LogRef | null) {
   // The ref by value, so a new object for the same log doesn't read it again.
   const refKey = ref && JSON.stringify(ref);
-  // The log as loaded, with the ref it was loaded for. Another day picked keeps
-  // the last one on screen until it loads, but nothing is saved or sent from
-  // a log that isn't the one asked for (`ready`).
-  const [loaded, setLoaded] = useState<{ key: string; period: TimeLogPeriod } | null>(null);
-  const period = refKey ? (loaded?.period ?? null) : null;
-  const ready = period != null && loaded?.key === refKey;
-  const setPeriod = (next: TimeLogPeriod) => refKey && setLoaded({ key: refKey, period: next });
-  const [typed, setTyped] = useState<Typed>({});
-  const [githubTyped, setGithubTyped] = useState<GithubTyped>({});
-  const [saving, setSaving] = useState(false);
-  // Bumped to read the period again, after a send or a refused one.
   const [reads, setReads] = useState(0);
   const reload = useCallback(() => setReads((n) => n + 1), []);
+  // Even two reads of the same day are distinct. Keep the old split visible while
+  // loading, but a late preview or save must never overwrite a newer read.
+  const request = useMemo(() => ({ refKey, reads }), [refKey, reads]);
+  const activeRequest = useRef<typeof request | null>(null);
+  const [loaded, setLoaded] = useState<{ request: typeof request; period: TimeLogPeriod } | null>(
+    null,
+  );
+  const period = refKey ? (loaded?.period ?? null) : null;
+  const ready = period != null && loaded?.request === request;
+  const setPeriod = (next: TimeLogPeriod) => setLoaded({ request, period: next });
+  const [typed, setTyped] = useState<Typed>({});
+  const [githubTyped, setGithubTyped] = useState<GithubTyped>({});
+  const [busy, setBusy] = useState<'adding' | 'saving' | null>(null);
+  const busyRef = useRef(false);
 
   useEffect(() => {
+    busyRef.current = false;
+    setBusy(null);
     if (!refKey) return setLoaded(null);
+    activeRequest.current = request;
     let cancelled = false;
     load(JSON.parse(refKey) as LogRef)
       .then((next) => {
         if (cancelled) return;
-        setLoaded({ key: refKey, period: next });
+        setLoaded({ request, period: next });
         setTyped(typedFrom(next.entries));
         setGithubTyped(githubTypedFrom(next.entries));
       })
@@ -74,8 +81,26 @@ export function useSessionLog(ref: LogRef | null) {
       .catch(() => !cancelled && setLoaded(null));
     return () => {
       cancelled = true;
+      activeRequest.current = null;
     };
-  }, [refKey, reads]);
+  }, [refKey, request]);
+
+  // Acquire synchronously so two actions before the next render cannot both start.
+  const run = async <T>(action: 'adding' | 'saving', work: () => Promise<T>) => {
+    if (!ready || activeRequest.current !== request || busyRef.current) {
+      throw new Error(action === 'adding' ? text.missedAddFailed : text.saveFailed);
+    }
+    busyRef.current = true;
+    setBusy(action);
+    try {
+      return await work();
+    } finally {
+      if (activeRequest.current === request) {
+        busyRef.current = false;
+        setBusy(null);
+      }
+    }
+  };
 
   const budget = period?.budget ?? 0;
   const rows = (period?.tickets ?? []).map((ticket, index) => {
@@ -112,12 +137,15 @@ export function useSessionLog(ref: LogRef | null) {
   // Once a send has started the split is what Redmine was told: a retry sends
   // it as frozen, whatever the budget reads now (a rounding step changed).
   const locked = period?.sendStartedAt != null;
+  const editable = ready && !locked && !busy;
   // A share typed lower is rebalanced once it's finished (Enter or leaving the
   // box); until then the split doesn't add up and can't be sent or saved.
   const unbalanced = !locked && total !== budget;
 
-  const setShares = (minutes: number[]) =>
-    setTyped(typedFrom(rows.map((row, i) => ({ key: row.key, minutes: minutes[i] }))));
+  const setShares = (minutes: number[]) => {
+    if (editable)
+      setTyped(typedFrom(rows.map((row, i) => ({ key: row.key, minutes: minutes[i] }))));
+  };
 
   /** A slider sets its ticket and shares the rest across the others. */
   const slide = (index: number, value: number) =>
@@ -140,24 +168,93 @@ export function useSessionLog(ref: LogRef | null) {
   const entries: TimeLogEntry[] = rows.map((row) => ({
     key: row.key,
     minutes: row.minutes,
+    ...(row.manual ? { manual: row.manual } : {}),
     github: row.github
       .filter((item) => item.minutes > 0)
       .map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
 
+  const blocked =
+    !ready ||
+    !!busy ||
+    !rows.length ||
+    unbalanced ||
+    rows.some((row) => row.invalid || row.githubOver || row.githubInvalid);
+
+  const addTicket = async (key: string) => {
+    if (
+      !editable ||
+      !ref ||
+      !budget ||
+      period.canAddTickets === false ||
+      rows.some((row) => row.key === key)
+    )
+      return;
+    await run('adding', async () => {
+      const ticket = await timeLogApi.previewTicket(ref, key);
+      if (activeRequest.current !== request) return;
+      if (ticket.key !== key || !ticket.manual) throw new Error(text.missedAddFailed);
+      setPeriod({ ...period, tickets: [...period.tickets, ticket] });
+      // Preserve existing edits, including incomplete durations. Only an empty
+      // log has no split to preserve, so the first ticket takes its budget.
+      setTyped((previous) => ({ ...previous, [key]: formatHmm(rows.length ? 0 : budget) }));
+    });
+  };
+
+  const removeTicket = (key: string) => {
+    if (
+      !editable ||
+      activeRequest.current !== request ||
+      busyRef.current ||
+      period.canAddTickets === false
+    )
+      return;
+    const removed = rows.find((row) => row.key === key);
+    if (!removed?.manual) return;
+    const minutes = rebalance(
+      rows.map((row) => row.minutes),
+      removed.index,
+      0,
+      budget,
+    );
+    setPeriod({ ...period, tickets: period.tickets.filter((ticket) => ticket.key !== key) });
+    setTyped(
+      typedFrom(
+        rows
+          .filter((row) => row.key !== key)
+          .map((row) => ({
+            key: row.key,
+            minutes: minutes[row.index],
+          })),
+      ),
+    );
+    setGithubTyped((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const splitEvenly = () => {
+    if (!rows.length) return;
+    // A day's defaults keep each session's own even split. Recalculate for
+    // added tickets, including when a saved manual row has since been removed.
+    const defaults = rows.map((row) => row.evenMinutes);
+    if (!rows.some((row) => row.manual) && defaults.reduce((a, b) => a + b, 0) === budget) {
+      return setShares(defaults);
+    }
+    const each = Math.floor(budget / rows.length);
+    setShares(rows.map((_, i) => each + (i < budget % rows.length ? 1 : 0)));
+  };
+
   /** Saves a period's split (the GitHub card); a day is only ever sent. */
   const save = async () => {
-    if (!ready || !period.clockEventId) return;
-    setSaving(true);
-    try {
-      const { savedAt } = await timeLogApi.save(
-        { clockEventId: period.clockEventId, cutAt: period.cutAt },
-        entries,
-      );
-      setPeriod({ ...period, entries, savedAt });
-    } finally {
-      setSaving(false);
-    }
+    if (blocked || locked || !period?.clockEventId) throw new Error(text.saveFailed);
+    const target = { clockEventId: period.clockEventId, cutAt: period.cutAt };
+    await run('saving', async () => {
+      const { savedAt } = await timeLogApi.save(target, entries);
+      if (activeRequest.current === request) setPeriod({ ...period, entries, savedAt });
+    });
   };
 
   return {
@@ -167,33 +264,38 @@ export function useSessionLog(ref: LogRef | null) {
     total,
     over,
     ready,
-    blocked:
-      !ready ||
-      unbalanced ||
-      rows.some((row) => row.invalid || row.githubOver || row.githubInvalid),
+    blocked,
     entries,
     locked,
-    saving,
-    setTyped: (key: string, value: string) => setTyped((t) => ({ ...t, [key]: value })),
-    setGithubTyped: (key: string, url: string, value: string) =>
-      setGithubTyped((t) => ({ ...t, [key]: { ...t[key], [url]: value } })),
+    saving: busy === 'saving',
+    adding: busy === 'adding',
+    addTicket,
+    removeTicket,
+    setTyped: (key: string, value: string) => {
+      if (editable) setTyped((t) => ({ ...t, [key]: value }));
+    },
+    setGithubTyped: (key: string, url: string, value: string) => {
+      if (editable) setGithubTyped((t) => ({ ...t, [key]: { ...t[key], [url]: value } }));
+    },
     slide,
     commitTyped,
-    splitEvenly: () => setShares(rows.map((row) => row.evenMinutes)),
+    splitEvenly,
     save,
     /** Irreversible: sends the split to Redmine, with what was chosen per entry. */
-    sendToRedmine: (sends: TimeLogSendChoice[]) => {
-      if (!ready) return Promise.reject(new Error('The log is still loading'));
-      return period.date
-        ? timeLogApi.sendDay(period.date, entries, sends, {
-            clockEventIds: period.clockEventIds ?? [],
-            budget: period.budget,
-          })
-        : timeLogApi.send(
-            { clockEventId: period.clockEventId!, cutAt: period.cutAt },
-            entries,
-            sends,
-          );
+    sendToRedmine: async (sends: TimeLogSendChoice[]) => {
+      if (blocked || !period) throw new Error(text.sendFailed);
+      return run('saving', () =>
+        period.date
+          ? timeLogApi.sendDay(period.date, entries, sends, {
+              clockEventIds: period.clockEventIds ?? [],
+              budget: period.budget,
+            })
+          : timeLogApi.send(
+              { clockEventId: period.clockEventId!, cutAt: period.cutAt },
+              entries,
+              sends,
+            ),
+      );
     },
     reload,
   };

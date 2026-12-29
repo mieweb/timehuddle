@@ -12,16 +12,39 @@ const dayText = (date: string) => formatDate(new Date(`${date}T00:00:00`));
 const sessionsText = (n: number) => `${n} ${n === 1 ? 'session' : 'sessions'}`;
 
 export const sessionLogText = {
+  addMissedTicket: 'Add missed ticket',
+  missedPlaceholder: 'Search by title, ticket ID or link',
+  missedShortQuery: 'Type at least 3 letters or enter a ticket number.',
+  missedSearching: 'Searching tickets…',
+  missedAdding: 'Adding ticket…',
+  missedNoResults: 'No matching tickets found.',
+  missedAlreadyAdded: 'All matching tickets are already in this log.',
+  missedSearchFailed: (source: string) => `Couldn’t search ${source}. Try again.`,
+  missedAddFailed: 'Couldn’t add this ticket. Try again.',
+  missedHuddle: 'TimeHuddle',
+  missedRedmine: 'Redmine',
+  missedHuddleLabel: (name: string, team?: string) => `${name} · ${team || 'TimeHuddle'}`,
+  missedRedmineLabel: (id: number, subject: string, project?: string) =>
+    `Redmine #${id} · ${subject}${project ? ` · ${project}` : ''}`,
   title: 'Log your session’s time',
   header: (start: number, end: number, workedMinutes: number) =>
     `${formatDate(new Date(start))} · ${clock(start)}–${clock(end)} · ${hm(workedMinutes)} worked`,
-  explainGithub:
-    'Share the session’s exact worked time across the tickets you worked. The log stays in TimeHuddle as your record of the session.',
+  estimate:
+    'When you multitask, the split is only an estimate. Review and adjust it. You’re responsible for the accuracy of the time you allocate to each ticket.',
+  noTimers: 'No timers ran. Add the tickets you worked on to divide this time.',
+  manualTicket: 'Added without a timer',
+  remove: 'Remove',
+  removeTicket: (ticket: string) => `Remove ${ticket} from this split`,
+  review: 'Review for Redmine',
+  explainGithub: 'This time log stays in TimeHuddle.',
+  reviewHint: 'Review the Redmine entries before sending. Other tickets stay in TimeHuddle.',
+  defaultSplit:
+    'Each session starts with an equal split, including time without a timer. Timer lengths don’t set the shares.',
   timerRef: (seconds: number) => `Timer ${formatDuration(seconds)}`,
 
   logged: (total: number, budget: number) => `${formatHmm(total)} of ${formatHmm(budget)} logged`,
   sliderHint:
-    'Drag a ticket’s slider, or type its time, to share the session: the other tickets adjust so the total stays at the session’s time. Hover the bar to see each ticket’s share. Split evenly makes them all equal again.',
+    'Drag a slider or type a time like 1:30. The other tickets adjust to keep the total the same.',
   splitBarLabel: 'How the session is split across tickets',
   segment: (label: string, percent: number, minutes: number) =>
     `${label}: ${percent}% · ${formatHmm(minutes)}`,

@@ -3512,6 +3512,8 @@ export interface GithubWorkItem {
 export interface TimeLogEntry {
   /** The ticket's `source:ticketId`. */
   key: string;
+  /** Present only for a ticket the user added without a timer. Rechecked at save/send. */
+  manual?: { date: string; issueId: string | null };
   minutes: number;
   github: { url: string; minutes: number }[];
 }
@@ -3525,6 +3527,7 @@ export interface TimeLogPeriod {
   clockEventId: string | null;
   /** null for the final period (up to clock-out). */
   cutAt: number | null;
+  canAddTickets?: boolean;
   /** A day's date (YYYY-MM-DD) and how many sessions it covers; a period has neither. */
   date?: string;
   sessions?: number;
@@ -3555,6 +3558,7 @@ export interface TimeLogPeriod {
     title: string | null;
     url: string | null;
     timerSeconds: number;
+    manual?: TimeLogEntry['manual'];
     evenMinutes: number;
     github: GithubWorkItem[];
     /** Its Redmine entry as the push dialog shows it; null for a ticket with no issue or no minutes. */
@@ -3582,11 +3586,10 @@ export interface TimeLogSendChoice {
 
 type PeriodRef = { clockEventId: string; cutAt?: number | null };
 
-/** A day with clocked-out time not sent to Redmine yet. */
-/** A mid-session send of an ended session that started and didn't finish (#981). */
+/** An unfinished standalone send. A null cut is the final period of the session. */
 export interface UnfinishedTimeLogCut {
   clockEventId: string;
-  cutAt: number;
+  cutAt: number | null;
   date: string | null;
 }
 
@@ -3602,8 +3605,13 @@ type TimeLogSendResult = {
 
 export const timeLogApi = {
   forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
+  previewTicket: (
+    ref: PeriodRef | { date: string },
+    key: string,
+  ): Promise<TimeLogPeriod['tickets'][number]> =>
+    wormholeCall('timeLog.previewTicket', { ...ref, key, tz: clientTz() }),
   save: (ref: PeriodRef, entries: TimeLogEntry[]): Promise<{ savedAt: number }> =>
-    wormholeCall('timeLog.save', { ...ref, entries }),
+    wormholeCall('timeLog.save', { ...ref, entries, tz: clientTz() }),
   /** "Send time so far": freezes a cut at now on the caller's open session. */
   cut: (clockEventId: string): Promise<{ cutAt: number }> =>
     wormholeCall('timeLog.cut', { clockEventId }),
@@ -3618,7 +3626,8 @@ export const timeLogApi = {
     ref: PeriodRef,
     entries: TimeLogEntry[],
     sends: TimeLogSendChoice[],
-  ): Promise<TimeLogSendResult> => wormholeCall('timeLog.send', { ...ref, entries, sends }),
+  ): Promise<TimeLogSendResult> =>
+    wormholeCall('timeLog.send', { ...ref, entries, sends, tz: clientTz() }),
   /** The days with clocked-out time not sent to Redmine yet, oldest first. */
   days: (): Promise<{ days: UnsentTimeLogDay[]; cuts: UnfinishedTimeLogCut[] }> =>
     wormholeCall('timeLog.days', {}),
