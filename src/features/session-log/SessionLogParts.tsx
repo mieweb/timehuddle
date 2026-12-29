@@ -46,6 +46,7 @@ export const EarlierSends: React.FC<{ sends: EarlierSend[]; onRetry?: RetrySend 
             <Button
               variant="link"
               size="sm"
+              className="shrink-0"
               onClick={() => onRetry(send)}
               aria-label={text.retrySendLabel(send.sentAt)}
             >

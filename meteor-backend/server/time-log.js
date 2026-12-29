@@ -550,7 +550,7 @@ export async function coverZeroShares(userId, timeLogId, shares, at, session) {
 }
 
 /** Validate the proposed split before doing any per-ticket network lookups. */
-async function eligibleTickets(userId, log, entries, tz) {
+async function eligibleTickets(userId, log, entries, { tz, sending }) {
   const added = Array.isArray(entries) ? entries.filter((entry) => entry?.manual) : [];
   const problem = entriesProblem(entries, {
     keys: [...log.worked, ...added].map((ticket) => ticket.key),
@@ -571,10 +571,15 @@ async function eligibleTickets(userId, log, entries, tz) {
       'The ticket destination changed. Check the split again.',
     );
   }
-  if (!added.length) return log.worked;
-  if (entries.reduce((sum, entry) => sum + entry.minutes, 0) !== log.budget) {
+  // A send covers every timer, even those omitted from the split. Only an
+  // editable draft without manual tickets may leave minutes unallocated.
+  if (
+    (sending || added.length) &&
+    entries.reduce((sum, entry) => sum + entry.minutes, 0) !== log.budget
+  ) {
     throw new Meteor.Error('bad-minutes', 'Allocate the full time before saving.');
   }
+  if (!added.length) return log.worked;
   const eligible = [...log.worked];
   for (const { key, manual } of added) {
     const ticket = await resolveManualTicket(userId, log, key, tz);
@@ -663,14 +668,14 @@ export async function writeEntries(
   if (period.row?.sendStartedAt != null || (await sentByDay(userId, period))) {
     throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
   }
-  const eligible = await eligibleTickets(userId, period, entries, tz);
-  const frozen =
-    fields.sendStartedAt != null
-      ? {
-          redmineBaseUrl: destinationOf(period.account),
-          shares: datedShares(period.account, eligible, entries),
-        }
-      : {};
+  const sending = fields.sendStartedAt != null;
+  const eligible = await eligibleTickets(userId, period, entries, { tz, sending });
+  const frozen = sending
+    ? {
+        redmineBaseUrl: destinationOf(period.account),
+        shares: datedShares(period.account, eligible, entries),
+      }
+    : {};
   if (frozen.shares) checkLocalSplit(localOnly, frozen.shares);
   // A local save can start before another tab connects Redmine, when there
   // is no link to lock. Check the freeze in the write itself, even for an
@@ -679,11 +684,7 @@ export async function writeEntries(
   try {
     // A day has a separate frozen row. A manual ticket lookup may have
     // yielded to a day send since the initial check.
-    if (
-      fields.sendStartedAt == null &&
-      entries.some((entry) => entry.manual) &&
-      (await sentByDay(userId, period))
-    ) {
+    if (!sending && entries.some((entry) => entry.manual) && (await sentByDay(userId, period))) {
       throw new Meteor.Error('already-sent', 'Sent entries can only be changed in Redmine');
     }
     const write = (session) =>
@@ -700,7 +701,7 @@ export async function writeEntries(
         },
         { session, upsert: true, returnDocument: 'after' },
       );
-    if (fields.sendStartedAt == null) return await write();
+    if (!sending) return await write();
     const finalIds = period.cutAt == null ? [period.clockEventId] : [];
     return await freezeSend(userId, finalIds, stillHeld, write);
   } catch (error) {
@@ -966,7 +967,7 @@ export async function startDaySend(userId, day, entries, now, shown, stillHeld) 
       'This day changed since you opened it. Check the split again, then send.',
     );
   }
-  const eligible = await eligibleTickets(userId, day, entries);
+  const eligible = await eligibleTickets(userId, day, entries, { sending: true });
   const row = {
     userId,
     date: day.date,

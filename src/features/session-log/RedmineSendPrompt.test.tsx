@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimeLogPeriod } from '../../lib/api';
 import { BLOCKED_TEXT } from '../clock/redminePushStrings';
 import { RedmineSendPrompt } from './RedmineSendPrompt';
+import { SendTimeSoFar } from './SendTimeSoFar';
 import { sessionLogText as text } from './sessionLogStrings';
 import { type LogRef, useSessionLog } from './useSessionLog';
 
 const { api, toast, done } = vi.hoisted(() => ({
   api: {
     forPeriod: vi.fn(),
+    sends: vi.fn(),
     forDay: vi.fn(),
     send: vi.fn(),
     sendDay: vi.fn(),
@@ -23,6 +25,7 @@ vi.mock('@mieweb/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@mieweb/ui')>()),
   useToast: () => toast,
 }));
+vi.mock('../../lib/useRedmineStatus', () => ({ useRedmineStatus: () => ({ connected: true }) }));
 vi.mock('./MissedTicketPicker', () => ({ MissedTicketPicker: () => null }));
 
 const day = { date: '2026-12-21' };
@@ -110,6 +113,36 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
+});
+
+describe('Send time so far', () => {
+  it('retries a failed preview of the same cut, but leaves pending and open reviews alone', async () => {
+    api.sends.mockResolvedValue({
+      sends: [{ ...cut, sentAt: 2, minutes: 60, unfinished: true }],
+    });
+    let finish!: (value: TimeLogPeriod) => void;
+    api.forPeriod
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise<TimeLogPeriod>((resolve) => (finish = resolve)));
+    render(<SendTimeSoFar clockEventId={cut.clockEventId} onBreak={false} />);
+    const retry = await screen.findByRole('button', { name: text.retrySendLabel(2) });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(api.forPeriod.mock.calls).toEqual([[cut]]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(api.forPeriod.mock.calls).toEqual([[cut], [cut]]);
+    await act(async () => finish({ ...period(cut), sendStartedAt: 2 }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.change(comment(), { target: { value: 'Finish the review' } });
+    fireEvent.click(retry);
+    expect(comment().value).toBe('Finish the review');
+    expect(api.forPeriod).toHaveBeenCalledTimes(2);
+    expect(api.send).not.toHaveBeenCalled();
+  });
 });
 
 describe('moving time onto an initially empty Redmine issue', () => {

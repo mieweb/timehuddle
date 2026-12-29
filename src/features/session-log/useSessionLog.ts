@@ -101,9 +101,10 @@ export function useSessionLog(ref: LogRef | null) {
   // loading, but a late preview or save must never overwrite a newer read.
   const request = useMemo(() => ({ refKey, reads }), [refKey, reads]);
   const activeRequest = useRef<typeof request | null>(null);
-  const [loaded, setLoaded] = useState<{ request: typeof request; period: TimeLogPeriod } | null>(
-    null,
-  );
+  const [loaded, setLoaded] = useState<{
+    request: typeof request;
+    period: TimeLogPeriod | null;
+  } | null>(null);
   const period = refKey ? (loaded?.period ?? null) : null;
   const [sendCheck, setSendCheck] = useState<'unknown' | 'partial' | null>(null);
   const needsSendCheck = sendCheck != null;
@@ -128,8 +129,8 @@ export function useSessionLog(ref: LogRef | null) {
         setTyped(typedFrom(period.entries));
         setGithubTyped(githubTyped);
       })
-      // No period (another team's session, a cancelled cut): nothing to show.
-      .catch(() => !cancelled && setLoaded(null));
+      // Remember which read failed so a retry can distinguish it from a pending preview.
+      .catch(() => !cancelled && setLoaded({ request, period: null }));
     return () => {
       cancelled = true;
       activeRequest.current = null;
@@ -390,6 +391,7 @@ export function useSessionLog(ref: LogRef | null) {
     total,
     over,
     ready,
+    loadFailed: loaded?.request === request && loaded.period === null,
     blocked,
     entries,
     locked,

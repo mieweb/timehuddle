@@ -11,7 +11,7 @@ import React, { useEffect, useState } from 'react';
 import { timeLogApi, type TimeLogPeriod } from '../../lib/api';
 import { useRedmineStatus } from '../../lib/useRedmineStatus';
 import { RedmineSendPrompt } from './RedmineSendPrompt';
-import { EarlierSends } from './SessionLogParts';
+import { EarlierSends, type RetrySend } from './SessionLogParts';
 import { sessionLogText as text } from './sessionLogStrings';
 import { useSessionLog } from './useSessionLog';
 
@@ -52,6 +52,12 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
     }
   };
 
+  const retry: RetrySend = (send) => {
+    if (starting || log.period) return;
+    if (send.cutAt !== cutAt) setCutAt(send.cutAt);
+    else if (log.loadFailed) log.reload();
+  };
+
   const done = (sent: boolean) => {
     // A new cut closed unsent is dropped; one whose send started stays to retry.
     const started = sends.some((send) => send.cutAt === cutAt);
@@ -80,7 +86,7 @@ export const SendTimeSoFar: React.FC<{ clockEventId: string; onBreak: boolean }>
           </Text>
         )}
       </div>
-      <EarlierSends sends={sends} onRetry={(send) => setCutAt(send.cutAt)} />
+      <EarlierSends sends={sends} onRetry={retry} />
       {cutAt != null && log.period && <RedmineSendPrompt log={log} onDone={done} />}
     </div>
   );

@@ -533,6 +533,31 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     }
   });
 
+  it.each(['period', 'day'])(
+    'leaves a %s editable until the send allocates all available minutes',
+    async (kind) => {
+      const id = await session(at(13, 0), at(14, 0), [
+        ['redmine:923', at(13, 0), at(13, 30)],
+        ['redmine:924', at(13, 30), at(14, 0)],
+      ]);
+      const shown = { clockEventIds: [id], budget: 60 };
+      const attempt = (entries: unknown[]) =>
+        kind === 'day' ? sendDay(date, entries, [], shown) : send(id, entries);
+      const first = { key: 'redmine:923', minutes: 30 };
+      for (const entries of [[], [{ ...first, minutes: 0 }], [first]]) {
+        expect((await attempt(entries)).error).toMatch(/allocate the full time/i);
+      }
+      expect(created).toHaveLength(0);
+      expect(await ledger({})).toHaveLength(0);
+      const preview = kind === 'day' ? await forDay(date) : await forPeriod(id);
+      expect(preview.result.sendStartedAt).toBeNull();
+      expect(preview.result.budget).toBe(60);
+      const sent = await attempt([first, { key: 'redmine:924', minutes: 30 }]);
+      expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+      expect(created).toHaveLength(2);
+    },
+  );
+
   it('refuses to send or change a period again once it went', async () => {
     const id = await session(at(13, 0), at(13, 30), [['redmine:923', at(13, 0), at(13, 30)]]);
     const entries = [{ key: 'redmine:923', minutes: 30, github: [] }];
@@ -1158,13 +1183,20 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
   it('counts a mid-session send on the first open run and only the remainder when it stops', async () => {
     const db = await getDb();
     const start = Date.now() - 30 * MIN;
-    const clockEventId = await session(start, start, [[HUDDLE_TICKET, start, start, date, '1125']]);
+    const local = `huddle:${new ObjectId().toHexString()}`;
+    const clockEventId = await session(start, start, [
+      [HUDDLE_TICKET, start, start, date, '1125'],
+      [local, start, start + 10 * MIN],
+    ]);
     await db
       .collection('clockevents')
       .updateOne({ _id: new ObjectId(clockEventId) }, { $set: { endTime: null } });
     await db
       .collection('timers')
-      .updateOne({ clockEventId }, { $set: { endTime: null, durationSeconds: null } });
+      .updateOne(
+        { clockEventId, redmineIssueId: '1125' },
+        { $set: { endTime: null, durationSeconds: null } },
+      );
 
     const { cutAt } = (await wormhole<{ cutAt: number }>('timeLog.cut', { clockEventId }, jwt))
       .result;
@@ -1173,7 +1205,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       {
         clockEventId,
         cutAt,
-        entries: [{ key: HUDDLE_TICKET, minutes: 20 }],
+        entries: [
+          { key: HUDDLE_TICKET, minutes: 20 },
+          { key: local, minutes: 10 },
+        ],
       },
       jwt,
     );
@@ -1190,7 +1225,10 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
     const endTime = cutAt + 10 * MIN;
     await db
       .collection('timers')
-      .updateOne({ clockEventId }, { $set: { endTime, durationSeconds: covered + 10 * 60 } });
+      .updateOne(
+        { clockEventId, redmineIssueId: '1125' },
+        { $set: { endTime, durationSeconds: covered + 10 * 60 } },
+      );
     await expectLogged('redmine:1125', 30);
     await expectLogged(HUDDLE_TICKET, 30);
   });
