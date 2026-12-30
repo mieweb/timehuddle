@@ -49,9 +49,9 @@ export function linkedIssueIdOf(ticket) {
  * session would count as unsent on the new issue and be sent a second time,
  * and an entry in Redmine can never be withdrawn.
  *
- * A session still running always follows the item: only closed time is ever
- * pushed, so none of it can have been sent, and what it goes on to record
- * belongs to the new ticket.
+ * The caller has already ruled out sessions covered by a time log, including
+ * mid-session sends. The older push dialog can only handle closed sessions,
+ * so a running session that reaches this point follows the item.
  *
  * @param {object} input
  * @param {Array<{_id: unknown, redmineIssueId?: string, date?: string, endTime?: number|null}>} input.sessions

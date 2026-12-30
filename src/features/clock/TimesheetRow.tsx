@@ -23,7 +23,11 @@ import { Badge, Button, cn, TableCell, TableRow, Text, useMediaQuery } from '@mi
 import React, { useEffect, useState } from 'react';
 
 import { formatDate, formatDuration, formatTime } from '../../lib/timeUtils';
-import { type ClockEvent, type ShiftTicketSession } from '../../lib/api';
+import {
+  type ClockEvent,
+  type ShiftTicketAllocation,
+  type ShiftTicketSession,
+} from '../../lib/api';
 import { LinkifiedText } from '../../ui/LinkifiedText';
 import { useRouter } from '../../ui/router';
 import { ticketDetailPath } from '../tickets/sources/types';
@@ -31,6 +35,7 @@ import { receiptLine } from '../timers/redmineReceipt';
 import { RedmineReceiptNote } from '../timers/RedmineReceiptNote';
 import { timeLogText } from '../timers/timeLogStrings';
 import { shiftTicketRows } from './shiftTicketRows';
+import { ticketSourceLabels } from './timesheetSources';
 import {
   roundDurationSecondsForDisplay,
   STICKY_ACTIONS_CELL,
@@ -61,7 +66,7 @@ interface Props {
   /** Shown before "Pending approval" on the session's first row: the walkthrough's Pulse and Upload. */
   pendingAction?: React.ReactNode;
   /** The identifier of a ticket's source (`TH`, `RM0`), shown on its row. */
-  ticketSourceLabel?: (ticket: ShiftTicketSession) => string;
+  ticketSourceLabel?: (ticket: ShiftTicketSession | ShiftTicketAllocation) => string;
   /** Opens the ticket list, as when the sheet is narrowed to some sources. */
   expandTickets?: boolean;
 }
@@ -224,7 +229,7 @@ function splitAtMidnight(rows: TimelineRow[]): TimelineRow[] {
  * the Redmine issue page (which links on to Redmine itself). A real `href`, so
  * Cmd/Ctrl-click and middle-click still open it in a new tab.
  */
-function TicketSessionLink({ ticket }: { ticket: ShiftTicketSession }) {
+function TicketSessionLink({ ticket }: { ticket: ShiftTicketSession | ShiftTicketAllocation }) {
   const { navigate } = useRouter();
   const label = ticket.title ?? `#${ticket.ticketId}`;
   const path = ticketDetailPath({ sourceId: ticket.source, id: ticket.ticketId });
@@ -257,7 +262,7 @@ export const TimesheetRow: React.FC<Props> = ({
 }) => {
   const teamName = teams.find((t) => t.id === session.teamId)?.name ?? session.teamId;
   const timelineRows = splitAtMidnight(buildTimelineRows(session, Date.now()));
-  const ticketRows = shiftTicketRows(session.ticketSessions ?? []);
+  const ticketRows = shiftTicketRows(session.ticketSessions ?? [], session.ticketAllocations);
   const [ticketsOpen, setTicketsOpen] = useState(expandTickets);
   useEffect(() => {
     if (expandTickets) setTicketsOpen(true);
@@ -443,7 +448,7 @@ export const TimesheetRow: React.FC<Props> = ({
             </TableCell>
             <TableCell>
               <Text size="xs" variant="muted">
-                {formatTime(new Date(row.startTime))}
+                {row.startTime == null ? '—' : formatTime(new Date(row.startTime))}
               </Text>
             </TableCell>
             <TableCell>
@@ -453,17 +458,23 @@ export const TimesheetRow: React.FC<Props> = ({
             </TableCell>
             <TableCell className="timesheet-ticket-duration font-mono">
               <Text size="xs" variant="muted">
-                {row.endTime === null && row.durationSeconds === 0
-                  ? '—'
-                  : formatDuration(roundDurationSecondsForDisplay(row.durationSeconds))}
+                {row.timerSeconds != null
+                  ? timeLogText.allocated(formatDuration(row.durationSeconds))
+                  : row.endTime === null && row.durationSeconds === 0
+                    ? '—'
+                    : formatDuration(roundDurationSecondsForDisplay(row.durationSeconds))}
               </Text>
+              {row.timerSeconds != null && (
+                <Text size="xs" variant="muted" className="whitespace-nowrap">
+                  {timeLogText.timerReference(formatDuration(row.timerSeconds))}
+                </Text>
+              )}
             </TableCell>
             <TableCell />
             <TableCell>
               <div className="timesheet-ticket-status flex flex-col items-start gap-1">
                 <Badge variant="outline" size="sm" className="font-mono">
-                  {ticketSourceLabel?.(row.ticket) ??
-                    (row.ticket.source === 'redmine' ? 'Redmine' : 'Ticket')}
+                  {ticketSourceLabels(row.ticket, ticketSourceLabel)}
                 </Badge>
                 {row.receipts.map((receipt) => (
                   <RedmineReceiptNote

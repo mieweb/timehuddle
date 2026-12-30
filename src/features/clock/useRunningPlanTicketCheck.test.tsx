@@ -33,7 +33,7 @@ function Harness({
 }) {
   const { confirmClockOut, prompt } = useRunningPlanTicketCheck(
     { teamId: 'team1', plan, setChecked },
-    null,
+    [],
   );
   return (
     <>
@@ -61,7 +61,7 @@ describe('clocking out with a plan ticket running (#887)', () => {
     await waitFor(() =>
       expect(onAnswer).toHaveBeenCalledWith({
         proceed: true,
-        ticket: { ticketId: 't1', checked: true },
+        tickets: [{ ticketId: 't1', checked: true }],
       }),
     );
     expect(setChecked).toHaveBeenCalledWith('a', true);
@@ -76,7 +76,7 @@ describe('clocking out with a plan ticket running (#887)', () => {
     await waitFor(() =>
       expect(onAnswer).toHaveBeenCalledWith({
         proceed: true,
-        ticket: { ticketId: 't1', checked: false },
+        tickets: [{ ticketId: 't1', checked: false }],
       }),
     );
     expect(setChecked).toHaveBeenCalledWith('a', false);

@@ -3,7 +3,7 @@
  * own OAuth token (Connect GitHub in Settings → Sources), so nothing is
  * registered per org. Only GitHub's own server, so no address to configure.
  */
-import { defineSource, hook } from '../core.js';
+import { defineSource, hook, matchIssueUrl } from '../core.js';
 
 export const github = defineSource({
   kind: 'github',
@@ -48,3 +48,11 @@ export const github = defineSource({
     write: hook('githubWrite'),
   },
 });
+
+/** Issues and pull requests share a repository's numbering, regardless of link spelling. */
+export function githubWorkKey(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://github.com/')) return null;
+  const ref = matchIssueUrl(github, url);
+  if (!ref?.container) return null;
+  return `${ref.container.toLowerCase()}#${ref.key.replace(/^0+(?=\d)/, '')}`;
+}

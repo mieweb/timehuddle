@@ -34,27 +34,89 @@ Select the tickets and issues you plan to work on and move them to **My Board**,
 
 ### 5. Track time against a Redmine issue
 
-Start a timer from a board row, a search suggestion, the Work page or the issue's own page. Starts, stops, breaks and multiple sittings are all recorded in TimeHuddle. Breaks are excluded automatically, because a break closes the running session and resuming opens a new one.
+Start a timer from My Board, a search suggestion, the Work page or the issue’s own page. If you’re clocked out, TimeHuddle offers to clock you in first. You’ll go to the Clock page if your team requires a plan.
 
-**A ticket timer needs an open shift.** If you are clocked out, TimeHuddle asks once, clocks you in (by way of the Clock page when your team requires a plan first) and then starts the timer you asked for. Clocking out, or the 8-hour auto clock-out, stops any running ticket timer, so nothing runs overnight by accident.
+By default, starting another ticket stops the previous timer. If your organization enables **Run several ticket timers at once** under **Team defaults**, they can run together. Taking a break pauses all running timers. Resuming restarts them, and clocking out stops them all. Stopping a ticket timer no longer opens a send prompt.
 
-Your sessions show up on the Work page, nested under the right shift in the Dashboard timesheet, and in the Activity section of the issue's page.
+You can review timer history on the Work page, under the shift in your Dashboard timesheet, and in **Activity** on the issue’s page.
+
+On a TimeHuddle ticket linked to Redmine, **Open linked GitHub work** lists open issues and pull requests mentioned in either description. When you edit a description and save, check that the list shows the updated link. Remove the link and save again to take it off the list, provided the other description doesn’t mention it.
+
+![The saved Redmine description and Open linked GitHub work both show acme/clock#351.](./pr-assets/983/review/links-after-desktop.png)
+
+When you resume several timers, TimeHuddle looks up their GitHub links together. If the trackers take too long, your timers still resume and the Huddle updates can appear without links.
+
+If you use a personal Redmine server, the same issue number can refer to different work on your team’s server. In this example, **TH-501** keeps the link from its own description. The link from personal issue **#4102** appears only on that issue’s update.
+
+![The team ticket lists acme/clock#327. The personal Redmine issue lists demo/flights#351.](./pr-assets/983/review/host-after-desktop.png)
 
 ### 6. Send your time to Redmine
 
-**When a timer ends.** Stop a timer on a Redmine issue, or start another ticket, and TimeHuddle offers to send that issue's unsent time for the day straight away. You can add a sentence about the work, which becomes the entry's comment in Redmine, or send it without one. This works while you're still clocked in, and the next timer is already running while you answer. The activity is chosen for you from the ones the issue's project allows; you can pick another of them, and the list filters as you type. **Send** (or Cmd/Ctrl+Enter) sends it; **Later** (or Esc) sends nothing, and the time waits for the Clock page.
+**At clock-out**, review **Send time to Redmine**. It groups the day’s unsent sessions with Redmine work and combines repeated tickets. If your shift ended automatically while the app was closed, the review opens when you return to Clock and your latest session has time waiting. If several days are waiting, use **Day** to choose one. **Later** closes the prompt without sending. This browser remembers which sessions you’ve already reviewed. Reopen it from **Clock → Send work entries to Redmine**.
 
-**From the Clock page.** Anything not sent that way (a prompt you closed, an entry Redmine refused, a timer that ended because you clocked out or took a break) is on the Clock page. Once you're clocked out with no timer running, press **Send work entries to Redmine**. You get a summary first: one card per issue per day, with the hours, which Redmine activity it will be logged under (changeable per entry), and room for a comment about the work. Press the hours to read them as Redmine stores them. An entry that adds up several timer runs says how many and opens to list each run's time, which is why Sessions can list more rows than the summary. Nothing is sent until you confirm.
+![On returning to Clock, the latest session opens for review with a Later button.](./pr-assets/983/review/return-after-desktop.png)
 
-After each entry is created, TimeHuddle reads it back from Redmine to confirm the hours were stored as sent.
+If the list fails to load, choose **Try again**. If a particular day doesn’t open, select **Send work entries to Redmine** again. TimeHuddle refreshes the list. If you already sent that day from another device, the next available day opens.
 
-- Entries are **created, never edited or deleted** — logged time is permanent, and correcting it is an administrative act in Redmine.
-- **Unsent time from earlier days is included**, so forgetting to send on Monday doesn't lose Monday.
-- Time you track on a day after sending it is offered again on its own, and goes to Redmine as a further entry.
-- **Billable.** Where Redmine has a Billable status on time entries, each card has a Billable dropdown of Redmine's own choices, starting on the newest entry's status: on the same issue, else in the same project, else your own. Redmine lists a field's choices to administrators only, so TimeHuddle reads them when a Redmine administrator's key previews time, and keeps them for everyone on that server. Until then the dropdown offers the statuses on the recent time entries your own key can see; a status you haven't seen used can't be picked. Where no entry anyone can see has one, nothing extra is sent. When Redmine requires a status, Send waits until one is chosen.
-- If Redmine refuses an entry, you're told why in Redmine's own words, and the time stays unsent. **Never send** drops a row you don't want in Redmine; the time stays in TimeHuddle.
-- Time logged in Redmine by hand is never changed or double-counted.
-- **Rounding.** An organization owner can have the time sent to a Redmine server rounded up to 5, 10 or 15 minutes, set beside the server's prefix in Settings → Organization → Ticket IDs. It applies to each issue's total for the day, so several sends never round the same time twice. Any tracked time counts: a few seconds go as the whole step, or as 1 minute on a server sending exact time. The organization is the one of the team whose shift the day's latest session ran in.
+![A warning above Recent sessions offers Try again.](./pr-assets/983/review/retry-after-desktop.png)
+
+Check the date at the top of the review. In this example, December 28 was sent from a second device, so reopening the review brings up December 27.
+
+![The remaining December 27 review shows two hours waiting for confirmation.](./pr-assets/983/review/stale-after-mobile.png)
+
+**During a shift**, choose **Send time so far** on the Clock page. You can review time up to that moment while the clock and ticket timers continue. **Later** drops that draft and leaves the time available. After a successful send, you’ll see the amount and time under the button.
+
+![The Clock page shows 1 hour 15 minutes sent to Redmine beneath Send time so far.](./pr-assets/981/clock-sent-so-far.png)
+
+If the review fails to load, choose **Try again**. TimeHuddle keeps the original cutoff. For example, retrying at 11:15 AM still opens the review through 11 AM. The next 15 minutes remain available for a later review. **Later** dismisses the new draft without sending anything.
+
+![A warning identifies the 11 AM cutoff and offers Later and Try again.](./pr-assets/983/review/newcut-after-mobile.png)
+
+![After retrying, the review still covers the two hours from 9 AM to 11 AM.](./pr-assets/983/review/newcut-recovered-desktop.png)
+
+If only some entries went through, choose **Send again** beside that attempt. If the review doesn’t open, check your connection and choose **Try again**. Opening the review sends no time.
+
+![The Clock page offers Send again beside the unfinished 11 AM send.](./pr-assets/983/review/cut-retry-mobile.png)
+
+Check which entries are marked **Sent**. Confirm the remaining entries or choose **Later** to leave them for another attempt.
+
+![The review marks issue 4101 as Sent and offers to send only the hour for issue 4102.](./pr-assets/983/review/cut-after-desktop.png)
+
+**Before sending**, [check the split and add any missed tickets](./time-allocation.md). Review each issue, the hours, the project’s allowed **Activity**, and the **Comment**. If you assign minutes under **Linked GitHub work**, they count toward that issue’s share and fill in its comment unless you write your own. A ticket without a Redmine issue keeps its share in TimeHuddle.
+
+If you changed a ticket’s Redmine link during the shift, expand **Linked GitHub work** under each issue. Links from the TimeHuddle description can appear on both. Each issue also shows links from its own Redmine description. Check the suggested comments before you send.
+
+![Issue 4101 shows GitHub pull request 327 and issue 4102 shows pull request 351. Each comment names its own pull request.](./pr-assets/983/review/issue-after-desktop.png)
+
+GitHub can show the same pull request under an issue link and a pull request link. Within one Redmine issue, TimeHuddle combines the minutes saved under both links. Here the earlier entries of 20 and 10 minutes appear as a single **0:30**. You can edit that amount before sending.
+
+![One field and one suggested comment show 30 minutes for acme/clock#327.](./pr-assets/983/review/alias-after-desktop.png)
+
+When a ticket spans midnight, each entry’s generated comment shows only that date’s GitHub minutes. For example, two hours on one pull request split evenly across midnight appear as **1:00** on each date. If you type your own comment, TimeHuddle uses it on every date. Clear the field to send without a comment.
+
+If Redmine can’t load an issue or its project has no activity available, you can’t send minutes for that issue. Check that you have access and that the project allows time entries. Choose **Later** to close the review without sending. Leave the issue at zero only if that matches the work you did.
+
+![The 30-minute issue is unavailable, so Send is disabled and the shares are still editable.](./pr-assets/983/review/missing-after-desktop.png)
+
+- **Billable.** Choose a status when required. TimeHuddle uses the most recent status it can find on the issue, in the project or on your own entries as a starting point. Redmine exposes the full list of choices only to administrators. Until an administrator previews time, choices may be limited to values visible on recent entries.
+- **Rounding.** Organization owners can set a 5-, 10- or 15-minute step for each server under **Settings → Organization → Ticket IDs**. TimeHuddle rounds each session’s worked total up to that step, subtracts prior sends, then adds the remaining amounts for the day. For example, three consecutive 7-minute tickets in one 21-minute session give you 30 minutes to divide at a 15-minute step.
+- **Confirmation.** Choose **Send** or press Cmd/Ctrl+Enter. The first attempt locks the split. TimeHuddle creates entries and reads them back to check the hours. If Redmine rejects one, review the message and retry that entry. Corrections to submitted entries must be made in Redmine.
+
+If the connection drops, TimeHuddle checks whether the send started. Choose **Check send status** if it still can’t tell. This check sends no time. If the send never started, you can keep editing. If only some entries went through, the original amounts and saved GitHub links stay in place for the retry. **Finish send** closes a log that already has all its receipts. Check any unconfirmed entries in Redmine. If you switch Redmine servers, reconnect to the original server to finish a partial send. The same issue number can mean different things on different servers.
+
+Before posting each entry, TimeHuddle checks which entries already exist in Redmine. If the reply is lost, the next send looks for a single new match. An entry that was already there never counts as the new submission. If the check is incomplete or the match is ambiguous, that entry waits. Check Redmine before retrying.
+
+When you approve a split locally, TimeHuddle remembers which timers the older dialog already handled. Reconnecting Redmine won’t add those minutes again to the approved split.
+
+![The split is read-only while the result is unknown. Check send status checks for receipts.](./pr-assets/983/review/network-after-desktop.png)
+
+The day picker looks back seven days for completed sessions you haven’t reviewed. A send you already started stays available until you finish it, even after seven days. The older dialog keeps those issues and dates out of its list so you won’t send the same time again. To review older timer history, clock out and stop all timers. Use **Review other entries** if you also have a session waiting, or **Send work entries to Redmine** if you don’t.
+
+![The Clock card offers Review other entries alongside Send work entries to Redmine.](./pr-assets/983/review/panel-after-desktop.png)
+
+The older dialog excludes issues and dates reserved for session review. It rounds each issue’s time separately, so review overlapping time carefully. **Never send** leaves the selected time in TimeHuddle and removes it from the send list.
+
+![The older dialog lists an independent issue with its own activity, comment and Never send action.](./pr-assets/983/review/other-entries-after-desktop.png)
 
 ### 7. Create and update Redmine issues
 
@@ -79,7 +141,7 @@ flowchart TD
     Clock["⏱️ Clock page<br/>clock in, break, clock out"]
     Sessions[("Sessions recorded in TimeHuddle<br/>starts, stops, breaks, several per day")]
     Detail["📄 Issue page in TimeHuddle<br/>status · priority · assignee · description"]
-    Confirm["✅ Send work entries to Redmine<br/>review the summary, then confirm"]
+    Confirm["✅ Send time to Redmine<br/>review shares and confirm"]
     Redmine[("Redmine<br/>issues · Spent time")]
 
     Settings --> Tickets
@@ -91,7 +153,7 @@ flowchart TD
     Board -->|"start / stop"| Sessions
     Search -->|"start"| Sessions
     Detail -->|"start / stop"| Sessions
-    Sessions -->|"unsent time per issue per day"| Confirm
+    Sessions -->|"at clock-out or Send time so far"| Confirm
     Confirm -->|"creates time entries, then reads them back"| Redmine
     Detail -->|"creates and updates issues, as you"| Redmine
 
@@ -104,20 +166,11 @@ flowchart TD
     class Confirm action
 ```
 
-**The rule behind the picture:** TimeHuddle is the record of _how_ time was spent. Redmine's "Spent time" is a one-way summary of it, never an input. Detail — individual sessions, breaks, notes — stays in TimeHuddle; Redmine receives totals per issue per day.
+## How the numbers fit together
 
----
-
-## Two clocks, two numbers
-
-TimeHuddle tracks time in two separate ways, and they are not meant to match:
-
-|                   | What it measures                               | Where you see it                              | Sent to Redmine? |
-| ----------------- | ---------------------------------------------- | --------------------------------------------- | ---------------- |
-| **Shift clock**   | Your working day for a team, minus meal breaks | Clock page, Dashboard timesheet               | **No**           |
-| **Ticket timers** | Time on one ticket or issue, per day           | Work page, ticket pages, Redmine's Spent time | **Yes**          |
-
-You can be clocked in without any ticket timer running, so the shift total is usually larger. Only ticket timers reach Redmine.
+- The **shift clock** determines how much time you have to divide after deductible breaks. Work without a running ticket timer still counts.
+- **Ticket timers** show how long each timer ran. Overlapping timers can add up to more than your shift.
+- Your **confirmed split** determines how much time goes to each Redmine issue. Review it against the work you actually did. The underlying timers and clock history stay in TimeHuddle.
 
 ---
 

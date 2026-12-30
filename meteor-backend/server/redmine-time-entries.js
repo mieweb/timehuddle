@@ -73,6 +73,18 @@ export function owedDaySeconds(seconds, discardedSeconds, step) {
 }
 
 /**
+ * A day's logged time in seconds once session time logs sent part of it (#981):
+ * what those sends logged (`sent`, its raw seconds and logged minutes), plus the
+ * rest of the day as `owedDaySeconds` counts it.
+ */
+export function loggedDaySeconds(seconds, discardedSeconds, step, sent) {
+  if (!sent) return owedDaySeconds(seconds, discardedSeconds, step);
+  return (
+    owedDaySeconds(Math.max(0, seconds - sent.seconds), discardedSeconds, step) + sent.minutes * 60
+  );
+}
+
+/**
  * The hours to send for one unsent total (see `unsentTotals`): its `minutes`,
  * or without them its seconds rounded as they stand.
  */
@@ -131,7 +143,7 @@ export function hoursAgree(sent, stored) {
  * covered is kept with no minutes to send, so they count once the day passes
  * what Redmine holds.
  *
- * @param {Map<string, {seconds: number, discardedSeconds: number, minutes: number}>} ledgerByKey
+ * @param {Map<string, {seconds: number, discardedSeconds: number, minutes: number, sessions?: Map<string, {seconds: number, minutes: number}>}>} ledgerByKey
  *   what has been handled per `ticketId|date` — see `pushLedgerFor`
  * @param {Map<string, number>} [stepByKey] the minutes each ticket-day rounds up to; none is exact
  *
@@ -146,8 +158,15 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
       const key = ticketDayKey(total.ticketId, total.date);
       const held = ledgerByKey.get(key) ?? NOTHING_HANDLED;
       const step = stepByKey.get(key);
+      // Session time logs (#981) logged their part at minutes of their own, so
+      // only the rest of the day is rounded, against the rest of what Redmine holds.
+      const session = sessionsHeld(held.sessions);
       // Discarded time is never owed to Redmine, so it is left out of the target.
-      const owed = owedMinutes(total.seconds, held.discardedSeconds, step);
+      const owed = owedMinutes(
+        Math.max(0, total.seconds - session.seconds),
+        held.discardedSeconds,
+        step,
+      );
       const seconds = Math.max(0, total.seconds - held.seconds);
       // The time worked since the last send. Not owed minutes less what was
       // sent: an earlier entry rounded up would make the new work look shorter.
@@ -157,7 +176,7 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
         date: total.date,
         seconds,
         alreadySentSeconds: held.seconds,
-        minutes: Math.max(0, owed - held.minutes),
+        minutes: Math.max(0, owed - (held.minutes - session.minutes)),
         ...(step ? { rounding: { step, exactMinutes } } : {}),
         runSeconds: unsentRuns(total.runSeconds, seconds),
       };
@@ -166,6 +185,17 @@ export function unsentTotals(totals, ledgerByKey, stepByKey = new Map()) {
 }
 
 const NOTHING_HANDLED = { seconds: 0, discardedSeconds: 0, minutes: 0 };
+
+/** What session time logs hold of a ticket-day, all their tickets together. */
+export function sessionsHeld(sessions) {
+  let seconds = 0;
+  let minutes = 0;
+  for (const sent of sessions?.values() ?? []) {
+    seconds += sent.seconds;
+    minutes += sent.minutes;
+  }
+  return { seconds, minutes };
+}
 
 /**
  * The timer runs that make up a ticket-day's unsent seconds. The ledger holds
@@ -181,18 +211,6 @@ function unsentRuns(runSeconds = [], unsentSeconds) {
   let first = runSeconds.length;
   while (first > 0 && covered < unsentSeconds) covered += runSeconds[--first];
   return covered === unsentSeconds ? runSeconds.slice(first) : [];
-}
-
-/**
- * What one ticket-day has left to send, out of `unsentTotals`' result:
- * `{ ticketId, date, hours }`, or null when it has nothing unsent or only time
- * an earlier entry already covers.
- */
-export function sendableForTicketDay(unsent, ticketId, date) {
-  const key = ticketDayKey(ticketId, date);
-  const total = unsent.find((each) => ticketDayKey(each.ticketId, each.date) === key);
-  const hours = total ? hoursToSend(total) : 0;
-  return isPushable(hours) ? { ticketId: String(ticketId), date, hours } : null;
 }
 
 /**

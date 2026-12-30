@@ -432,6 +432,62 @@ export async function listTimeEntryIssueIds(account, { from, timeoutMs } = {}) {
     .map((entry) => ({ issueId: Number(entry.issue.id), at: entry.spent_on ?? null }));
 }
 
+/** Redmine's largest page, and how many pages a lookup reads before giving up. */
+const TIME_ENTRY_PAGE = 100;
+const TIME_ENTRY_PAGES = 10;
+
+/** An entry with everything a lookup compares: its id, issue, day and hours. */
+const readableTimeEntry = (entry) =>
+  Boolean(entry) &&
+  typeof entry === 'object' &&
+  Number.isSafeInteger(entry.id) &&
+  entry.id > 0 &&
+  entry.issue?.id != null &&
+  typeof entry.spent_on === 'string' &&
+  Number.isFinite(Number(entry.hours));
+
+/**
+ * The caller's own time entries for one issue (Redmine includes its subtasks')
+ * and day, as Redmine stores them. A session send reads them to tell whether an
+ * entry whose answer was lost was created, so it must be every entry, readable.
+ * Throws when Redmine can't be asked, the answer isn't a complete, well-formed
+ * list, or there are more entries than it reads: the caller must never take any
+ * of that for "there are none".
+ */
+export async function listIssueDayTimeEntries(account, { issueId, spentOn }) {
+  const entries = [];
+  let expected;
+  for (let page = 0; page < TIME_ENTRY_PAGES; page++) {
+    const params = new URLSearchParams({
+      issue_id: String(issueId),
+      spent_on: spentOn,
+      user_id: 'me',
+      limit: String(TIME_ENTRY_PAGE),
+      offset: String(entries.length),
+    });
+    const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
+    const rows = data?.time_entries;
+    const total = data?.total_count;
+    expected ??= total;
+    if (
+      !Array.isArray(rows) ||
+      !Number.isInteger(total) ||
+      total !== expected ||
+      entries.length + rows.length > total ||
+      !rows.every(readableTimeEntry)
+    ) {
+      throw new Error('Redmine returned a list of time entries that cannot be read.');
+    }
+    entries.push(...rows);
+    if (entries.length === total) {
+      if (new Set(entries.map((entry) => entry.id)).size !== total) break;
+      return entries;
+    }
+    if (!rows.length) break;
+  }
+  throw new Error('Redmine did not return every time entry.');
+}
+
 /**
  * The Billable field on the newest time entry matching `params` (`issue_id`,
  * `project_id` or `user_id`), or null when every entry of that scope was read

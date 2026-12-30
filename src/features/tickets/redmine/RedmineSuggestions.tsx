@@ -95,12 +95,12 @@ interface RedmineSuggestionsProps {
   baseUrl: string | null;
   /** What the selected org calls its servers, as the table uses: an issue reads `RMX-219`. */
   sourcePrefixes?: readonly SourcePrefix[];
-  /** The Redmine issue a timer is running on, if any. */
-  runningIssueId: number | null;
+  /** The Redmine issues timers are running on. */
+  runningIssueIds: readonly number[];
   /** Start a timer on the issue, or stop it when it is the running one. */
   onToggleTimer: (issue: RedmineIssue) => Promise<TicketTimerOutcome>;
-  /** The key of the ticket a timer is running on, e.g. `huddle:<id>`, if any. */
-  runningTicketKey: string | null;
+  /** The keys of the tickets timers are running on, e.g. `huddle:<id>`. */
+  runningTicketKeys: readonly string[];
   /** Start a timer on a ticket a typed ID found, or stop it when it is the running one. */
   onToggleTicketTimer: (ticket: Ticket) => Promise<TicketTimerOutcome>;
   /** Redmine issue ids on My Board. Off it, starting a timer adds the issue first. */
@@ -180,9 +180,9 @@ export function RedmineSuggestions({
   onQueryChange,
   baseUrl,
   sourcePrefixes = NO_PREFIXES,
-  runningIssueId,
+  runningIssueIds,
   onToggleTimer,
-  runningTicketKey,
+  runningTicketKeys,
   onToggleTicketTimer,
   boardIssueIds,
   boardKnown,
@@ -343,7 +343,7 @@ export function RedmineSuggestions({
         setTimerRowKey(null);
       }
       if (outcome === 'failed' || outcome === 'cancelled' || outcome === 'clock-in') return;
-      // The chip already follows the live timer (`runningIssueId`); refetching
+      // The chip already follows the live timers (`runningIssueIds`); refetching
       // brings the order and the server-side pin up to date as well.
       invalidateSuggestionsCache();
       void loadSuggestions({ force: true });
@@ -687,7 +687,7 @@ export function RedmineSuggestions({
                       team={teamById.get(row.ticket.teamId)}
                       showTeam={row.ticket.teamId !== selectedTeamId}
                       redmineHost={redmineHost}
-                      running={runningTicketKey === ticketKey('huddle', row.ticket.id)}
+                      running={runningTicketKeys.includes(ticketKey('huddle', row.ticket.id))}
                       timerBusy={timerRowKey !== null}
                       timerLoading={timerRowKey === rowKey(row)}
                       onToggleTimer={() => {
@@ -702,7 +702,7 @@ export function RedmineSuggestions({
                       reason={row.issue.pull ? text.pullRequest : null}
                       running={Boolean(
                         ticketHere(row.issue) &&
-                        runningTicketKey === ticketKey('huddle', ticketHere(row.issue)!.id),
+                        runningTicketKeys.includes(ticketKey('huddle', ticketHere(row.issue)!.id)),
                       )}
                       timerBusy={timerRowKey !== null}
                       timerLoading={timerRowKey === rowKey(row)}
@@ -725,10 +725,14 @@ export function RedmineSuggestions({
                       issueRef={issueRef(row.issue.id)}
                       reason={
                         row.section === 'suggested'
-                          ? reasonLabel(row.issue, { runningIssueId })
+                          ? reasonLabel(row.issue, {
+                              runningIssueId: runningIssueIds.includes(row.issue.id)
+                                ? row.issue.id
+                                : null,
+                            })
                           : null
                       }
-                      running={row.issue.id === runningIssueId}
+                      running={runningIssueIds.includes(row.issue.id)}
                       timerBusy={timerRowKey !== null}
                       timerLoading={timerRowKey === rowKey(row)}
                       onBoard={boardIssueIds.has(row.issue.id)}

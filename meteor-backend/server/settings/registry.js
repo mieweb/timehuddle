@@ -27,6 +27,13 @@ export const SETTINGS = {
     levels: ['enterprise', 'org', 'team'],
     personalExempt: false,
   },
+  // #981: several ticket timers may run at once. Off, starting one stops the other.
+  parallelTimers: {
+    type: 'boolean',
+    default: false,
+    levels: ['org'],
+    personalExempt: false,
+  },
   allowAutoJoin: {
     type: 'boolean',
     default: true,

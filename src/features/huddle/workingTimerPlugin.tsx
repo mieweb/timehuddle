@@ -43,6 +43,8 @@ function textOf(node: HastNode | undefined): string {
   return (node.children ?? []).map(textOf).join('');
 }
 
+const isAppPath = (href: unknown) => typeof href === 'string' && href.startsWith('/');
+
 /** `plugin` with a stint's time beside the ticket link of a post that started a timer. */
 export function withWorkingTimer(plugin: SuperChatRenderPlugin): SuperChatRenderPlugin {
   const found = plugin.components?.a;
@@ -54,7 +56,8 @@ export function withWorkingTimer(plugin: SuperChatRenderPlugin): SuperChatRender
     const { messageId } = useTextRenderContext();
     const link = <Link {...props} />;
     const timer = timers.get(messageId);
-    if (!timer) return link;
+    // Only the ticket's own link, a path in the app: not the GitHub work listed under it.
+    if (!timer || !isAppPath(props.href)) return link;
     const running = timer.endTime === null;
     const priorMs = (timer.priorSeconds ?? 0) * 1000;
     const title = textOf(props.node as HastNode | undefined);

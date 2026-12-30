@@ -10,10 +10,8 @@
  * - Clocked in: the timer starts, and a toast confirms it, with a way to open
  *   the update the start posted to Huddle (#681).
  * - Leaving a ticket after under two minutes (a switch, or a stop) first asks
- *   whether to keep that ticket's update in Huddle or discard it.
- * - Leaving a Redmine issue with time to send then asks for a comment and sends
- *   it (`RedmineSendPrompt`, #688). That comes after the stop or the switch and
- *   never holds it up.
+ *   whether to keep that ticket's update in Huddle or discard it. With the
+ *   org's parallel timers on (#981) starting one stops nothing, so only a stop asks.
  * - Clocked out: one "Clock In Required" prompt, owned here. **Clock In Now**
  *   clocks in, then starts the timer.
  * - Clocked out on a plan-required team: the prompt sends the user to the Clock
@@ -37,11 +35,15 @@ import {
 import { AppModal } from '@ui/AppModal';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
-import { timerApi, type TimerUpdateRef, type UnsentRedmineTime } from '../../lib/api';
+import { timerApi, type TimerUpdateRef } from '../../lib/api';
 import { requestHuddleRefresh } from '../../lib/huddleRefresh';
 import { useTeam } from '../../lib/TeamContext';
 import { useClockToggle } from '../../lib/useClockToggle';
-import { useRunningTicket, type RunningTicket } from '../../lib/useRunningTicket';
+import {
+  useRunningTickets,
+  type RunningTicket,
+  type RunningTimers,
+} from '../../lib/useRunningTickets';
 import { useRouter } from '../../ui/router';
 import { invalidateRedmineCache } from '../tickets/sources';
 import {
@@ -53,7 +55,6 @@ import {
   type TimerTicket,
 } from '../tickets/startTicketTimer';
 
-import { RedmineSendPrompt } from './RedmineSendPrompt';
 import { ticketTimerText as text, timerLabel } from './ticketTimerStrings';
 
 /** What to start. `label` names the ticket in messages; see `timerLabel`. */
@@ -131,9 +132,6 @@ interface ShortStintQuestion {
 
 const isShortStint = (running: RunningTicket) => Date.now() - running.startTime < SHORT_STINT_MS;
 
-const sameTicketDay = (a: UnsentRedmineTime, b: UnsentRedmineTime) =>
-  a.ticketId === b.ticketId && a.date === b.date;
-
 function refreshTimerViews() {
   window.dispatchEvent(new CustomEvent('tickets:refetch'));
   window.dispatchEvent(new CustomEvent('work:refetch'));
@@ -146,7 +144,7 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const { pathname, navigate } = useRouter();
   const { memberTeamId, activeClockEvent } = useTeam();
   const { isClockedIn, clockIn, clockInLoading, planGate } = useClockToggle();
-  const runningTicket = useRunningTicket(isClockedIn);
+  const runningTimers = useRunningTickets(isClockedIn);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // One start or stop at a time, app-wide. The state above lands a render late,
@@ -173,24 +171,9 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [promptError, setPromptError] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingTicketStart | null>(null);
   const [stintQuestion, setStintQuestion] = useState<ShortStintQuestion | null>(null);
-  // Redmine time waiting for its comment prompt, one prompt at a time. A second
-  // ticket left while the first prompt is open waits behind it.
-  const [sendQueue, setSendQueue] = useState<UnsentRedmineTime[]>([]);
-
-  /** Ask for a comment on what a closed session left to send to Redmine, if anything. */
-  const offerRedmineSend = useCallback((unsent: UnsentRedmineTime | null | undefined) => {
-    if (!unsent) return;
-    // The same issue-day again carries its newer total; it is still one prompt.
-    setSendQueue((queue) =>
-      queue.some((waiting) => sameTicketDay(waiting, unsent))
-        ? queue.map((waiting) => (sameTicketDay(waiting, unsent) ? unsent : waiting))
-        : [...queue, unsent],
-    );
-  }, []);
-
   // Read inside the callbacks below without re-creating them on every change.
-  const runningRef = useRef<RunningTicket | null>(runningTicket);
-  runningRef.current = runningTicket;
+  const runningRef = useRef<RunningTimers>(runningTimers);
+  runningRef.current = runningTimers;
   const pendingRef = useRef<PendingTicketStart | null>(null);
 
   const setPendingStart = useCallback((next: PendingTicketStart | null) => {
@@ -228,8 +211,9 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const runStart = useCallback(
     async (request: TicketStartRequest): Promise<TicketTimerOutcome> => {
       const key = requestKey(request);
-      // Starting one timer stops any other (`closeRunningSession`).
-      const running = runningRef.current;
+      // Without parallel timers, starting one stops the other (`startTimer`).
+      const { tickets, parallel } = runningRef.current;
+      const running = parallel ? undefined : tickets[0];
       // The session the question was about, so that one's update is discarded
       // and no other, whatever is running by the time the start lands.
       let discardSessionId: string | undefined;
@@ -242,10 +226,9 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return exclusive(key, async () => {
         let outcome: TicketTimerOutcome;
         let update: TimerUpdateRef | null | undefined;
-        let unsentRedmine: UnsentRedmineTime | null | undefined;
         try {
           if (request.kind === 'ticket') {
-            ({ outcome, update, unsentRedmine } = await startTicketTimer(request.ticket, {
+            ({ outcome, update } = await startTicketTimer(request.ticket, {
               ...request,
               teamId: memberTeamId,
               discardSessionId,
@@ -256,7 +239,6 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
           } else {
             const started = await timerApi.startSession(request.entryId, discardSessionId);
             update = started?.update;
-            unsentRedmine = started?.unsentRedmine;
             outcome = 'started';
           }
         } catch (err) {
@@ -269,11 +251,10 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
         toastTimerOutcome(toast, outcome, request.label, viewPostAction(update));
         refreshTimerViews();
-        offerRedmineSend(unsentRedmine);
         return outcome;
       });
     },
-    [toast, exclusive, askShortStint, viewPostAction, offerRedmineSend, memberTeamId],
+    [toast, exclusive, askShortStint, viewPostAction, memberTeamId],
   );
 
   const start = useCallback(
@@ -290,9 +271,9 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const stop = useCallback(
     async ({ sessionId, ticketKey, label }: TicketStopRequest): Promise<TicketTimerOutcome> => {
-      const running = runningRef.current;
+      const running = runningRef.current.tickets.find((ticket) => ticket.sessionId === sessionId);
       let discardUpdate = false;
-      if (running?.sessionId === sessionId && isShortStint(running)) {
+      if (running && isShortStint(running)) {
         const discard = await askShortStint('stop', running);
         if (discard === null) return 'cancelled';
         discardUpdate = discard;
@@ -308,11 +289,10 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
         toastTimerOutcome(toast, 'stopped', label, viewPostAction(stopped?.update));
         refreshTimerViews();
-        offerRedmineSend(stopped?.unsentRedmine);
         return 'stopped';
       });
     },
-    [toast, exclusive, askShortStint, viewPostAction, offerRedmineSend],
+    [toast, exclusive, askShortStint, viewPostAction],
   );
 
   const closePrompt = () => {
@@ -481,14 +461,6 @@ export const TicketStartProvider: React.FC<{ children: React.ReactNode }> = ({ c
           </ButtonGroup>
         </ModalFooter>
       </AppModal>
-
-      {sendQueue[0] && (
-        <RedmineSendPrompt
-          key={`${sendQueue[0].ticketId}|${sendQueue[0].date}`}
-          time={sendQueue[0]}
-          onDone={() => setSendQueue((queue) => queue.slice(1))}
-        />
-      )}
     </TicketStartContext.Provider>
   );
 };

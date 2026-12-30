@@ -16,6 +16,8 @@ export const ticketLinkText = {
   saving: 'Saving…',
   cancel: 'Cancel',
   redmine: 'Redmine',
+  /** The open GitHub pull requests and issues linked in the ticket's descriptions (#981). */
+  linkedGithubWork: 'Open linked GitHub work',
   github: 'GitHub',
   /** For a link to anywhere else: the badge shows the site it points at. */
   linkSource: (host: string) => host,

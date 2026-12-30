@@ -10,6 +10,8 @@
  *   redmineTimeEntryId  the remote entry's id
  *   syncedSeconds       the raw seconds this entry covered — what later pushes
  *                       subtract to find the unsent remainder
+ *   coverage            optional [{date, seconds}] for an overnight entry whose
+ *                       original work-item dates differ from its spent_on date
  *   syncedHours         the rounded hours actually sent
  *   lastAttemptAt       when it was pushed
  *   failureReason       set if the read-back disagreed ('hours-mismatch') or could not be made ('unconfirmed'),
@@ -19,6 +21,17 @@
  *                       dialog). `syncedSeconds` is the time discarded, which
  *                       counts as handled so it is never offered again; no
  *                       entry exists in Redmine.
+ *   timeLogId           set when the entry was sent from a session's time log
+ *                       (#981): the `timelogs` row it came from (hex id), and `ticketKey`
+ *                       the ticket (`source:ticketId`) it was sent for. Its
+ *                       `syncedSeconds` are that ticket's timer seconds in the
+ *                       period, so every reader of the ledger counts them as sent.
+ *   coveredAt           instead of `redmineTimeEntryId`, on a session ticket's
+ *                       time its log gave no minutes (a zero share, or a day of
+ *                       it that rounds to none): handled, with no entry and no
+ *                       hours, so the push dialog never offers it again.
+ *   coveredByEntryId    the same, written by earlier builds for a session's
+ *                       time on another day; still read, no longer written.
  *
  * **Why one row per entry, not per ticket-day.** Entries are create-only, so
  * with one entry per ticket-day any work done after a mid-day push could never
@@ -29,9 +42,12 @@
  * either would resend time already in Redmine. Titles and urls stay out.
  */
 import { Meteor } from 'meteor/meteor';
+import { ObjectId } from 'mongodb';
 
-import { RedmineTimeSyncs } from './collections';
+import { RedmineTimeSyncs, isObjectIdHex, rawDb } from './collections';
+import { normalizeSource, refKey } from './ticket-refs';
 import { ticketDayKey } from './redmine-net-hours';
+import { openCutCoverage, splitByDays } from './time-log-core';
 import { redmineClosedSecondsUntil } from './timer-core';
 
 Meteor.startup(async () => {
@@ -88,13 +104,63 @@ async function backfillSyncedSeconds() {
 }
 
 /**
+ * Every consumer compares coverage with closed runs. A cut may already have
+ * sent time on a timer that is still running, even on the same issue as a
+ * closed run. Reconstruct only those open portions from their shift's cuts.
+ */
+async function runningCoverage(userId) {
+  const db = rawDb();
+  const timers = await db
+    .collection('timers')
+    .find(
+      { userId, endTime: null, clockEventId: { $ne: null } },
+      {
+        projection: {
+          clockEventId: 1,
+          workItemId: 1,
+          startTime: 1,
+          redmineIssueId: 1,
+          date: 1,
+          tz: 1,
+        },
+      },
+    )
+    .toArray();
+  if (!timers.length) return null;
+  const shifts = [...new Set(timers.map((timer) => timer.clockEventId))];
+  const cuts = await db
+    .collection('timelogs')
+    .find(
+      { userId, clockEventId: { $in: shifts }, cutAt: { $ne: null }, sendStartedAt: { $ne: null } },
+      { projection: { clockEventId: 1, cutAt: 1 } },
+    )
+    .sort({ cutAt: 1 })
+    .toArray();
+  if (!cuts.length) return null;
+  const ids = timers
+    .map((timer) => timer.workItemId)
+    .filter(isObjectIdHex)
+    .map((id) => new ObjectId(id));
+  const items = await db
+    .collection('workitems')
+    .find({ userId, _id: { $in: ids } }, { projection: { source: 1, ticketId: 1 } })
+    .toArray();
+  const keys = new Map(
+    items.map((item) => [String(item._id), refKey(normalizeSource(item.source), item.ticketId)]),
+  );
+  return openCutCoverage(timers, cuts, (timer) => keys.get(timer.workItemId));
+}
+
+/**
  * What has already been handled per ticket-day, for one user: the raw seconds
  * covered (sent or discarded), how many of those were discarded, and the whole
- * minutes Redmine holds from the entries sent.
+ * minutes Redmine holds from the entries sent. `sessions` is the part sent from
+ * session time logs (#981), by the ticket it was logged on (`ticketKey`): its
+ * raw seconds and the minutes it logged.
  *
  * `only` narrows it to one ticket-day, `{ ticketId, date }`, as in
  * `redmineTicketDaysFor`.
- * @returns {Promise<Map<string, {seconds: number, discardedSeconds: number, minutes: number}>>}
+ * @returns {Promise<Map<string, {seconds: number, discardedSeconds: number, minutes: number, sessions: Map<string, {seconds: number, minutes: number}>}>>}
  *   keyed by `ticketDayKey`
  */
 export async function pushLedgerFor(userId, only) {
@@ -102,21 +168,69 @@ export async function pushLedgerFor(userId, only) {
   const rows = await RedmineTimeSyncs.find(
     {
       userId,
-      ...(only ? { ticketId: String(only.ticketId), date: only.date } : {}),
-      $or: [{ redmineTimeEntryId: { $type: 'number' } }, { discardedAt: { $type: 'date' } }],
+      ...(only
+        ? {
+            ticketId: String(only.ticketId),
+            $and: [{ $or: [{ date: only.date }, { 'coverage.date': only.date }] }],
+          }
+        : {}),
+      $or: [
+        { redmineTimeEntryId: { $type: 'number' } },
+        { discardedAt: { $type: 'date' } },
+        { coveredAt: { $type: 'date' } },
+        { coveredByEntryId: { $type: 'number' } },
+      ],
     },
-    { fields: { ticketId: 1, date: 1, syncedSeconds: 1, syncedHours: 1, redmineTimeEntryId: 1 } },
+    {
+      fields: {
+        ticketId: 1,
+        date: 1,
+        syncedSeconds: 1,
+        syncedHours: 1,
+        coverage: 1,
+        redmineTimeEntryId: 1,
+        discardedAt: 1,
+        timeLogId: 1,
+        ticketKey: 1,
+      },
+    },
   ).fetchAsync();
 
+  const running = rows.some((row) => row.timeLogId) ? await runningCoverage(userId) : null;
   const byKey = new Map();
   for (const row of rows) {
-    const key = ticketDayKey(row.ticketId, row.date);
-    const held = byKey.get(key) ?? { seconds: 0, discardedSeconds: 0, minutes: 0 };
-    const seconds = row.syncedSeconds ?? 0;
-    held.seconds += seconds;
-    if (row.redmineTimeEntryId == null) held.discardedSeconds += seconds;
-    else held.minutes += Math.round((row.syncedHours ?? seconds / 3600) * 60);
-    byKey.set(key, held);
+    // Keep receipts on the actual Redmine date. The older push dialog and
+    // ticket totals subtract seconds under the original work-item dates.
+    const total = row.syncedSeconds ?? 0;
+    const sentMinutes =
+      row.redmineTimeEntryId != null ? Math.round((row.syncedHours ?? total / 3600) * 60) : 0;
+    const coverage = row.coverage ?? [{ date: row.date, seconds: total }];
+    const parts = row.coverage ? splitByDays(sentMinutes, coverage) : [sentMinutes];
+    for (const [i, { date, seconds: covered }] of coverage.entries()) {
+      if (only && date !== only.date) continue;
+      // Keep every approved minute, but deduct raw seconds only after that
+      // particular run is in the closed total. Never change the receipt.
+      const seconds = Math.max(0, covered - (running?.(row, date) ?? 0));
+      const key = ticketDayKey(row.ticketId, date);
+      const held = byKey.get(key) ?? {
+        seconds: 0,
+        discardedSeconds: 0,
+        minutes: 0,
+        sessions: new Map(),
+      };
+      const minutes = parts[i];
+      held.seconds += seconds;
+      held.minutes += minutes;
+      if (row.discardedAt) held.discardedSeconds += seconds;
+      if (row.ticketKey) {
+        const sent = held.sessions.get(row.ticketKey) ?? { seconds: 0, minutes: 0 };
+        held.sessions.set(row.ticketKey, {
+          seconds: sent.seconds + seconds,
+          minutes: sent.minutes + minutes,
+        });
+      }
+      byKey.set(key, held);
+    }
   }
   return byKey;
 }
@@ -139,19 +253,59 @@ export async function pushedEntryIdsFor(userId, ticketId) {
   return new Set(rows.map((row) => row.redmineTimeEntryId));
 }
 
-/** Record an entry Redmine has just created. */
-export function recordEntry(userId, ticketId, date, { redmineTimeEntryId, seconds, hours }) {
-  return RedmineTimeSyncs.insertAsync({
+/**
+ * Record an entry Redmine has just created. A session send (#981) adds its
+ * `timeLogId` and `ticketKey`.
+ */
+export async function recordEntry(
+  userId,
+  ticketId,
+  date,
+  { redmineTimeEntryId, seconds, hours, timeLogId, ticketKey, coverage },
+) {
+  await RedmineTimeSyncs.insertAsync({
     userId,
     ticketId,
     date,
     source: 'redmine',
     redmineTimeEntryId,
     syncedSeconds: seconds,
+    ...(coverage && { coverage }),
     syncedHours: hours,
     lastAttemptAt: new Date(),
     failureReason: null,
+    ...(timeLogId ? { timeLogId, ticketKey } : {}),
   });
+}
+
+/**
+ * Record a session ticket-day its log (#981) gave no minutes as handled: its
+ * `seconds` count as covered, with no entry in Redmine.
+ */
+export function recordCovered(
+  userId,
+  ticketId,
+  date,
+  { seconds, timeLogId, ticketKey, at, coverage, session },
+) {
+  const row = {
+    userId,
+    ticketId,
+    date,
+    source: 'redmine',
+    redmineTimeEntryId: null,
+    coveredAt: at,
+    ...(coverage && { coverage }),
+    syncedSeconds: seconds,
+    syncedHours: 0,
+    lastAttemptAt: null,
+    failureReason: null,
+    timeLogId,
+    ticketKey,
+  };
+  return session
+    ? RedmineTimeSyncs.rawCollection().insertOne(row, { session })
+    : RedmineTimeSyncs.insertAsync(row);
 }
 
 /**

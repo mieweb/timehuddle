@@ -76,12 +76,19 @@ async function refreshedToken(userId) {
   return answer.access_token;
 }
 
-/** One request to GitHub's API with `token`; the answer is read by `readGithubAnswer`. */
-export async function sendToGithub(path, token, { method = 'GET', body } = {}) {
+/**
+ * One request to GitHub's API with `token`, or with none for public data; the
+ * answer is read by `readGithubAnswer`.
+ */
+export async function sendToGithub(
+  path,
+  token,
+  { method = 'GET', body, timeoutMs = REQUEST_MS } = {},
+) {
   return fetch(`${githubApiUrl()}${path}`, {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       Accept: 'application/vnd.github+json',
       'User-Agent': 'TimeHuddle',
       'X-GitHub-Api-Version': '2022-11-28',
@@ -89,7 +96,7 @@ export async function sendToGithub(path, token, { method = 'GET', body } = {}) {
     },
     // Never followed: a renamed or moved repo answers 301, read as a refusal.
     redirect: 'manual',
-    signal: AbortSignal.timeout(REQUEST_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
 }

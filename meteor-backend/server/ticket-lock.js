@@ -23,7 +23,7 @@ import { HUDDLE, sourceSelector } from './ticket-refs';
  * is still open.
  *
  * Looked up from the running timers of the tickets' team members, never from
- * the tickets' work items: a person has at most one running timer, so the cost
+ * the tickets' work items: a person has only a few running timers, so the cost
  * follows the size of the team, not the age of the ticket. One pass answers
  * for any number of tickets.
  *

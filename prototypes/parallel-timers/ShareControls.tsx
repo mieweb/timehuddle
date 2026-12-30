@@ -1,0 +1,208 @@
+/** The pieces of a time log shared by the Redmine modal and the GitHub card. */
+import {
+  Accordion,
+  Alert,
+  AlertDescription,
+  Input,
+  Progress,
+  Slider,
+  Text,
+  Tooltip,
+} from '@mieweb/ui';
+import { CircleDot, GitPullRequest } from 'lucide-react';
+import React from 'react';
+
+import { longLabel, shortLabel, type GithubItem } from './model';
+import { fmt, text } from './strings';
+import type { TimeLogRow, TimeLogState } from './useTimeLog';
+
+export const GithubIcon: React.FC<{ item: GithubItem; className?: string }> = ({
+  item,
+  className = 'h-3.5 w-3.5',
+}) =>
+  item.isPR ? (
+    <GitPullRequest className={`${className} text-purple-400`} role="img" aria-label={text.pr} />
+  ) : (
+    <CircleDot className={`${className} text-green-400`} role="img" aria-label={text.issue} />
+  );
+
+/** Earlier sends, "nothing left", the logged progress and the split bar. */
+export const LogSummary: React.FC<{ log: TimeLogState }> = ({ log }) => (
+  <div className="time-log-summary flex flex-col gap-3">
+    {log.earlier.length > 0 && (
+      <ul className="time-log-earlier-sends flex flex-col gap-1">
+        {log.earlier.map((c) => (
+          <li key={c.id}>
+            <Text variant="muted" size="sm" className="tabular-nums">
+              {text.earlierSend(
+                Object.values(c.entries).reduce((a, m) => a + m, 0),
+                fmt.clock(c.sentAt),
+              )}
+            </Text>
+          </li>
+        ))}
+      </ul>
+    )}
+    {log.budget === 0 && (
+      <Alert variant="default">
+        <AlertDescription>{text.nothingLeft}</AlertDescription>
+      </Alert>
+    )}
+    <Progress
+      value={Math.min(log.total, log.budget)}
+      max={Math.max(log.budget, 1)}
+      label={text.logged(log.total, log.budget)}
+      valueText={text.logged(log.total, log.budget)}
+      variant={log.over > 0 ? 'danger' : 'default'}
+    />
+    <SplitBar log={log} />
+    {!log.locked && log.rows.length > 1 && (
+      <Text variant="muted" size="xs">
+        {text.sliderHint}
+      </Text>
+    )}
+  </div>
+);
+
+/** The split at a glance: neutral segments; hover or focus one for its ticket and share. */
+const SplitBar: React.FC<{ log: TimeLogState }> = ({ log }) => (
+  <div
+    className="time-log-split flex h-7 rounded-md bg-muted"
+    role="group"
+    aria-label={text.splitBarLabel}
+  >
+    {log.rows.map((r) => {
+      const description = text.segment(longLabel(r.ticket), r.percent, r.minutes);
+      return (
+        // The width is on this box; Tooltip's own wrapper is stretched to fill it.
+        <div
+          key={r.key}
+          className="time-log-segment-slot h-full min-w-0 overflow-visible first:[&_[role=img]]:rounded-s-md last:[&_[role=img]]:rounded-e-md [&>div]:h-full [&>div]:w-full"
+          style={{
+            width: `${Math.min(100, (r.minutes / Math.max(log.total, log.budget, 1)) * 100)}%`,
+          }}
+        >
+          <Tooltip content={description} placement="top">
+            <div
+              tabIndex={0}
+              role="img"
+              aria-label={description}
+              className="time-log-segment flex h-full w-full items-center justify-center overflow-hidden border-e-2 border-card bg-muted-foreground/25 px-1 outline-none hover:bg-muted-foreground/40 focus-visible:ring-2 focus-visible:ring-foreground"
+            >
+              {/* The ticket's name, where it fits; the tooltip has it all. */}
+              <span aria-hidden className="truncate text-xs font-medium">
+                {shortLabel(r.ticket)} · {r.percent}%
+              </span>
+            </div>
+          </Tooltip>
+        </div>
+      );
+    })}
+  </div>
+);
+
+/** A ticket's share: its slider, its percent and its typed time. */
+export const ShareControls: React.FC<{ log: TimeLogState; row: TimeLogRow }> = ({ log, row }) => (
+  <div className="time-log-share flex items-center gap-3">
+    <Slider
+      className="min-w-0 flex-1"
+      size="sm"
+      min={0}
+      max={Math.max(log.budget, 1)}
+      step={5}
+      value={Math.min(row.minutes, log.budget)}
+      disabled={log.locked || log.rows.length < 2}
+      onValueChange={(v) => log.slide(row.index, v)}
+      aria-label={text.shareFor(longLabel(row.ticket))}
+    />
+    <Text size="sm" variant="muted" className="w-10 shrink-0 text-end tabular-nums">
+      {row.percent}%
+    </Text>
+    <div className="w-24 shrink-0">
+      <Input
+        label={text.timeFor(longLabel(row.ticket))}
+        hideLabel
+        size="sm"
+        value={row.typed}
+        disabled={log.locked}
+        error={row.invalid ? text.badTime : undefined}
+        onChange={(e) => {
+          const v = e.target.value;
+          log.edit((d) => void (d.entries[row.key] = v));
+        }}
+        onBlur={(e) => log.commitTyped(row.index, e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && log.commitTyped(row.index, e.currentTarget.value)}
+        className="text-end tabular-nums"
+      />
+    </div>
+  </div>
+);
+
+/**
+ * A Redmine ticket's linked GitHub PRs and issues, in a dropdown closed by
+ * default: open it to split the ticket's time across them.
+ */
+export const GithubDropdown: React.FC<{ log: TimeLogState; row: TimeLogRow }> = ({ log, row }) =>
+  row.github.length === 0 ? null : (
+    <Accordion
+      className="time-log-github-dropdown"
+      headingLevel="h4"
+      items={[
+        {
+          id: `github-${row.key}`,
+          title: (
+            <Text as="span" size="xs" variant={row.githubOver ? 'destructive' : 'muted'}>
+              {text.linkedGithub(row.github.length, row.githubSum, row.minutes)}
+            </Text>
+          ),
+          content: (
+            <div className="time-log-github-items flex flex-col gap-2">
+              {row.github.map((g) => (
+                <div key={g.item.url} className="time-log-github-item flex items-center gap-2">
+                  <GithubIcon item={g.item} />
+                  <a
+                    href={g.item.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-w-0 flex-1 truncate text-sm text-primary hover:underline"
+                  >
+                    {g.item.label}
+                  </a>
+                  <div className="w-24 shrink-0">
+                    <Input
+                      label={text.timeForGithub(g.item.label, shortLabel(row.ticket))}
+                      hideLabel
+                      size="sm"
+                      placeholder="0:00"
+                      value={g.typed}
+                      disabled={log.locked}
+                      error={g.invalid ? text.badTime : undefined}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        log.edit((d) => {
+                          d.github[row.key] = { ...d.github[row.key], [g.item.url]: v };
+                        });
+                      }}
+                      className="text-end tabular-nums"
+                    />
+                  </div>
+                </div>
+              ))}
+              {row.githubOver && (
+                <Text size="sm" variant="destructive" role="alert">
+                  {text.githubOver}
+                </Text>
+              )}
+            </div>
+          ),
+        },
+      ]}
+    />
+  );
+
+export const OverAlert: React.FC<{ log: TimeLogState }> = ({ log }) =>
+  log.over > 0 ? (
+    <Alert variant="danger" role="alert">
+      <AlertDescription>{text.overSession(log.over)}</AlertDescription>
+    </Alert>
+  ) : null;

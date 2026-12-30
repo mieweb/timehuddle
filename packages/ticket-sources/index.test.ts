@@ -5,6 +5,7 @@ import {
   SOURCES,
   defineSource,
   github,
+  githubWorkKey,
   hook,
   isHook,
   matchIssueUrl,
@@ -14,6 +15,14 @@ import {
 } from './index.js';
 
 const minimal = { kind: 'demo', label: 'Demo', id: { show: '{prefix}-{key}' } };
+
+it('identifies GitHub work by repository and number across issue and pull request links', () => {
+  expect(githubWorkKey('https://github.com/Org/Repo/pull/7/files')).toBe('org/repo#7');
+  expect(githubWorkKey('https://github.com/org/repo/issues/007#comment')).toBe('org/repo#7');
+  expect(githubWorkKey('https://github.com/other/repo/issues/7')).toBe('other/repo#7');
+  expect(githubWorkKey('https://example.org/org/repo/issues/7')).toBeNull();
+  expect(githubWorkKey('https://github.com/org/repo')).toBeNull();
+});
 
 describe('the three definitions', () => {
   it.each(Object.entries(SOURCES))('%s describes only fields of the ticket record', (_, source) => {

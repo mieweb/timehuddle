@@ -54,6 +54,21 @@ export function timerUpdateText(action, label) {
   return `*${WORDING[action](ticketLink(label))}*`;
 }
 
+/** The updates that open a stint, and so name the ticket's open GitHub work. */
+export const OPENS_STINT = new Set([TimerUpdate.STARTED, TimerUpdate.SWITCHED, TimerUpdate.RESUMED]);
+
+/**
+ * The line under a "Working on …" update naming the ticket's open linked
+ * GitHub work, or '' for none (#981):
+ * "Linked GitHub: [mieweb/timehuddle#981](…) · [mieweb/timehuddle#983](…)".
+ * @param {{ url: string, label: string }[]} items
+ */
+export function linkedGithubText(items) {
+  if (!items?.length) return '';
+  const links = items.map((item) => `[${escapeMarkdown(item.label)}](${item.url})`).join(' · ');
+  return `\n\nLinked GitHub: ${links}`;
+}
+
 /** What happened to an item of today's plan, each its own Huddle update (M4, #886). */
 export const PlanUpdate = {
   ADDED: 'added',

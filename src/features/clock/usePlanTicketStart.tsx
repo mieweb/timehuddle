@@ -22,7 +22,7 @@ import {
 import { AppModal } from '@ui/AppModal';
 import React, { useCallback, useState } from 'react';
 
-import type { RunningTicket } from '../../lib/useRunningTicket';
+import { runningOn, type RunningTicket } from '../../lib/useRunningTickets';
 import { useSession } from '../../lib/useSession';
 import { ticketKey } from '../tickets/sources';
 import { useMyBoardKeys } from '../tickets/useMyBoardKeys';
@@ -37,7 +37,7 @@ interface RemovedTicket {
 }
 
 export function usePlanTicketStart(
-  running: RunningTicket | null,
+  running: readonly RunningTicket[],
   sessionPlan: Pick<SessionPlanState, 'plan' | 'setItems'>,
 ) {
   const { user } = useSession();
@@ -60,17 +60,18 @@ export function usePlanTicketStart(
   );
 
   const isRunning = useCallback(
-    (ticketId: string) => running?.source === 'huddle' && running.id === ticketId,
+    (ticketId: string) => runningOn(running, ticketKey('huddle', ticketId)) !== undefined,
     [running],
   );
 
-  /** Start the ticket, or stop it when it's the one running. */
+  /** Start the ticket, or stop it when it's running. */
   const togglePlanTicket = useCallback(
     (ticketId: string, title: string) => {
-      if (running && isRunning(ticketId)) {
+      const timer = runningOn(running, ticketKey('huddle', ticketId));
+      if (timer) {
         void stop({
-          sessionId: running.sessionId,
-          ticketKey: running.key,
+          sessionId: timer.sessionId,
+          ticketKey: timer.key,
           label: timerLabel('huddle', ticketId, title),
         });
         return;
@@ -83,7 +84,7 @@ export function usePlanTicketStart(
       }
       void startNow(ticketId, title);
     },
-    [running, isRunning, stop, plan, startNow],
+    [running, stop, plan, startNow],
   );
 
   const answer = async (addBack: boolean) => {

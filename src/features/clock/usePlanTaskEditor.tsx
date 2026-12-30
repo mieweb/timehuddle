@@ -12,7 +12,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { SessionPlanItem } from '../../lib/api';
-import type { RunningTicket } from '../../lib/useRunningTicket';
+import type { RunningTicket } from '../../lib/useRunningTickets';
 import { TimePill } from '../../ui/TimePill';
 import { TimerControl } from '../../ui/TimerControl';
 import { planItemWords } from '../huddle/planItems';
@@ -81,11 +81,11 @@ export const planLineChecked = (
 
 export function usePlanTaskEditor(
   sessionPlan: SessionPlanState,
-  runningTicket: RunningTicket | null,
+  running: readonly RunningTicket[],
 ) {
   const { plan, error, setChecked } = sessionPlan;
   const { togglePlanTicket, isRunning, isBusy, busy, addBackPrompt } = usePlanTicketStart(
-    runningTicket,
+    running,
     sessionPlan,
   );
   const [failure, setFailure] = useState<string | null>(null);

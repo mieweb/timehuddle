@@ -8,6 +8,7 @@
  */
 import { randomBytes } from 'crypto';
 
+import { classifyBreak, computeDeductedBreakSeconds } from './break-time-core';
 import { ClockEvents, ClockBreaks, rawDb } from './collections';
 import { closeAllForUser } from './timer-core';
 
@@ -35,30 +36,11 @@ export function findSessionPost(teamId, userId, clockEventId) {
     );
 }
 
-/** 20-minute threshold: breaks >= this are non-compensable meal breaks (deducted). */
-export const MEAL_BREAK_THRESHOLD_SECONDS = 20 * 60;
-
-/** Auto-classify a break by duration (mirrors ClockService). */
-export function classifyBreak(durationSeconds) {
-  return {
-    type: durationSeconds >= MEAL_BREAK_THRESHOLD_SECONDS ? 'meal' : 'rest',
-    classificationSource: 'auto',
-  };
-}
-
-/** Mirror of computeDeductedBreakSeconds in backend clock.service.ts. */
-export function computeDeductedBreakSeconds(breaks, now) {
-  return breaks.reduce((sum, b) => {
-    const end = typeof b.endTime === 'number' ? b.endTime : now;
-    if (end <= b.startTime) return sum;
-    const durationSeconds = Math.floor((end - b.startTime) / 1000);
-    if (typeof b.endTime === 'number') {
-      return b.type === 'rest' ? sum : sum + durationSeconds;
-    }
-    return durationSeconds >= MEAL_BREAK_THRESHOLD_SECONDS ? sum + durationSeconds : sum;
-  }, 0);
-}
-
+export {
+  MEAL_BREAK_THRESHOLD_SECONDS,
+  classifyBreak,
+  computeDeductedBreakSeconds,
+} from './break-time-core';
 /**
  * Net work seconds for a shift: full span minus deducted (meal) break seconds.
  * Mirror of computeWorkSeconds in backend clock.service.ts.
@@ -342,20 +324,20 @@ export async function claimAutoClockout(userId, teamId, now, onlyIf = {}) {
 
 /**
  * What closing a clock event leaves to do: end the user's running ticket timers
- * and any open break at the event's endTime. Safe to run again, and only timers
- * that began by then are closed, so a shift started since keeps its own.
+ * and any open break at the event's endTime. A later shift keeps its own timers.
  */
 export async function settleClosedClock(event) {
-  await closeAllForUser(event.userId, event.endTime, { startedBy: event.endTime });
+  await closeAllForUser(event.userId, event.endTime, { clockEventId: event._id.toHexString() });
 
   const openBreak = await ClockBreaks.findOneAsync({
     clockEventId: event._id.toHexString(),
     endTime: null,
   });
   if (openBreak) {
-    const durationSeconds = Math.floor((event.endTime - openBreak.startTime) / 1000);
+    const endTime = Math.max(event.endTime, openBreak.startTime);
+    const durationSeconds = Math.floor((endTime - openBreak.startTime) / 1000);
     await ClockBreaks.updateAsync(openBreak._id, {
-      $set: { endTime: event.endTime, ...classifyBreak(durationSeconds) },
+      $set: { endTime, ...classifyBreak(durationSeconds) },
     });
   }
 }

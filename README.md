@@ -87,7 +87,8 @@ graph LR
 ## Highlights
 
 - **Clock in/out** — per-team shift tracking with breaks, and an 8-hour auto-clockout safety net
-- **Ticket timers** — start/stop timers per ticket per day, with multiple sessions rolled into a net total
+- **Ticket timers** — track one ticket at a time or run several timers together when your organization allows it
+- **[Time allocation](docs/time-allocation.md)** — review overlapping timers, add a missed ticket and divide the time you worked
 - **Unified ticket table** — Huddle tickets and Redmine issues in one sortable, filterable, paginated table
 - **My Board** — a personal shortlist of the tickets and issues you are working on
 - **Redmine integration** — find, time, create and update Redmine issues, and send your hours back ([details](#redmine-integration))
@@ -204,8 +205,8 @@ Connect your Redmine account once, and you shouldn't need to open Redmine to do 
 - **Personal API key** — link your own account in **Settings → Redmine**. Every call runs as you, so Redmine applies your permissions and records you as the author. The key is stored encrypted and never returned to the browser.
 - **One ticket list** — the Redmine issues assigned to you sit beside Huddle tickets in `/app/tickets`, with source as a column and a filter rather than a mode.
 - **Search suggestions** — the Tickets search bar suggests the issues you are likely to want and finds any other by title, `#1234`, a pasted Redmine link or `@name`.
-- **Time tracking** — start a timer on a Redmine issue from My Board, a suggestion, the Work page or the issue's page. A timer needs an open shift; TimeHuddle offers to clock you in first.
-- **Confirmed push** — once clocked out, review a summary and send your hours to Redmine as "Spent time". Entries are created, never edited or deleted.
+- **Time tracking** — start a timer on a Redmine issue from My Board, a suggestion, the Work page or the issue's page. TimeHuddle offers to clock you in first if needed.
+- **Send time to Redmine** — review your split at clock-out or choose **Send time so far** during a shift. You confirm each send. Make any corrections to submitted entries in Redmine.
 - **Create and update issues** — new issues, plus status, priority, assignee and description, from a Redmine issue page inside TimeHuddle.
 
 > **TimeHuddle is the system of record for _how_ time was spent. Redmine's "Spent time" is a

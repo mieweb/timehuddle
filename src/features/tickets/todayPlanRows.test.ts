@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SessionPlan } from '../../lib/api';
-import type { RunningTicket } from '../../lib/useRunningTicket';
+import type { RunningTicket } from '../../lib/useRunningTickets';
 import { todayPlanRows } from './todayPlanRows';
 
 const plan: SessionPlan = {
@@ -40,20 +40,17 @@ const running = (key: string, startTime: number) =>
 
 describe('todayPlanRows (#886)', () => {
   it('keeps each plan ticket’s time this session, for its paused pill', () => {
-    expect([...todayPlanRows(plan, null).seconds]).toEqual([
+    expect([...todayPlanRows(plan, []).seconds]).toEqual([
       ['huddle:t1', 600],
       ['huddle:t2', 60],
     ]);
   });
 
   it('counts a resumed plan ticket’s timer from its earlier stints this session', () => {
-    expect(todayPlanRows(plan, running('huddle:t1', 5_000)).running).toEqual({
-      key: 'huddle:t1',
-      since: 5_000 - 600_000,
-    });
-    expect(todayPlanRows(plan, running('huddle:t9', 5_000)).running).toEqual({
-      key: 'huddle:t9',
-      since: 5_000,
-    });
+    const rows = todayPlanRows(plan, [running('huddle:t1', 5_000), running('huddle:t9', 5_000)]);
+    expect([...rows.runningSince]).toEqual([
+      ['huddle:t1', 5_000 - 600_000],
+      ['huddle:t9', 5_000],
+    ]);
   });
 });

@@ -72,7 +72,7 @@ export function sourceSelector(source) {
 /** `${source}:${ticketId}` — the same identity key My Board and the UI use. */
 export const refKey = (source, ticketId) => `${source}:${ticketId}`;
 
-const huddleDisplay = (title, ticketId) => ({
+export const huddleDisplay = (title, ticketId) => ({
   title: title ?? null,
   url: `/app/tickets/${ticketId}`,
 });

@@ -35,7 +35,7 @@ const plan: SessionPlan = {
 };
 
 function Harness({ setItems }: { setItems: (items: unknown[]) => Promise<void> }) {
-  const { togglePlanTicket, addBackPrompt } = usePlanTicketStart(null, { plan, setItems });
+  const { togglePlanTicket, addBackPrompt } = usePlanTicketStart([], { plan, setItems });
   return (
     <>
       <button onClick={() => togglePlanTicket('t1', 'TH-1: Alpha')}>alpha</button>

@@ -10,7 +10,7 @@ import { Spinner, Text, type ReferenceTrigger } from '@mieweb/ui';
 import type { ModifyMenu } from '@mieweb/ui/kerebron';
 import React, { Suspense, lazy, useMemo } from 'react';
 
-import type { RunningTicket } from '../../lib/useRunningTicket';
+import type { RunningTicket } from '../../lib/useRunningTickets';
 import { planMarkdown } from '../huddle/planItems';
 import { clockText } from './clockStrings';
 import { usePlanTaskEditor } from './usePlanTaskEditor';
@@ -30,12 +30,12 @@ export interface TodayPlanProps {
   /** `#` tickets drawn as chips, as in the clock-in composer. */
   triggers: ReferenceTrigger[];
   /** The ticket whose timer is running, if any. */
-  runningTicket: RunningTicket | null;
+  running: readonly RunningTicket[];
 }
 
-export const TodayPlan: React.FC<TodayPlanProps> = ({ sessionPlan, triggers, runningTicket }) => {
+export const TodayPlan: React.FC<TodayPlanProps> = ({ sessionPlan, triggers, running }) => {
   const { plan, loading, error } = sessionPlan;
-  const { editorKits, timers, failure } = usePlanTaskEditor(sessionPlan, runningTicket);
+  const { editorKits, timers, failure } = usePlanTaskEditor(sessionPlan, running);
 
   const items = useMemo(() => plan?.items ?? [], [plan]);
   const text = useMemo(

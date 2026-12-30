@@ -7,6 +7,7 @@
 // autoReconnectWs removed - no longer needed after migrating tickets to wormhole
 import { CapacitorHttp } from '@capacitor/core';
 import type { RecordStatus, SourceServer, TicketRecord } from '@timehuddle/ticket-sources';
+import type { TimeSpan } from '@timehuddle/time-spans';
 import type { DetailedError } from 'tus-js-client';
 
 import { getDdpClient } from './ddp.js';
@@ -1337,6 +1338,9 @@ export const ticketApi = {
   /** The lock plus the caller's time figures, for a dialog about to change the link. */
   linkStatus: (id: string) =>
     wormholeCall<TicketLinkStatus>('tickets.linkStatus', { ticketId: id }),
+  /** The open GitHub pull requests and issues in the ticket's and its Redmine issue's descriptions. */
+  githubWork: (id: string) =>
+    wormholeCall<{ items: GithubWorkItem[] }>('tickets.githubWork', { ticketId: id }),
 };
 
 // ─── Huddle API ───────────────────────────────────────────────────────────────
@@ -1715,6 +1719,8 @@ export type ClosedWorkdayHours = (typeof CLOSED_WORKDAY_HOURS)[number];
 export type DefaultSettingKey =
   | TeamSettingKey
   | 'allowAutoJoin'
+  // #981: several ticket timers at once; an org-only setting.
+  | 'parallelTimers'
   // Notification defaults (#784): set and locked from the org or enterprise.
   | 'notifyAdminsOnClock'
   | 'shiftEndReminders';
@@ -1910,6 +1916,20 @@ export interface RedmineReceipt {
   unsentSeconds: number;
 }
 
+/** One ticket across the shift, including any runs outside its reviewed periods. */
+export type ShiftTicketAllocation = Pick<
+  ShiftTicketSession,
+  'source' | 'ticketId' | 'title' | 'url' | 'redmineIssueId'
+> & {
+  allocatedSeconds: number;
+  /** Earlier responses only included the total. Intervals use epoch milliseconds. */
+  parts?: {
+    redmineIssueId: string | null;
+    reviewedSeconds: number;
+    unreviewed: TimeSpan[];
+  }[];
+};
+
 export interface ShiftTicketSession {
   id: string;
   workItemId: string;
@@ -1958,6 +1978,7 @@ export interface ClockEvent {
   autoClockoutAgreed?: boolean | null;
   /** Ticket timers that ran during this shift. Only `clock.timesheet` returns these. */
   ticketSessions?: ShiftTicketSession[];
+  ticketAllocations?: ShiftTicketAllocation[];
   /**
    * Today's plan's revision — null before one is set. Read the plan through
    * `clockApi.getPlan`; this is here to say it changed.
@@ -2555,17 +2576,6 @@ export interface TimerUpdateRef {
   teamId: string;
 }
 
-/**
- * What a timer session that just closed left to send to Redmine: its issue-day
- * and the hours not yet sent. Null when there is nothing worth sending (not a
- * Redmine issue, no linked account, or time an earlier entry already covers).
- */
-export interface UnsentRedmineTime {
-  ticketId: string;
-  date: string;
-  hours: number;
-}
-
 export const timerApi = {
   /**
    * Create a WorkItem for the given ticket + date. Optionally start a timer.
@@ -2589,8 +2599,6 @@ export const timerApi = {
       entry: WorkItem;
       session: Timer | null;
       update?: TimerUpdateRef | null;
-      /** From the session this start closed, if any. */
-      unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.createEntry', { ...data, tz: clientTz() }),
 
   /**
@@ -2602,7 +2610,6 @@ export const timerApi = {
       session: Timer;
       closedSessionId?: string | null;
       update?: TimerUpdateRef | null;
-      unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.startSession', {
       entryId,
       tz: clientTz(),
@@ -2618,7 +2625,6 @@ export const timerApi = {
     wormholeCall<{
       session: Timer;
       update?: TimerUpdateRef | null;
-      unsentRedmine?: UnsentRedmineTime | null;
     }>('timers.stopSession', {
       sessionId,
       discardUpdate,
@@ -2652,8 +2658,16 @@ export const timerApi = {
     ),
 
   /** Get the currently running timer for the authenticated user, or null. */
+  /** Every running timer, newest first, and whether several may run at once (#981). */
   getRunning: () =>
-    wormholeCall<{ session: Timer | null }>('timers.getRunning', {}).then((r) => r.session),
+    wormholeCall<{ sessions?: Timer[]; session: Timer | null; parallel?: boolean }>(
+      'timers.getRunning',
+      {},
+    ).then((r) => ({
+      // A server from before #981 sends only `session`.
+      sessions: r.sessions ?? (r.session ? [r.session] : []),
+      parallel: r.parallel === true,
+    })),
 
   /** Get all entries + sessions for today in local time. Admin can pass userId. */
   getToday: (userId?: string) => {
@@ -3478,11 +3492,6 @@ export interface RedmineTimeEntryPushResult {
   results: RedmineTimeEntryPushOutcome[];
 }
 
-/** One ticket-day's outcome, with the activity it was sent under. */
-export interface RedmineTicketDaySendOutcome extends RedmineTimeEntryPushOutcome {
-  activityName?: string | null;
-}
-
 /** A Redmine `{ id, name }` reference (project, assignee, priority, tracker). */
 export interface RedmineNamed {
   id: number;
@@ -3802,6 +3811,171 @@ export const sourcesApi = {
     wormholeCall('sources.setGithubOwners', { owners }),
 };
 
+// ─── Session time log (#981) ────────────────────────────────────────────────
+
+/** A GitHub pull request or issue linked in a ticket's description. */
+export interface GithubWorkItem {
+  url: string;
+  /** `owner/repo#12` */
+  label: string;
+  isPR: boolean;
+}
+
+/** One ticket's share of a period, in whole minutes, with its GitHub split. */
+export interface TimeLogEntry {
+  /** The ticket's `source:ticketId`. */
+  key: string;
+  /** Present only for a ticket the user added without a timer. Rechecked at save/send. */
+  manual?: { date: string; issueId: string | null };
+  /** The destination reviewed when the ticket was relinked; else the issue the server recorded when the split was saved (null if unlinked). */
+  redmineIssueId?: string | null;
+  minutes: number;
+  github: { url: string; minutes: number }[];
+}
+
+/**
+ * One period of a clock session, ready to log: from the session start (or the
+ * last send) to clock-out, or to a "Send time so far" cut.
+ */
+export interface TimeLogPeriod {
+  /** null for a day (`timeLog.forDay`), which covers several sessions. */
+  clockEventId: string | null;
+  /** null for the final period (up to clock-out). */
+  cutAt: number | null;
+  canAddTickets?: boolean;
+  /** A day's date (YYYY-MM-DD) and how many sessions it covers; a period has neither. */
+  date?: string;
+  sessions?: number;
+  /** A day's sessions, sent back with its send. */
+  clockEventIds?: string[];
+  start: number;
+  end: number;
+  final: boolean;
+  /** `redmine` when the user has linked Redmine, else `github`. */
+  interface: 'redmine' | 'github';
+  /** The org's rounding step in minutes, or null for exact time. */
+  step: number | null;
+  workedMinutes: number;
+  sessionWorkedMinutes: number;
+  sentMinutes: number;
+  /** The minutes this period shares across its tickets. */
+  budget: number;
+  /** Mid-session sends before this log; `unfinished` until every entry went. */
+  earlierSends: {
+    clockEventId: string;
+    cutAt: number;
+    sentAt: number;
+    minutes: number;
+    unfinished: boolean;
+  }[];
+  tickets: {
+    key: string;
+    title: string | null;
+    url: string | null;
+    timerSeconds: number;
+    manual?: TimeLogEntry['manual'];
+    baseKey?: string;
+    redmineIssueId?: string | null;
+    /** Recorded seconds for this destination, including timer edits and partial sends. */
+    destinationSeconds?: number;
+    evenMinutes: number;
+    github: GithubWorkItem[];
+    /** Its Redmine entry as the push dialog shows it; null for a ticket with no issue or no minutes. */
+    redmine: RedmineTimeEntryRow | null;
+    /** Present when the ticket spans more than one Redmine date. */
+    redmineDays?: { date: string; seconds: number; minutes: number; sent: boolean }[];
+    /** Its entry already went to Redmine. */
+    sent: boolean;
+  }[];
+  entries: TimeLogEntry[];
+  savedAt: number | null;
+  /** When sending began; the entries are frozen from then. */
+  sendStartedAt: number | null;
+  /** When every entry for a Redmine issue had gone. */
+  sentToRedmineAt: number | null;
+}
+
+/** What the user confirmed for one ticket's Redmine entry. */
+export interface TimeLogSendChoice {
+  key: string;
+  comment?: string;
+  /** Derive each dated comment from the frozen GitHub minutes, unless the user edited it. */
+  generatedGithubComment?: boolean;
+  activityId?: number;
+  /** The Billable value shown, null for none: the server refuses the entry if it moved. */
+  billable?: RedmineBillable | null;
+  billableValue?: RedmineBillable['value'];
+}
+
+type PeriodRef = { clockEventId: string; cutAt?: number | null };
+
+/** An unfinished standalone send. A null cut is the final period of the session. */
+export interface UnfinishedTimeLogCut {
+  clockEventId: string;
+  cutAt: number | null;
+  date: string | null;
+}
+
+export interface UnsentTimeLogDay {
+  date: string;
+  clockEventIds?: string[];
+  sessions: number;
+}
+
+type TimeLogSendResult = {
+  results: (RedmineTimeEntryPushOutcome & { key: string; activityName?: string })[];
+  sentToRedmineAt: number | null;
+};
+
+export const timeLogApi = {
+  /** Check this exact send, even if another log is now open for the same date. */
+  sendStatus: (
+    ref: PeriodRef | { date: string; clockEventIds: string[] },
+  ): Promise<{ state: 'not-started' | 'partial' | 'complete' }> =>
+    wormholeCall('timeLog.sendStatus', ref),
+  forPeriod: (ref: PeriodRef): Promise<TimeLogPeriod> => wormholeCall('timeLog.forPeriod', ref),
+  previewTicket: (
+    ref: PeriodRef | { date: string },
+    key: string,
+  ): Promise<TimeLogPeriod['tickets'][number]> =>
+    wormholeCall('timeLog.previewTicket', { ...ref, key, tz: clientTz() }),
+  save: (ref: PeriodRef, entries: TimeLogEntry[]): Promise<{ savedAt: number }> =>
+    wormholeCall('timeLog.save', { ...ref, entries, tz: clientTz() }),
+  /** "Send time so far": freezes a cut at now on the caller's open session. */
+  cut: (clockEventId: string): Promise<{ cutAt: number }> =>
+    wormholeCall('timeLog.cut', { clockEventId }),
+  /** Drops a cut that hasn't been sent ("Later"). */
+  cancelCut: (clockEventId: string, cutAt: number): Promise<{ cancelled: boolean }> =>
+    wormholeCall('timeLog.cancelCut', { clockEventId, cutAt }),
+  /** The session's mid-session sends so far, oldest first. */
+  sends: (clockEventId: string): Promise<{ sends: TimeLogPeriod['earlierSends'] }> =>
+    wormholeCall('timeLog.sends', { clockEventId }),
+  /** Irreversible: one Redmine entry per ticket with minutes and an issue. Retrying sends what failed. */
+  send: (
+    ref: PeriodRef & { localOnly?: true },
+    entries: TimeLogEntry[],
+    sends: TimeLogSendChoice[],
+  ): Promise<TimeLogSendResult> =>
+    wormholeCall('timeLog.send', { ...ref, entries, sends, tz: clientTz() }),
+  /** The days with clocked-out time not sent to Redmine yet, oldest first. */
+  days: (): Promise<{
+    days: UnsentTimeLogDay[];
+    cuts: UnfinishedTimeLogCut[];
+    reservedEntries?: { ticketId: string; date: string }[];
+  }> => wormholeCall('timeLog.days', {}),
+  /** One day's clocked-out sessions as one log: tickets merged, budgets added up. */
+  forDay: (date: string): Promise<TimeLogPeriod> => wormholeCall('timeLog.forDay', { date }),
+  /** Irreversible: one Redmine entry per ticket for the day. Retrying sends what failed. */
+  /** `shown` is the day as the prompt showed it; a day that changed since is refused. */
+  sendDay: (
+    date: string,
+    entries: TimeLogEntry[],
+    sends: TimeLogSendChoice[],
+    shown: { clockEventIds: string[]; budget: number; localOnly?: true },
+  ): Promise<TimeLogSendResult> =>
+    wormholeCall('timeLog.sendDay', { date, entries, sends, ...shown }),
+};
+
 export const redmineApi = {
   status: (): Promise<RedmineStatus> => wormholeCall<RedmineStatus>('redmine.status', {}),
 
@@ -3936,35 +4110,6 @@ export const redmineApi = {
      */
     push: (entries: RedmineTimeEntryPushRequest[]): Promise<RedmineTimeEntryPushResult> =>
       wormholeCall<RedmineTimeEntryPushResult>('redmine.timeEntries.push', { entries }),
-
-    /**
-     * Send one ticket-day's unsent time as a single entry, with an optional
-     * comment: what the prompt shown when a ticket timer ends calls.
-     *
-     * **Irreversible**, like `push`, but allowed while clocked in. The hours
-     * are worked out server-side, and so is the activity unless `activityId`
-     * names another that the issue's project allows.
-     */
-    sendTicketDay: (
-      ticketId: string,
-      date: string,
-      {
-        comment,
-        activityId,
-        billable,
-        billableValue,
-        hours,
-      }: Omit<RedmineTimeEntryPushRequest, 'ticketId' | 'date'> = {},
-    ): Promise<RedmineTicketDaySendOutcome> =>
-      wormholeCall<RedmineTicketDaySendOutcome>('redmine.timeEntries.sendTicketDay', {
-        ticketId,
-        date,
-        comment,
-        activityId,
-        billable,
-        billableValue,
-        hours,
-      }),
 
     /**
      * Never send one ticket-day's unsent time to Redmine. Nothing is written to

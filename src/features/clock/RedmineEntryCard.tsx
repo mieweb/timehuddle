@@ -27,8 +27,8 @@ export interface RedmineEntryCardProps {
   ticketId: string;
   /** The issue's subject. Null while it is unknown, or when Redmine could not supply it. */
   subject: string | null;
-  /** The day being logged, `YYYY-MM-DD`. */
-  date: string;
+  /** The day being logged, or null for a breakdown across multiple days. */
+  date: string | null;
   hours: number;
   /** Hours as Redmine stores them (0.15 h) rather than as time worked (0:09). */
   decimalHours: boolean;
@@ -93,11 +93,13 @@ export const RedmineEntryCard: React.FC<RedmineEntryCardProps> = ({
             <ArrowLeftRight className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
           </Button>
           {/* The day as people say it; the exact date is a hover away. */}
-          <Text as="span" size="xs" variant="muted" className="whitespace-nowrap">
-            <time dateTime={date} title={date}>
-              {entryDayLabel(date)}
-            </time>
-          </Text>
+          {date && (
+            <Text as="span" size="xs" variant="muted" className="whitespace-nowrap">
+              <time dateTime={date} title={date}>
+                {entryDayLabel(date)}
+              </time>
+            </Text>
+          )}
         </div>
       </div>
       {/* Sessions lists each run, so show why this is one entry. */}
@@ -217,12 +219,19 @@ const RedmineEntryRuns: React.FC<{ runSeconds: number[] }> = ({ runSeconds }) =>
  * One thing to decide about an entry, with its name beside it. The name here
  * is for the eye; the control inside carries its own accessible name.
  */
-export const RedmineEntryField: React.FC<{ label: string; children: React.ReactNode }> = ({
-  label,
-  children,
-}) => (
+export const RedmineEntryField: React.FC<{
+  label: string;
+  children: React.ReactNode;
+  hideLabelOnMobile?: boolean;
+}> = ({ label, children, hideLabelOnMobile }) => (
   <div className="redmine-entry-field flex items-center gap-2">
-    <Text as="span" size="xs" variant="muted" className="w-16 shrink-0" aria-hidden="true">
+    <Text
+      as="span"
+      size="xs"
+      variant="muted"
+      className={hideLabelOnMobile ? 'hidden w-16 shrink-0 sm:inline' : 'w-16 shrink-0'}
+      aria-hidden="true"
+    >
       {label}
     </Text>
     <div className="redmine-entry-field-control min-w-0 flex-1">{children}</div>

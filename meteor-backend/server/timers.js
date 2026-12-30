@@ -26,16 +26,24 @@ import {
 import { findRedmineAccount } from './redmine-account';
 import { onDefaultRedmine } from './redmine-client';
 import {
-  linkedSendAdjustment,
+  huddleTicketAdjustments,
   ownRedmineOnlyByIssue,
   ownRedmineOnlySeconds,
   roundedIssueSeconds,
-  unsentRedmineFor,
+  withPushLock,
 } from './redmine';
 import { redmineReceiptsFor } from './redmine-receipts';
 import { pushLedgerFor } from './redmine-time-sync';
 import { sessionIssuesAfterMove } from './ticket-link-core';
-import { redmineStampFor } from './timer-core';
+import { workWeekBounds, workWeekTotals } from './work-week-core';
+import {
+  closeAllForUser,
+  insertTicketTimer,
+  redmineStampFor,
+  runningOnTicket,
+  withTimerTransition,
+} from './timer-core';
+import { resolveSettings } from './settings';
 import { discardTimerUpdate, postCheckedOff, postTimerUpdate } from './timer-updates';
 import { TimerUpdate, startAction } from './timer-updates-core';
 import { planTouchAndGo } from './session-plan';
@@ -97,19 +105,43 @@ function isPreviousDate(date, tz) {
   return date < todayInTz(tz);
 }
 
-/**
- * Close the caller's running session, if any, and return it as it was. Null
- * when nothing was running, or when something else closed it first.
- */
-async function closeRunningSession(userId, now) {
-  const running = await Timers.findOneAsync({ userId, endTime: null });
-  if (!running) return null;
-  const durationSeconds = Math.max(0, Math.floor((now - running.startTime) / 1000));
-  const closed = await Timers.updateAsync(
-    { _id: running._id, endTime: null },
-    { $set: { endTime: now, durationSeconds } },
+/** Whether the organization of the shift's team lets timers run side by side (#981). */
+async function parallelTimersIn(shift) {
+  if (!isValidId(shift.teamId)) return false;
+  const team = await Teams.findOneAsync(
+    isObjectIdHex(shift.teamId) ? new Mongo.ObjectID(shift.teamId) : shift.teamId,
   );
-  return closed ? running : null;
+  return team ? (await resolveSettings(team)).parallelTimers.value : false;
+}
+
+/**
+ * Start a timer on `entry` inside the caller's shift, at `now`, and tell
+ * Huddle. Without parallel timers every running timer closes first and the
+ * newest of them is `previous`, as before #981. With them nothing else stops,
+ * and starting a ticket already running gives back its running session.
+ */
+async function startTimer(userId, entry, discardSessionId, tz) {
+  const shift = await requireActiveShift(userId);
+  const clockEventId = shift._id.toHexString();
+  const parallel = await parallelTimersIn(shift);
+  const result = await withTimerTransition(userId, clockEventId, async (session, now) => {
+    const paused = await rawDb()
+      .collection('clockbreaks')
+      .findOne({ clockEventId, endTime: null }, { session, projection: { _id: 1 } });
+    if (paused) throw new Meteor.Error('on-break', 'Resume from your break to start a ticket timer');
+
+    if (parallel) {
+      const running = await runningOnTicket(userId, entry, session);
+      if (running) return { running };
+    }
+    const previous = parallel ? null : (await closeAllForUser(userId, now, { session }))[0] ?? null;
+    const started = await insertTicketTimer(userId, entry, clockEventId, now, session, tz);
+    return { started, previous };
+  });
+  if (result.running) return { started: result.running, previous: null, update: null };
+  const { started, previous } = result;
+  const update = await announceStart(userId, started, previous, discardSessionId);
+  return { started, previous, update };
 }
 
 /**
@@ -151,7 +183,7 @@ async function announceStart(userId, session, previous, discardSessionId) {
 async function requireActiveShift(userId) {
   const shift = await ClockEvents.findOneAsync({ userId, endTime: null });
   if (!shift) throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
-  return shift._id.toHexString();
+  return shift;
 }
 
 /** Admin timesheet notifications are a Huddle-team concept; Redmine has no team. */
@@ -219,6 +251,39 @@ async function loggedSeconds(entryId) {
   return sessions.reduce((sum, s) => sum + (s.durationSeconds ?? 0), 0);
 }
 
+/** A frozen split owns the time up to its cut, even on a still-running timer.
+ * Moving the whole work item would change both its ticket and its coverage.
+ * A final or day send covers the rest of each shift in it. */
+async function assertMovableSessions(userId, sessions) {
+  const firstStart = new Map();
+  for (const { clockEventId, startTime } of sessions) {
+    if (!clockEventId) continue;
+    firstStart.set(clockEventId, Math.min(firstStart.get(clockEventId) ?? Infinity, startTime));
+  }
+  if (!firstStart.size) return;
+  const shifts = { $in: [...firstStart.keys()] };
+  const frozen = { userId, sendStartedAt: { $ne: null } };
+  const db = rawDb();
+  const [periods, day] = await Promise.all([
+    db
+      .collection('timelogs')
+      .find({ ...frozen, clockEventId: shifts }, { projection: { clockEventId: 1, cutAt: 1 } })
+      .toArray(),
+    db
+      .collection('timelogdays')
+      .findOne({ ...frozen, clockEventIds: shifts }, { projection: { _id: 1 } }),
+  ]);
+  if (
+    day ||
+    periods.some(({ clockEventId, cutAt }) => cutAt == null || firstStart.get(clockEventId) < cutAt)
+  ) {
+    throw new Meteor.Error(
+      'time-already-allocated',
+      'This time is already included in a time log. Start a new timer on the other ticket.',
+    );
+  }
+}
+
 /**
  * Moving an entry to another ticket says its time was spent on that ticket, so
  * its sessions now belong to whatever that ticket is linked to, if anything —
@@ -228,15 +293,16 @@ async function loggedSeconds(entryId) {
  * @returns {Promise<() => Promise<void>>} puts the stamps back, for a caller
  *   whose own write then fails
  */
-async function restampSessions(entry, newTicketId) {
+async function restampSessions(entry, newTicketId, onCommit) {
   const [sessions, stamp, ledger] = await Promise.all([
     Timers.find(
       { workItemId: entry._id.toHexString() },
-      { fields: { redmineIssueId: 1, date: 1, endTime: 1 } },
+      { fields: { redmineIssueId: 1, date: 1, clockEventId: 1, startTime: 1, endTime: 1 } },
     ).fetchAsync(),
     redmineStampFor({ source: HUDDLE, ticketId: newTicketId }),
     pushLedgerFor(entry.userId),
   ]);
+  await assertMovableSessions(entry.userId, sessions);
   const moved = sessionIssuesAfterMove({
     sessions,
     date: entry.date,
@@ -277,6 +343,7 @@ async function restampSessions(entry, newTicketId) {
       });
     }
   };
+  onCommit?.();
   try {
     await writeStamps(moved);
   } catch (err) {
@@ -317,15 +384,23 @@ export async function applyTimerUpdate(
   }
   const updateDoc = { $set };
   if (Object.keys($unset).length) updateDoc.$unset = $unset;
-  onCommit?.();
-  // Stamps before the entry: if the entry's write fails they are put back, so
-  // an entry is never left on the new ticket with time still stamped for the old.
-  const restoreStamps = $set.ticketId ? await restampSessions(entry, $set.ticketId) : null;
-  try {
-    await WorkItems.updateAsync(entry._id, updateDoc);
-  } catch (err) {
-    await restoreStamps?.();
-    throw err;
+  const updateEntry = () => WorkItems.updateAsync(entry._id, updateDoc);
+  if ($set.ticketId) {
+    // A send must not freeze the old ticket between the check and the move.
+    const move = async () => {
+      const restoreStamps = await restampSessions(entry, $set.ticketId, onCommit);
+      try {
+        await updateEntry();
+      } catch (err) {
+        await restoreStamps();
+        throw err;
+      }
+    };
+    if (await findRedmineAccount(entry.userId)) await withPushLock(entry.userId, move);
+    else await move();
+  } else {
+    onCommit?.();
+    await updateEntry();
   }
 
   if (durationSeconds !== undefined) {
@@ -448,12 +523,19 @@ async function trackedTicketSeconds(userId, ticketId, source) {
   const selector = await callerSessionSelector(userId, ticketId, source);
   const agg = await rawDb().collection('timers').aggregate([
     { $match: { ...selector, endTime: { $ne: null } } },
-    { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
+    {
+      $group: {
+        _id: null,
+        total: { $sum: '$durationSeconds' },
+        shifts: { $addToSet: '$clockEventId' },
+      },
+    },
   ]).toArray();
   const total = agg[0]?.total ?? 0;
-  if (!total || normalizeSource(source) !== HUDDLE) return total;
-  const extra = await linkedSendAdjustment(userId, [String(ticketId)]);
-  return total + (extra.get(String(ticketId)) ?? 0);
+  if (normalizeSource(source) !== HUDDLE) return total;
+  const id = String(ticketId);
+  const adjustments = await huddleTicketAdjustments(userId, [id], agg[0]?.shifts ?? []);
+  return Math.max(0, total + (adjustments.get(id) ?? 0));
 }
 
 /**
@@ -504,30 +586,50 @@ Meteor.methods({
   async 'timers.getWeek'({ date, tz = 'UTC' } = {}) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const [year, month, day] = date.split('-').map(Number);
+    const days = workWeekBounds(date, tz);
+    if (!days.length) throw new Meteor.Error('bad-request', 'Expected a date in YYYY-MM-DD format.');
     const now = Date.now();
-    const results = [];
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(Date.UTC(year, month - 1, day + i));
-      const dateStr = d.toISOString().slice(0, 10);
-      const db = rawDb();
-      const agg = await db.collection('timers').aggregate([
-        { $match: { userId, date: dateStr, endTime: { $ne: null } } },
-        { $group: { _id: null, total: { $sum: '$durationSeconds' } } },
-      ]).toArray();
-      const running = await Timers.findOneAsync({ userId, date: dateStr, endTime: null });
-      const runningSeconds = running ? Math.floor((now - running.startTime) / 1000) : 0;
-      results.push({ date: dateStr, totalSeconds: (agg[0]?.total ?? 0) + runningSeconds });
-    }
-    return { days: results };
+    // A timer's work item stays on the date it started. Select intersecting
+    // runs by time, including edited durations extending into this week.
+    const timers = await rawDb()
+      .collection('timers')
+      .find(
+        {
+          userId,
+          startTime: { $lt: days[6].end },
+          $or: [
+            { endTime: null },
+            {
+              $expr: {
+                $gt: [
+                  { $add: ['$startTime', { $multiply: ['$durationSeconds', 1000] }] },
+                  days[0].start,
+                ],
+              },
+            },
+          ],
+        },
+        { projection: { startTime: 1, endTime: 1, durationSeconds: 1 } },
+      )
+      .toArray();
+    return { days: workWeekTotals(days, timers, now) };
   },
 
-  /** Get the current user's running timer or null. */
+  /**
+   * The current user's running timers, newest first (#981), and whether the
+   * shift they run in allows several at once. `session` is the newest or null,
+   * for app versions that know only one.
+   */
   async 'timers.getRunning'() {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
-    const session = await Timers.findOneAsync({ userId, endTime: null });
-    return { session: session ? toPublicSession(session) : null };
+    const [running, shift] = await Promise.all([
+      Timers.find({ userId, endTime: null }, { sort: { startTime: -1 } }).fetchAsync(),
+      ClockEvents.findOneAsync({ userId, endTime: null }),
+    ]);
+    const sessions = running.map(toPublicSession);
+    const parallel = shift ? await parallelTimersIn(shift) : false;
+    return { session: sessions[0] ?? null, sessions, parallel };
   },
 
   /** Get all running timers for members of a team. */
@@ -646,7 +748,7 @@ Meteor.methods({
    * with tickets that have none left out. The same time `getTicketTotal` counts
    * for one ticket: a Redmine issue's includes time on TimeHuddle tickets while
    * they were linked to it, and each of its days is rounded as a send rounds it.
-   * A source with no timers has nothing to add.
+   * An entry added at review can have logged time without a timer.
    */
   async 'timers.getTicketTotals'({ tickets } = {}) {
     const { userId } = await requireIdentity(this);
@@ -679,12 +781,25 @@ Meteor.methods({
       if (seconds > 0) totals[key] = (totals[key] ?? 0) + seconds;
     };
     const timers = rawDb().collection('timers');
+    const timedShifts = new Set();
     if (keyByItem.size) {
       const perItem = await timers.aggregate([
         { $match: { userId, workItemId: { $in: [...keyByItem.keys()] }, endTime: { $ne: null } } },
-        { $group: { _id: '$workItemId', total: { $sum: '$durationSeconds' } } },
+        {
+          $group: {
+            _id: '$workItemId',
+            total: { $sum: '$durationSeconds' },
+            shifts: { $addToSet: '$clockEventId' },
+          },
+        },
       ]).toArray();
-      for (const { _id, total } of perItem) add(keyByItem.get(_id), total);
+      for (const { _id, total, shifts } of perItem) {
+        const key = keyByItem.get(_id);
+        add(key, total);
+        if (key.startsWith(HUDDLE + ':')) {
+          for (const id of shifts) timedShifts.add(id);
+        }
+      }
     }
 
     // As `callerSessionSelector`: a link names an issue on the default Redmine.
@@ -709,11 +824,11 @@ Meteor.methods({
     for (const [issueId, seconds] of await roundedIssueSeconds(userId, issueIds)) {
       totals[refKey(REDMINE, issueId)] = seconds;
     }
-    const huddleIds = (idsBySource.get(HUDDLE) ?? []).filter((id) => totals[refKey(HUDDLE, id)]);
-    // Negative where time was marked "Never send", so applied as it is.
-    for (const [ticketId, seconds] of await linkedSendAdjustment(userId, huddleIds)) {
+    const huddleIds = idsBySource.get(HUDDLE) ?? [];
+    const adjustments = await huddleTicketAdjustments(userId, huddleIds, [...timedShifts]);
+    for (const [ticketId, seconds] of adjustments) {
       const key = refKey(HUDDLE, ticketId);
-      totals[key] = Math.max(0, totals[key] + seconds);
+      totals[key] = Math.max(0, (totals[key] ?? 0) + seconds);
     }
 
     // Your own time in Redmine that this TimeHuddle didn't send, on each issue
@@ -796,28 +911,12 @@ Meteor.methods({
 
     let session = null;
     let update = null;
-    // What the session this start closed left to send to Redmine (#688).
-    let unsentRedmine = null;
     if (startNow) {
       if (isPreviousDate(date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
-      const clockEventId = await requireActiveShift(userId);
       // One time for the session closed, the one started and their updates (#959).
-      const now = Date.now();
-      const previous = await closeRunningSession(userId, now);
-      const sessionId = await Timers.insertAsync({
-        workItemId: entry._id.toHexString(),
-        userId,
-        clockEventId,
-        date,
-        startTime: now,
-        endTime: null,
-        createdAt: new Date(now),
-        ...(await redmineStampFor(entry)),
-      });
-      const started = await Timers.findOneAsync(sessionId);
-      session = toPublicSession(started);
-      update = await announceStart(userId, started, previous, discardSessionId);
-      unsentRedmine = await unsentRedmineFor(userId, previous);
+      const result = await startTimer(userId, entry, discardSessionId, tz);
+      session = toPublicSession(result.started);
+      update = result.update;
     }
 
     // Only notify admins if we actually created a new entry (not when reusing existing)
@@ -825,16 +924,15 @@ Meteor.methods({
       notifyTimesheetAdmins(userId, ticketId, date, 'added').catch(() => {});
     }
 
-    return { entry: toPublicEntry(entry, display), session, update, unsentRedmine };
+    return { entry: toPublicEntry(entry, display), session, update };
   },
 
   /**
-   * Start a timer for a WorkItem. Closes any open timer first. The time is the
+   * Start a timer for a WorkItem (see `startTimer`). The time is the
    * server's (#959), one for the session closed, the one started and their
    * updates; a `now` older apps still send is ignored.
    */
   async 'timers.startSession'({ entryId, tz, discardSessionId } = {}) {
-    const now = Date.now();
     const identity = await requireIdentity(this);
     const userId = identity.userId;
     if (!isValidId(entryId)) throw new Meteor.Error('not-found', 'WorkItem not found');
@@ -843,35 +941,19 @@ Meteor.methods({
     if (entry.userId !== userId) throw new Meteor.Error('forbidden', 'Forbidden');
     if (isPreviousDate(entry.date, tz)) throw new Meteor.Error('invalid-date', 'Cannot start a timer on a previous day');
 
-    const clockEventId = await requireActiveShift(userId);
-    const previous = await closeRunningSession(userId, now);
-    const sessionId = await Timers.insertAsync({
-      workItemId: entryId,
-      userId,
-      clockEventId,
-      date: entry.date,
-      startTime: now,
-      endTime: null,
-      createdAt: new Date(now),
-      ...(await redmineStampFor(entry)),
-    });
-    const session = await Timers.findOneAsync(sessionId);
-    const update = await announceStart(userId, session, previous, discardSessionId);
+    const { started, previous, update } = await startTimer(userId, entry, discardSessionId, tz);
     return {
-      session: toPublicSession(session),
+      session: toPublicSession(started),
       closedSessionId: previous?._id.toHexString() ?? null,
       update,
-      unsentRedmine: await unsentRedmineFor(userId, previous),
     };
   },
 
   /**
    * Stop a running timer session, and say so in Huddle. `discardUpdate` is for
    * a stint its owner chose not to keep: the session's own "Started" update is
-   * removed instead, and nothing is posted. `unsentRedmine` is what the session
-   * left to send to Redmine, if anything (see `unsentRedmineFor`). The time is
-   * the server's (#959), shared with the update; a `now` older apps still send
-   * is ignored.
+   * removed instead, and nothing is posted. The time is the server's (#959),
+   * shared with the update; a `now` older apps still send is ignored.
    */
   async 'timers.stopSession'({ sessionId, discardUpdate = false } = {}) {
     const now = Date.now();
@@ -893,11 +975,7 @@ Meteor.methods({
     let update = null;
     if (discardUpdate === true) await discardTimerUpdate(userId, session);
     else update = await postTimerUpdate(TimerUpdate.STOPPED, session, { at: now });
-    return {
-      session: toPublicSession(updated),
-      update,
-      unsentRedmine: await unsentRedmineFor(userId, updated),
-    };
+    return { session: toPublicSession(updated), update };
   },
 
   /** Update a WorkItem's note, duration, and/or ticket. */

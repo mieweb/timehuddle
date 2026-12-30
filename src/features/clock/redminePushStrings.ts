@@ -1,7 +1,7 @@
 /**
  * The words for sending ticket time to Redmine, shared by the two places that
  * send it: the push dialog on the Clock page (`RedminePushPanel`) and the
- * prompt shown when a ticket timer ends (`timers/RedmineSendPrompt`).
+ * Send time to Redmine prompt for a session (`session-log/RedmineSendPrompt`).
  */
 import type { RedmineTimeEntryPushOutcome } from '../../lib/api';
 
@@ -10,6 +10,13 @@ import type { RedmineTimeEntryPushOutcome } from '../../lib/api';
  * dialog, so the dialog's summary reloads.
  */
 export const REDMINE_TIME_SENT_EVENT = 'redmine:time-sent';
+
+export const pushPanelText = {
+  send: 'Send work entries to Redmine',
+  reviewOther: 'Review other entries',
+  requiresIdle: 'Clock out and stop every ticket timer before sending time to Redmine',
+  noneLeft: 'There are no entries left to review here.',
+};
 
 /**
  * Tells open screens a ticket's time changed (#916): "Never send" lowers its
@@ -33,6 +40,10 @@ const FAILURE_TEXT: Record<string, string> = {
   'no-log-time-permission': 'Your Redmine role is missing “Log spent time”',
   'rejected-by-redmine': 'Redmine rejected the entry',
   unreachable: 'Could not reach Redmine',
+  'send-check-failed':
+    'Not sent: TimeHuddle could not check whether Redmine already has this entry. Try again once Redmine is reachable',
+  'send-unconfirmed':
+    'Not sent again: Redmine has an entry that could be this one, and TimeHuddle cannot tell for sure. Check Redmine, delete any extra copy, then send again',
   'hours-mismatch': 'Redmine stored different hours than we sent',
   'no-entry-id': 'Redmine did not return an entry id',
   unconfirmed: 'Sent, but Redmine did not let us confirm it',
@@ -45,6 +56,8 @@ const FAILURE_TEXT: Record<string, string> = {
     'Billable status changed in Redmine since you opened this. Nothing was sent: close it and open it again to review the new value',
   'billable-required': 'Choose a Billable status: Redmine requires one',
   'invalid-billable': 'Redmine does not offer that Billable status. Choose another',
+  'sent-from-panel': 'This day’s time on the issue was already sent from the Clock page',
+  'discarded-from-panel': 'This day’s time on the issue was marked Never send on the Clock page',
 };
 
 /**

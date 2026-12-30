@@ -1,20 +1,19 @@
 /**
  * Timer helpers the clock domain needs: pause/resume/stop close or restart the
  * user's running work-timer, and the timesheet nests each shift's ticket
- * sessions under it. Port of the timer-session helpers in
- * backend/src/services/timer.service.ts (closeRunningForUser, closeAllForUser,
- * findClosedAtTime, restartTimerForWorkItem).
+ * sessions under it.
  *
  * Writes go through the native driver on the shared `timers` collection, so they
  * land in the oplog and the `timers.liveForUser` publication stays reactive —
  * no explicit broadcast needed (the Fastify version pinged a WebSocket here).
  */
+import { Meteor } from 'meteor/meteor';
 import { MongoInternals } from 'meteor/mongo';
-import { rawDb, isValidId } from './collections';
+import { rawDb, isValidId, isObjectIdHex } from './collections';
 import { normalizeSource, refKey, resolveTicketRefs, sourceSelector } from './ticket-refs';
 import { sumClosedSessions, ticketDayKey, ticketDayTotals } from './redmine-net-hours';
 import { linkedIssueIdOf } from './ticket-link-core';
-import { postTimerUpdate } from './timer-updates';
+import { postTimerUpdates } from './timer-updates';
 import { TimerUpdate } from './timer-updates-core';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
@@ -35,54 +34,54 @@ function workItems() {
 }
 
 /**
- * Close the user's single running timer session (if any), and say so in Huddle
- * (#681). Returns its hex id or null.
+ * A start, switch, pause or resume writes the open shift first, even when no
+ * timer exists yet. Concurrent transitions on that shift then conflict, and
+ * Mongo retries the whole transaction with a fresh view of breaks and timers.
+ * A clock-out writes the same document. A stalled transaction cannot lose a
+ * lease and later commit a stale insert. Keep Huddle and other side effects
+ * outside the retryable callback.
  */
-export async function closeRunningForUser(userId, now) {
-  const running = await timers().findOne({ userId, endTime: null });
-  if (!running) return null;
-  const durationSeconds = Math.max(0, Math.floor((now - running.startTime) / 1000));
-  const closed = await timers().updateOne(
-    { _id: running._id, endTime: null },
-    { $set: { endTime: now, durationSeconds } }
+export function withTimerTransition(userId, clockEventId, work) {
+  const db = rawDb();
+  return db.client.withSession((session) =>
+    session.withTransaction(async () => {
+      const shift = await db.collection('clockevents').updateOne(
+        { _id: new ObjectId(clockEventId), userId, endTime: null },
+        { $inc: { timerRevision: 1 } },
+        { session },
+      );
+      if (!shift.matchedCount) throw new Meteor.Error('no-active-shift', 'Clock in to start a ticket timer');
+      return work(session, Date.now());
+    }),
   );
-  // Someone else (another tab, a clock-out) closed it first: nothing to say.
-  if (!closed.modifiedCount) return null;
-  await postTimerUpdate(TimerUpdate.STOPPED, running, { at: justBefore(now) });
-  return running._id.toHexString();
 }
 
 /**
- * Close every running timer session for the user, at clock-out. Nothing is
- * posted for it: the session's "Working on …" update shows its time, stopped,
- * and the clock-out says the rest. With `startedBy`, only those that began at
- * or before it: finishing a clock-out late must not close a timer of the shift
- * the person has started since. Returns how many were closed.
+ * Close running sessions, newest first. When finishing a clock-out late, use
+ * the event id even if a timer started after the close time was calculated.
+ * Only legacy sessions without an event id need the timestamp cutoff.
  */
-export async function closeAllForUser(userId, now, { startedBy } = {}) {
-  const running = await timers()
-    .find({ userId, endTime: null, ...(startedBy == null ? {} : { startTime: { $lte: startedBy } }) })
-    .toArray();
-  if (running.length === 0) return 0;
-  let closedCount = 0;
-  for (const session of running) {
-    const closed = await timers().updateOne(
-      { _id: session._id, endTime: null },
+export async function closeAllForUser(userId, now, { clockEventId, session } = {}) {
+  const filter = { userId, endTime: null };
+  if (clockEventId) {
+    filter.$or = [{ clockEventId }, { clockEventId: null, startTime: { $lte: now } }];
+  }
+  const running = await timers().find(filter, { session }).sort({ startTime: -1 }).toArray();
+  const closed = [];
+  for (const timer of running) {
+    const result = await timers().updateOne(
+      { _id: timer._id, endTime: null },
       {
         $set: {
-          endTime: now,
-          durationSeconds: Math.max(0, Math.floor((now - session.startTime) / 1000)),
+          endTime: Math.max(now, timer.startTime),
+          durationSeconds: Math.max(0, Math.floor((now - timer.startTime) / 1000)),
         },
-      }
+      },
+      { session },
     );
-    if (closed.modifiedCount) closedCount += 1;
+    if (result.modifiedCount) closed.push(timer);
   }
-  return closedCount;
-}
-
-/** Find the timer session that closed exactly at `endTime` for the user. */
-export function findClosedAtTime(userId, endTime) {
-  return timers().findOne({ userId, endTime });
+  return closed;
 }
 
 /**
@@ -168,12 +167,12 @@ export async function redmineTicketDaysFor(userId, { includeLinked = true, only 
  * On the session, not the work item, because one work item spans a whole day
  * and is reused after a break, and the link may change in between.
  */
-export async function redmineStampFor(workItem) {
+export async function redmineStampFor(workItem, session) {
   if (normalizeSource(workItem?.source) !== 'huddle') return {};
   if (!ObjectId.isValid(workItem.ticketId)) return {};
   const ticket = await rawDb()
     .collection('tickets')
-    .findOne({ _id: new ObjectId(workItem.ticketId) }, { projection: { linkedIssue: 1 } });
+    .findOne({ _id: new ObjectId(workItem.ticketId) }, { session, projection: { linkedIssue: 1 } });
   const redmineIssueId = linkedIssueIdOf(ticket);
   return redmineIssueId ? { redmineIssueId } : {};
 }
@@ -205,29 +204,74 @@ export async function redmineClosedSecondsUntil(userId, ticketId, date, cutoffMs
 }
 
 /**
- * Start a fresh running timer for a work item (used when a break ends), and
- * say so in Huddle (#681).
- * `clockEventId` ties the new session to the shift it resumes inside, the same
- * way `timers.startSession` does, so the Dashboard timesheet can nest it.
+ * The caller's timer running on `entry`'s ticket, whichever day's work item it
+ * runs under (a timer started yesterday runs on yesterday's), or null.
  */
-export async function restartTimerForWorkItem(userId, workItemId, now, clockEventId = null) {
-  if (!isValidId(workItemId)) return null;
-  const workItem = await workItems().findOne({ _id: new ObjectId(workItemId) });
-  if (!workItem) return null;
-  const session = {
+export async function runningOnTicket(userId, entry, session) {
+  const sourceOf = (item) => item.source || 'huddle';
+  const items = await workItems()
+    .find({ userId, ticketId: entry.ticketId }, { session, projection: { source: 1 } })
+    .toArray();
+  const ids = items
+    .filter((item) => sourceOf(item) === sourceOf(entry))
+    .map((item) => item._id.toHexString());
+  return timers().findOne({ userId, workItemId: { $in: ids }, endTime: null }, { session });
+}
+
+/** A named zone lets an overnight run keep its local midnights across DST.
+ * Intl also accepts numeric offsets, which don't identify a time zone. */
+function isTimerZone(tz) {
+  if (typeof tz !== 'string' || !/^[A-Za-z]/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function insertTicketTimer(userId, workItem, clockEventId, now, session, tz) {
+  const timer = {
     _id: new ObjectId(),
-    workItemId,
+    workItemId: workItem._id.toHexString(),
     userId,
     clockEventId,
     date: workItem.date,
+    ...(isTimerZone(tz) && { tz }),
     startTime: now,
     endTime: null,
-    createdAt: new Date(),
-    ...(await redmineStampFor(workItem)),
+    createdAt: new Date(now),
+    ...(await redmineStampFor(workItem, session)),
   };
-  await timers().insertOne(session);
-  await postTimerUpdate(TimerUpdate.RESUMED, session, { remember: true });
-  return session;
+  await timers().insertOne(timer, { session });
+  return timer;
+}
+
+/** Restart every timer the break stopped, in the same transaction as closing the break. */
+export async function restartBreakTimers(userId, clockEventId, breakStart, now, session) {
+  const stopped = await timers()
+    .find({ userId, endTime: breakStart }, { session, projection: { workItemId: 1, tz: 1 } })
+    .sort({ startTime: 1 })
+    .toArray();
+  const ids = stopped.map((timer) => timer.workItemId).filter(isObjectIdHex);
+  if (!ids.length) return [];
+  const found = await workItems()
+    .find({ userId, _id: { $in: ids.map((id) => new ObjectId(id)) } }, { session })
+    .toArray();
+  const items = new Map(found.map((item) => [item._id.toHexString(), item]));
+  const started = [];
+  for (const { workItemId, tz } of stopped) {
+    const item = items.get(workItemId);
+    if (!item || (await runningOnTicket(userId, item, session))) continue;
+    started.push(await insertTicketTimer(userId, item, clockEventId, now, session, tz));
+  }
+  return started;
+}
+
+/** GitHub lookups can take seconds. Announce only after the entire break change commits. */
+export async function announceBreakTimers(timers, now, paused) {
+  if (paused) await postTimerUpdates(TimerUpdate.STOPPED, timers, { at: justBefore(now) });
+  else await postTimerUpdates(TimerUpdate.RESUMED, timers, { remember: true, at: now });
 }
 
 /**

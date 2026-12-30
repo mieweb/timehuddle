@@ -14,8 +14,8 @@ import {
   isPushable,
   buildPushRows,
   roundUpMinutes,
+  loggedDaySeconds,
   owedDaySeconds,
-  sendableForTicketDay,
   unsentTotals,
 } from '../server/redmine-time-entries';
 
@@ -202,6 +202,28 @@ const sent = (key: string, seconds: number, minutes = Math.round(seconds / 60)) 
   new Map([[key, { seconds, discardedSeconds: 0, minutes }]]);
 
 describe('unsentTotals (D5 — pushing a ticket-day more than once)', () => {
+  it('rounds only the time a session log has not sent (#981)', () => {
+    // 15 legacy minutes plus 20 session minutes logged as 16: only the
+    // legacy 15 is left, and at a 15-minute step it is 15, not 29.
+    const ledger = new Map([
+      [
+        '15|2026-12-21',
+        {
+          seconds: 1200,
+          discardedSeconds: 0,
+          minutes: 16,
+          sessions: new Map([['huddle:a', { seconds: 1200, minutes: 16 }]]),
+        },
+      ],
+    ]);
+    const [row] = unsentTotals(
+      [{ ticketId: '15', date: '2026-12-21', seconds: 2100 }],
+      ledger,
+      new Map([['15|2026-12-21', 15]]),
+    );
+    expect(row).toMatchObject({ seconds: 900, minutes: 15 });
+  });
+
   it('sends only the work done after an earlier push', () => {
     // The case that surfaced this: #15 pushed mid-day at 4546s, then worked
     // another 2215s. Only the 2215s may go up, as its own entry.
@@ -316,31 +338,6 @@ describe('unsentTotals (D5 — pushing a ticket-day more than once)', () => {
   });
 });
 
-describe('sendableForTicketDay (#688 — what a timer that just ended left to send)', () => {
-  const unsent = [
-    { ticketId: '15', date: '2026-09-21', seconds: 2215, alreadySentSeconds: 4546, minutes: 37 },
-    { ticketId: '15', date: '2026-09-22', seconds: 600, alreadySentSeconds: 0, minutes: 10 },
-    { ticketId: '20', date: '2026-09-21', seconds: 20, alreadySentSeconds: 0, minutes: 0 },
-  ];
-
-  it('is the one issue-day asked for, in the hours a send would use', () => {
-    expect(sendableForTicketDay(unsent, '15', '2026-09-21')).toEqual({
-      ticketId: '15',
-      date: '2026-09-21',
-      hours: 0.62,
-    });
-  });
-
-  it('is nothing for an issue-day with no unsent time', () => {
-    expect(sendableForTicketDay(unsent, '15', '2026-09-23')).toBeNull();
-    expect(sendableForTicketDay([], '15', '2026-09-21')).toBeNull();
-  });
-
-  it('is nothing for new time Redmine already covers', () => {
-    expect(sendableForTicketDay(unsent, '20', '2026-09-21')).toBeNull();
-  });
-});
-
 describe("rounding up (the Redmine server's setting)", () => {
   const KEY = '7|2026-10-29';
   const step = (minutes: number) => new Map([[KEY, minutes]]);
@@ -359,6 +356,15 @@ describe("rounding up (the Redmine server's setting)", () => {
     expect(owedDaySeconds(10 * 60, 7 * 60, 15)).toBe(15 * 60);
     // Without a step, the time kept to send counts exactly.
     expect(owedDaySeconds(10 * 60 + 30, 7 * 60, undefined)).toBe(3 * 60 + 30);
+  });
+
+  it('counts what a session time log sent as the minutes it logged (#981)', () => {
+    // 20m worked, 16m of it logged and sent from a session: 16m, not 20m rounded.
+    expect(loggedDaySeconds(20 * 60, 0, 15, { seconds: 20 * 60, minutes: 16 })).toBe(16 * 60);
+    // 5m more after the session still rounds up on its own.
+    expect(loggedDaySeconds(25 * 60, 0, 15, { seconds: 20 * 60, minutes: 16 })).toBe(31 * 60);
+    // With nothing sent from a session, as before.
+    expect(loggedDaySeconds(7 * 60, 0, 15, undefined)).toBe(15 * 60);
   });
 
   it('sends exact minutes, with no rounding detail, for a server that does not round', () => {
