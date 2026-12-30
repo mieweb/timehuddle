@@ -27,7 +27,7 @@ import {
   type ScheduleRule,
 } from '@timehuddle/standup-schedule';
 import { AppModal } from '@ui/AppModal';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   ApiError,
@@ -35,6 +35,7 @@ import {
   type StandupScheduleChange,
   type StandupScheduleState,
 } from '../../lib/api';
+import { useRefresh } from '../../lib/RefreshContext';
 import { STANDUP_SCHEDULE_STRINGS as S } from './settingsCopy';
 import {
   DAILY,
@@ -303,10 +304,12 @@ function ScheduleEditor({ state, now, saving, error, onSave, onClose }: EditorPr
 export function StandupScheduleRow({ teamId }: { teamId: string }) {
   const [state, setState] = useState<StandupScheduleState | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const request = useRef(0);
   const [saving, setSaving] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [confirm, setConfirm] = useState<'disable' | Date | null>(null);
+  const [dialog, setDialog] = useState<{
+    action: 'edit' | 'disable' | Date;
+    revision: string | null;
+  } | null>(null);
   const [now, setNow] = useState<Date | null>(null);
 
   function receive(response: StandupScheduleState) {
@@ -314,20 +317,27 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
     setNow(new Date(response.serverNow));
   }
 
+  const load = useCallback(
+    async (afterConflict = false) => {
+      const id = ++request.current;
+      try {
+        const response = await teamApi.getStandupSchedule(teamId);
+        if (id !== request.current) return;
+        receive(response);
+        setFailure(afterConflict ? S.conflict : null);
+      } catch {
+        if (id === request.current) setFailure(S.loadFailed);
+      }
+    },
+    [teamId],
+  );
+  useRefresh(load, !saving);
   useEffect(() => {
-    let canceled = false;
-    teamApi
-      .getStandupSchedule(teamId)
-      .then((response) => {
-        if (!canceled) receive(response);
-      })
-      .catch(() => {
-        if (!canceled) setFailure(S.loadFailed);
-      });
+    void load();
     return () => {
-      canceled = true;
+      request.current++;
     };
-  }, [teamId, reload]);
+  }, [load]);
 
   // Keep long-lived previews current without trusting the device's wall clock.
   useEffect(() => {
@@ -341,23 +351,24 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
 
   async function update(change: StandupScheduleChange) {
     if (saving) return;
+    // A read begun before this write must not overwrite its response.
+    request.current++;
     setSaving(true);
     setFailure(null);
     try {
       receive(await teamApi.updateStandupSchedule(teamId, change));
-      setEditing(false);
+      setDialog(null);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'conflict') {
-        setFailure(S.conflict);
-        setEditing(false);
+        setDialog(null);
         setState(null);
-        setReload((value) => value + 1);
+        await load(true);
       } else {
+        if (dialog?.action !== 'edit') setDialog(null);
         setFailure(S.saveFailed);
       }
     } finally {
       setSaving(false);
-      setConfirm(null);
     }
   }
 
@@ -371,7 +382,7 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
           size="sm"
           onClick={() => {
             setFailure(null);
-            setReload((value) => value + 1);
+            void load();
           }}
         >
           {S.retry}
@@ -382,6 +393,14 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
 
   const { schedule, canManage } = state;
   const revision = schedule?.revision ?? null;
+  // Never apply an existing draft or confirmation to a newly fetched rule.
+  if (dialog && (!canManage || dialog.revision !== revision)) {
+    setDialog(null);
+    setFailure(S.conflict);
+  }
+  const action = dialog?.action;
+  const editing = action === 'edit';
+  const confirm = editing ? null : action;
   const dates = schedule && !schedule.paused ? previewStarts(schedule, state, now) : [];
   const ended = schedule && !schedule.paused && !dates.length;
   return (
@@ -416,7 +435,7 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
               disabled={saving}
               onClick={() => {
                 setFailure(null);
-                setEditing(true);
+                setDialog({ action: 'edit', revision });
               }}
             >
               {schedule ? S.edit : S.set}
@@ -446,12 +465,17 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
               size="sm"
               variant="outline"
               disabled={saving}
-              onClick={() => setConfirm(dates[0])}
+              onClick={() => setDialog({ action: dates[0], revision })}
             >
               {S.skip}
             </Button>
           )}
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => setConfirm('disable')}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => setDialog({ action: 'disable', revision })}
+          >
             {S.turnOff}
           </Button>
         </ButtonGroup>
@@ -464,7 +488,7 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
           saving={saving}
           error={failure}
           onClose={() => {
-            setEditing(false);
+            setDialog(null);
             setFailure(null);
           }}
           onSave={(rule) => void update({ action: 'save', rule, revision })}
@@ -473,7 +497,7 @@ export function StandupScheduleRow({ teamId }: { teamId: string }) {
       {confirm && schedule && canManage && (
         <AlertDialog
           open
-          onOpenChange={(open) => !open && setConfirm(null)}
+          onOpenChange={(open) => !open && setDialog(null)}
           title={confirm === 'disable' ? S.turnOffTitle : S.skipTitle}
           description={
             confirm === 'disable'

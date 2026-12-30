@@ -1,8 +1,18 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import type { StandupSchedule } from '@timehuddle/standup-schedule';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError, teamApi, type StandupScheduleState } from '../../lib/api';
+import { RefreshProvider, useRefreshTrigger } from '../../lib/RefreshContext';
 import { StandupScheduleRow } from './StandupScheduleRow';
 import { STANDUP_SCHEDULE_STRINGS as S } from './settingsCopy';
 import {
@@ -66,6 +76,44 @@ const update = vi.mocked(teamApi.updateStandupSchedule);
 const first = '2027-01-04T14:00:00.000Z';
 const when = (date: string) => formatStart(new Date(date), schedule.timeZone);
 const button = (name: string) => screen.findByRole('button', { name });
+
+function renderWithRefresh() {
+  const { result } = renderHook(useRefreshTrigger, {
+    wrapper: ({ children }) => (
+      <RefreshProvider>
+        <StandupScheduleRow teamId="current-team" />
+        {children}
+      </RefreshProvider>
+    ),
+  });
+  return () => result.current();
+}
+
+// Keep the read outstanding across another interaction. A handler that fires
+// the request without returning its promise would finish the pull immediately.
+async function holdRefresh(refresh: () => Promise<void>) {
+  let respond!: (value: StandupScheduleState) => void;
+  get.mockReturnValueOnce(
+    new Promise((resolve) => {
+      respond = resolve;
+    }),
+  );
+  const finished = vi.fn();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = refresh().then(finished);
+  });
+  expect(get.mock.calls).toEqual([['current-team'], ['current-team']]);
+  expect(finished).not.toHaveBeenCalled();
+
+  return async (value: StandupScheduleState) => {
+    await act(async () => {
+      respond(value);
+      await pending;
+    });
+    expect(finished).toHaveBeenCalledOnce();
+  };
+}
 
 beforeEach(() => {
   get.mockReset().mockResolvedValue(state);
@@ -255,6 +303,66 @@ describe('Standup schedule', () => {
       ['team', { action: 'resume', revision: 'r2' }],
       ['team', { action: 'disable', revision: 'r3' }],
     ]);
+  });
+
+  it('keeps pull-to-refresh pending until the current schedule and permissions arrive', async () => {
+    const refresh = renderWithRefresh();
+    await button(S.edit);
+    expect(screen.getByText(when(first))).toBeTruthy();
+
+    const respond = await holdRefresh(refresh);
+    await respond({
+      ...state,
+      canManage: false,
+      schedule: { ...schedule, paused: true, revision: 'r2' },
+    });
+    expect(screen.getByText(S.paused)).toBeTruthy();
+    expect(screen.queryByText(when(first))).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('ignores refresh data that arrives after a successful pause', async () => {
+    const refresh = renderWithRefresh();
+    const pause = await button(S.pause);
+    const respond = await holdRefresh(refresh);
+    update.mockResolvedValueOnce({
+      ...state,
+      schedule: { ...schedule, paused: true, revision: 'r2' },
+    });
+    fireEvent.click(pause);
+    await button(S.resume);
+    await respond(state);
+
+    expect(screen.getByText(S.paused)).toBeTruthy();
+    fireEvent.click(await button(S.resume));
+    expect(update).toHaveBeenLastCalledWith('current-team', { action: 'resume', revision: 'r2' });
+    await button(S.pause);
+  });
+
+  it('does not let a draft overwrite another admin’s changes after refresh', async () => {
+    const refresh = renderWithRefresh();
+    fireEvent.click(await button(S.edit));
+    fireEvent.click(screen.getByRole('radio', { name: S.daily }));
+
+    // Same revision, newer server time. Keep unsaved changes intact.
+    get.mockResolvedValueOnce({ ...state, serverNow: '2027-01-04T12:01:00.000Z' });
+    await act(refresh);
+    expect((screen.getByRole('radio', { name: S.daily }) as HTMLInputElement).checked).toBe(true);
+
+    get.mockResolvedValueOnce({
+      ...state,
+      schedule: { ...schedule, rrule: WEEKDAYS, revision: 'r2' },
+    });
+
+    await act(refresh);
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(S.conflict)).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(await button(S.edit));
+    expect((screen.getByRole('radio', { name: S.weekdays }) as HTMLInputElement).checked).toBe(
+      true,
+    );
   });
 
   it('reloads after a conflict rather than retrying on another occurrence', async () => {
