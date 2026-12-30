@@ -57,6 +57,6 @@
     "modern": true
   },
   "overrides": {
-    "node-forge": "^1.4.4"
+    "node-forge": "^1.5.0"
   }
 }
