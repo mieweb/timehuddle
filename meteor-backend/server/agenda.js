@@ -36,6 +36,7 @@ import {
   notifyClockOutClaimed,
 } from './notify-core';
 import { announceStandup } from './conversations';
+import { defineStandupJobs, startStandupRecovery } from './standup-job';
 import { huddleUrl } from './huddle-url-core';
 import { syncAllLinks } from './repo-sync';
 import {
@@ -356,6 +357,8 @@ export async function initAgenda() {
     await job.remove();
   });
 
+  defineStandupJobs(_agenda);
+
   // ── Job: tell the team a standup started, once its undo window is over (#967) ─
   _agenda.define(STANDUP_ANNOUNCE_JOB, async (job) => {
     const { teamId, conversationId, starterId } = job.attrs.data;
@@ -438,8 +441,9 @@ export async function initAgenda() {
     await _agenda.start();
     await _agenda.every('1 minute', POST_SWEEP_JOB);
     await _agenda.every('10 minutes', REPO_SYNC_JOB);
+    await startStandupRecovery(_agenda);
     console.log(
-      '[agenda] processor started — jobs: shift-4h-reminder, shift-end-reminder, shift-auto-clockout, shift-missed-clockout, clock-in-notice, clock-out-notice, huddle-post-deliver, huddle-mention-retry, huddle-post-sweep, repo-links-sync',
+      '[agenda] processor started — jobs: shift-4h-reminder, shift-end-reminder, shift-auto-clockout, shift-missed-clockout, clock-in-notice, clock-out-notice, huddle-post-deliver, huddle-mention-retry, huddle-post-sweep, repo-links-sync, standup-start, standup-start-sweep',
     );
   } else {
     console.log(

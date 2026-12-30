@@ -6,6 +6,7 @@
  */
 // autoReconnectWs removed - no longer needed after migrating tickets to wormhole
 import { CapacitorHttp } from '@capacitor/core';
+import type { ScheduleRule, StandupHistory, StandupSchedule } from '@timehuddle/standup-schedule';
 import type { RecordStatus, SourceServer, TicketRecord } from '@timehuddle/ticket-sources';
 import type { TimeSpan } from '@timehuddle/time-spans';
 import type { DetailedError } from 'tus-js-client';
@@ -1391,6 +1392,8 @@ export interface HuddleConversation {
   dateKey?: string;
   startedAt?: string | null;
   startedBy?: string | null;
+  /** Scheduled standups have no human starter. */
+  scheduled?: boolean;
   /** Workday only: when the next huddle closed it; null while open. */
   closedAt?: string | null;
   /** Only on a conversation I just started by hand: how long (ms) I can undo it (#967). */
@@ -1809,7 +1812,25 @@ export interface TeamInvitation {
   revokedAt?: string;
 }
 
+export interface StandupScheduleState extends StandupHistory {
+  schedule: StandupSchedule | null;
+  canManage: boolean;
+  serverNow: string;
+}
+
+export type StandupScheduleChange = { revision: string | null } & (
+  | { action: 'save'; rule: ScheduleRule }
+  | { action: 'pause' | 'resume' | 'disable' }
+  | { action: 'skip'; occurrence: string }
+);
+
 export const teamApi = {
+  getStandupSchedule: (teamId: string) =>
+    wormholeCall<StandupScheduleState>('huddle.standupSchedule.get', { teamId }),
+
+  updateStandupSchedule: (teamId: string, change: StandupScheduleChange) =>
+    wormholeCall<StandupScheduleState>('huddle.standupSchedule.update', { teamId, ...change }),
+
   getTeams: () =>
     wormholeCall<{ teams: Team[]; pendingRequests: TeamJoinRequest[] }>('teams.list', {}),
 

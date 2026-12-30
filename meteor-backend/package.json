@@ -22,6 +22,7 @@
     "@timehuddle/build-info": "file:../packages/build-info",
     "@timehuddle/ota-version": "file:../packages/ota-version",
     "@timehuddle/plan-items": "file:../packages/plan-items",
+    "@timehuddle/standup-schedule": "file:../packages/standup-schedule",
     "@timehuddle/ticket-sources": "file:../packages/ticket-sources",
     "@timehuddle/time-spans": "file:../packages/time-spans",
     "agenda": "^6.2.5",

@@ -1,0 +1,459 @@
+import {
+  Alert,
+  AlertDialog,
+  Badge,
+  Button,
+  ButtonGroup,
+  Checkbox,
+  CheckboxGroup,
+  DateInput,
+  Input,
+  ModalBody,
+  ModalClose,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+  Radio,
+  RadioGroup,
+  Select,
+  Spinner,
+  Text,
+} from '@mieweb/ui';
+import {
+  localDate,
+  parseRule,
+  validateRule,
+  type ScheduleRule,
+} from '@timehuddle/standup-schedule';
+import { AppModal } from '@ui/AppModal';
+import { useEffect, useMemo, useState } from 'react';
+
+import {
+  ApiError,
+  teamApi,
+  type StandupScheduleChange,
+  type StandupScheduleState,
+} from '../../lib/api';
+import { STANDUP_SCHEDULE_STRINGS as S } from './settingsCopy';
+import {
+  DAILY,
+  DAYS,
+  WEEKDAYS,
+  dayName,
+  describeBounds,
+  describeSchedule,
+  formatStart,
+  isoDate,
+  pickerDate,
+  previewStarts,
+} from './standupSchedule';
+
+function Preview({
+  dates,
+  timeZone,
+  paused,
+}: {
+  dates: Date[];
+  timeZone: string;
+  paused: boolean;
+}) {
+  return (
+    <div aria-live="polite" className="space-y-1">
+      <Text size="sm" weight="medium">
+        {paused ? S.whenResumed : S.next}
+      </Text>
+      {dates.length === 0 && (
+        <Text variant="muted" size="sm">
+          {S.noStarts}
+        </Text>
+      )}
+      {dates.map((date) => (
+        <Text key={date.toISOString()} size="sm" variant="muted">
+          {formatStart(date, timeZone)}
+        </Text>
+      ))}
+    </div>
+  );
+}
+
+interface EditorProps {
+  state: StandupScheduleState;
+  now: Date;
+  saving: boolean;
+  error: string | null;
+  onSave: (rule: ScheduleRule) => void;
+  onClose: () => void;
+}
+
+function ScheduleEditor({ state, now, saving, error, onSave, onClose }: EditorProps) {
+  const { schedule } = state;
+  const original = schedule?.rrule ?? WEEKDAYS;
+  const [preset, setPreset] = useState(
+    original === DAILY || original === WEEKDAYS ? original : 'selected',
+  );
+  const [days, setDays] = useState(() => parseRule(original).days);
+  const [weeks, setWeeks] = useState(() => String(parseRule(original).interval));
+  const [time, setTime] = useState(schedule?.time ?? '09:00');
+  const [timeZone, setTimeZone] = useState(
+    () => schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
+  const [startDate, setStartDate] = useState(() => schedule?.startDate ?? localDate(now, timeZone));
+  const [endDate, setEndDate] = useState(schedule?.endDate ?? '');
+  const [validStart, setValidStart] = useState(true);
+  const [validEnd, setValidEnd] = useState(true);
+  const zones = useMemo(() => {
+    const list = Intl.supportedValuesOf?.('timeZone') ?? [];
+    return Array.from(new Set(['UTC', timeZone, ...list]))
+      .sort()
+      .map((value) => ({ value, label: value }));
+  }, [timeZone]);
+
+  const selected = preset === 'selected';
+  const interval = Number(weeks);
+  const rrule = selected
+    ? `FREQ=WEEKLY;${interval === 1 ? '' : `INTERVAL=${interval};`}BYDAY=${days.join(',')}`
+    : preset;
+  const rule = { rrule, time, timeZone, startDate, ...(endDate && { endDate }) };
+
+  function problem() {
+    if (selected && !days.length) return S.emptyDays;
+    if (selected && (!Number.isSafeInteger(interval) || interval < 1)) return S.invalidInterval;
+    if (!validStart || !validEnd || !startDate) return S.validDates;
+    if (endDate && endDate < startDate) return S.invalidDates;
+    try {
+      validateRule(rule);
+      return null;
+    } catch {
+      return S.invalidSchedule;
+    }
+  }
+
+  const invalid = problem();
+  const title = schedule ? S.edit : S.set;
+  const locale = navigator.language;
+  return (
+    <AppModal
+      open
+      size="lg"
+      aria-label={title}
+      labels={{ close: S.close }}
+      onOpenChange={(open) => !open && !saving && onClose()}
+    >
+      <ModalHeader>
+        <ModalTitle>{title}</ModalTitle>
+        <ModalClose />
+      </ModalHeader>
+      <ModalBody>
+        <div className="space-y-4 py-1">
+          <RadioGroup
+            label={S.repeats}
+            value={preset}
+            onValueChange={setPreset}
+            orientation="horizontal"
+            className="min-w-0 [&_[data-slot=radio-group-items]]:flex-wrap"
+            disabled={saving}
+          >
+            <Radio value={DAILY} label={S.daily} />
+            <Radio value={WEEKDAYS} label={S.weekdays} />
+            <Radio value="selected" label={S.selected} />
+          </RadioGroup>
+          {selected && (
+            <>
+              <CheckboxGroup label={S.days}>
+                <div className="grid grid-cols-4 gap-x-2 gap-y-3 sm:grid-cols-7">
+                  {DAYS.map((day) => (
+                    <Checkbox
+                      key={day}
+                      label={dayName(day)}
+                      aria-label={dayName(day, 'long')}
+                      checked={days.includes(day)}
+                      disabled={saving}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setDays(DAYS.filter((d) => (d === day ? checked : days.includes(d))));
+                      }}
+                    />
+                  ))}
+                </div>
+              </CheckboxGroup>
+              <Input
+                label={S.interval}
+                type="number"
+                min={1}
+                step={1}
+                value={weeks}
+                disabled={saving}
+                onChange={(event) => setWeeks(event.target.value)}
+              />
+            </>
+          )}
+          <div className="grid gap-4 sm:grid-cols-[1fr_2fr]">
+            <DateInput
+              label={S.startTime}
+              inputType="time"
+              value={time}
+              timeFormat={
+                Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12
+                  ? '12-hour'
+                  : '24-hour'
+              }
+              minuteStep={1}
+              onChange={setTime}
+              disabled={saving}
+            />
+            <Select
+              label={S.timeZone}
+              searchable
+              searchPlaceholder={S.searchTimeZones}
+              noResultsText={S.noTimeZones}
+              value={timeZone}
+              options={zones}
+              onValueChange={setTimeZone}
+              disabled={saving}
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <DateInput
+              label={S.startDate}
+              showCalendar
+              required
+              locale={locale}
+              value={pickerDate(startDate)}
+              onChange={(value) => setStartDate(isoDate(value))}
+              onValidityChange={setValidStart}
+              disabled={saving}
+            />
+            <DateInput
+              label={S.endDate}
+              placeholder={S.noEnd}
+              showCalendar
+              locale={locale}
+              value={pickerDate(endDate)}
+              minDate={pickerDate(startDate)}
+              onChange={(value) => setEndDate(isoDate(value))}
+              onValidityChange={setValidEnd}
+              disabled={saving}
+            />
+          </div>
+          {invalid ? (
+            <Alert variant="warning">{invalid}</Alert>
+          ) : (
+            <Preview
+              dates={previewStarts(rule, state, now)}
+              timeZone={timeZone}
+              paused={!!schedule?.paused}
+            />
+          )}
+          {error && <Alert variant="danger">{error}</Alert>}
+        </div>
+      </ModalBody>
+      <ModalFooter>
+        <ButtonGroup>
+          <Button variant="ghost" disabled={saving} onClick={onClose}>
+            {S.cancel}
+          </Button>
+          <Button isLoading={saving} disabled={!!invalid || saving} onClick={() => onSave(rule)}>
+            {S.save}
+          </Button>
+        </ButtonGroup>
+      </ModalFooter>
+    </AppModal>
+  );
+}
+
+/** Key by team so a previous team's draft or pending response never follows a team switch. */
+export function StandupScheduleRow({ teamId }: { teamId: string }) {
+  const [state, setState] = useState<StandupScheduleState | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [confirm, setConfirm] = useState<'disable' | Date | null>(null);
+  const [now, setNow] = useState<Date | null>(null);
+
+  function receive(response: StandupScheduleState) {
+    setState(response);
+    setNow(new Date(response.serverNow));
+  }
+
+  useEffect(() => {
+    let canceled = false;
+    teamApi
+      .getStandupSchedule(teamId)
+      .then((response) => {
+        if (!canceled) receive(response);
+      })
+      .catch(() => {
+        if (!canceled) setFailure(S.loadFailed);
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [teamId, reload]);
+
+  // Keep long-lived previews current without trusting the device's wall clock.
+  useEffect(() => {
+    if (!state) return;
+    const received = performance.now();
+    const timer = setInterval(() => {
+      setNow(new Date(Date.parse(state.serverNow) + performance.now() - received));
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [state]);
+
+  async function update(change: StandupScheduleChange) {
+    if (saving) return;
+    setSaving(true);
+    setFailure(null);
+    try {
+      receive(await teamApi.updateStandupSchedule(teamId, change));
+      setEditing(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'conflict') {
+        setFailure(S.conflict);
+        setEditing(false);
+        setState(null);
+        setReload((value) => value + 1);
+      } else {
+        setFailure(S.saveFailed);
+      }
+    } finally {
+      setSaving(false);
+      setConfirm(null);
+    }
+  }
+
+  if (!state || !now) {
+    if (failure !== S.loadFailed) return <Spinner size="sm" label={S.loading} />;
+    return (
+      <Alert variant="danger">
+        {failure}
+        <Button
+          variant="link"
+          size="sm"
+          onClick={() => {
+            setFailure(null);
+            setReload((value) => value + 1);
+          }}
+        >
+          {S.retry}
+        </Button>
+      </Alert>
+    );
+  }
+
+  const { schedule, canManage } = state;
+  const revision = schedule?.revision ?? null;
+  const dates = schedule && !schedule.paused ? previewStarts(schedule, state, now) : [];
+  const ended = schedule && !schedule.paused && !dates.length;
+  return (
+    <section className="team-setting-standup-schedule mb-6 space-y-3" aria-label={S.title}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1 basis-48">
+          <div className="flex items-center gap-2">
+            <Text size="sm" weight="medium">
+              {S.title}
+            </Text>
+            <Badge
+              size="sm"
+              variant={!schedule || ended ? 'outline' : schedule.paused ? 'warning' : 'success'}
+            >
+              {!schedule ? S.off : ended ? S.ended : schedule.paused ? S.paused : S.active}
+            </Badge>
+          </div>
+          <Text variant="muted" size="xs" className="break-words">
+            {schedule ? describeSchedule(schedule) : S.description}
+          </Text>
+          {schedule && !canManage && (
+            <Text variant="muted" size="xs">
+              {describeBounds(schedule)}
+            </Text>
+          )}
+        </div>
+        {canManage && (
+          <ButtonGroup>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => {
+                setFailure(null);
+                setEditing(true);
+              }}
+            >
+              {schedule ? S.edit : S.set}
+            </Button>
+          </ButtonGroup>
+        )}
+      </div>
+      {schedule && dates.length > 0 && (
+        <Preview dates={dates} timeZone={schedule.timeZone} paused={false} />
+      )}
+      {schedule && canManage && (
+        <ButtonGroup>
+          {!ended && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={saving}
+              onClick={() =>
+                void update({ action: schedule.paused ? 'resume' : 'pause', revision })
+              }
+            >
+              {schedule.paused ? S.resume : S.pause}
+            </Button>
+          )}
+          {dates.length > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => setConfirm(dates[0])}
+            >
+              {S.skip}
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" disabled={saving} onClick={() => setConfirm('disable')}>
+            {S.turnOff}
+          </Button>
+        </ButtonGroup>
+      )}
+      {failure && !editing && <Alert variant="danger">{failure}</Alert>}
+      {editing && canManage && (
+        <ScheduleEditor
+          state={state}
+          now={now}
+          saving={saving}
+          error={failure}
+          onClose={() => {
+            setEditing(false);
+            setFailure(null);
+          }}
+          onSave={(rule) => void update({ action: 'save', rule, revision })}
+        />
+      )}
+      {confirm && schedule && canManage && (
+        <AlertDialog
+          open
+          onOpenChange={(open) => !open && setConfirm(null)}
+          title={confirm === 'disable' ? S.turnOffTitle : S.skipTitle}
+          description={
+            confirm === 'disable'
+              ? S.turnOffDescription
+              : S.skipDescription(formatStart(confirm, schedule.timeZone))
+          }
+          variant={confirm === 'disable' ? 'destructive' : 'warning'}
+          actionLabel={confirm === 'disable' ? S.turnOff : S.skip}
+          cancelLabel={S.cancel}
+          onAction={() =>
+            update(
+              confirm === 'disable'
+                ? { action: 'disable', revision }
+                : { action: 'skip', occurrence: confirm.toISOString(), revision },
+            )
+          }
+        />
+      )}
+    </section>
+  );
+}

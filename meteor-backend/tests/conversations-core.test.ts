@@ -299,6 +299,12 @@ describe('isFreshStart (#957)', () => {
     expect(isFreshStart(startedAgo(RESTART_GUARD_MS), now)).toBe(false);
   });
 
+  it('applies the same guard to a scheduled start without a person (#998)', () => {
+    const scheduled = (ms: number) => ({ ...startedAgo(ms, null), scheduled: true });
+    expect(isFreshStart(scheduled(1_000), now)).toBe(true);
+    expect(isFreshStart(scheduled(RESTART_GUARD_MS), now)).toBe(false);
+  });
+
   it('is never fresh for a workday a post opened, or none', () => {
     expect(isFreshStart(startedAgo(1_000, null), now)).toBe(false);
     expect(isFreshStart({ startedBy: 'admin' }, now)).toBe(false);

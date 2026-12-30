@@ -161,13 +161,15 @@ async function createNotificationOnce(notice, onceBy) {
 }
 
 /**
- * Tell the team, all but its starter, that `starterId` started a standup
- * (#957). Each person gets it once for that standup.
+ * A manual start notifies everyone except its starter (#957). A scheduled
+ * start has no actor and goes to the whole team, including admins (#998).
  */
 export async function notifyStandupStarted(team, starterId, workday) {
   const teamId = String(team._id);
   const conversationId = workday._id.toHexString();
-  const name = await userDisplayName(starterId);
+  const title = starterId
+    ? `Standup started by ${await userDisplayName(starterId)}`
+    : 'Standup started';
   const recipients = new Set([...(team.members ?? []), ...(team.admins ?? [])]);
   recipients.delete(starterId);
   await Promise.all(
@@ -175,13 +177,13 @@ export async function notifyStandupStarted(team, starterId, workday) {
       createNotificationOnce(
         {
           userId,
-          title: `Standup started by ${name}`,
+          title,
           body: `New updates in ${team.name} now go to this standup.`,
           data: {
             type: 'standup-started',
             teamId,
             conversationId,
-            userId: starterId,
+            ...(starterId && { userId: starterId }),
             url: huddleUrl({ teamId, conversationId }),
           },
         },

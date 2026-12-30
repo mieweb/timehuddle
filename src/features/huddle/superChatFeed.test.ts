@@ -21,6 +21,7 @@ import {
   topicTitle,
   inboxTitle,
   standupRange,
+  standupSpan,
   formatClockTime,
   withTopicConversations,
   postDestination,
@@ -244,6 +245,19 @@ describe('postsToConversations', () => {
         );
         const later = threads.find((c) => c.id === conversationThreadId(hex('b')));
         expect(later?.thread.map((m) => m.text)).toContain('You clocked out · 10:32 AM');
+      });
+
+      it('keeps earlier clock-ins out of a scheduled standup without a named starter', () => {
+        const scheduled = {
+          ...standup(hex('a'), iso(SEP_29_0930), null),
+          startedBy: null,
+          scheduled: true,
+        };
+        expect(standupSpan(scheduled)).toEqual({
+          from: SEP_29_0930,
+          to: Infinity,
+          reachBack: null,
+        });
       });
 
       it("shows the clock-in that opened a team's first standup, a moment before it", () => {
