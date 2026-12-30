@@ -1406,6 +1406,58 @@ export default function Huddle() {
     ? DESTINATION_TEXT.closedBadgeLabel(topicTitle(lockedWorkday))
     : undefined;
 
+  // The open conversation's header actions. Catch up is in every view; a team's
+  // bell is not, as the Personal view mixes teams. Passed as `headerActions`,
+  // not portaled: the header then clips the avatars instead of letting them run
+  // under the buttons.
+  const conversationActions = (
+    <div className="huddle-conversation-actions flex items-center gap-1">
+      <CatchUpButton
+        teamId={scope === 'team' ? selectedTeamId : null}
+        teamIds={catchUpTeamIds}
+        onClick={() => setCatchUpOpen(true)}
+      />
+      {scope === 'team' && selectedTeamId && (
+        <>
+          {lockedWorkday && (
+            // Phones leave it out: the list, the title and the message box already say it's closed.
+            <Badge
+              variant="secondary"
+              className="max-sm:hidden"
+              aria-label={lockedWorkdayNote}
+              title={lockedWorkdayNote}
+            >
+              {DESTINATION_TEXT.closedBadge}
+            </Badge>
+          )}
+          {otherAuthor && (
+            <MessageDirectlyButton
+              teamId={selectedTeamId}
+              personId={otherAuthor.id}
+              personName={otherAuthor.name}
+              onOpened={(direct) => void openTopic(direct.id)}
+              onUndone={(undone) => closeUndoneTopic(undone)}
+            />
+          )}
+          {activeTopic && (
+            <ConversationMenu
+              conversation={activeTopic}
+              canRenameForEveryone={
+                activeTopic.kind === 'group' &&
+                (activeTopic.createdBy === user?.id || viewerIsAdmin)
+              }
+              onChanged={() => void refreshTopics()}
+            />
+          )}
+          <HuddleNotifyMenu
+            teamId={selectedTeamId}
+            teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
+          />
+        </>
+      )}
+    </div>
+  );
+
   // Switching team or view leaves the open conversation behind. Compared with
   // the previous value so a linked conversation survives the first render.
   // Skipped until the teams are in: `scope` can only be trusted once
@@ -2067,6 +2119,7 @@ export default function Huddle() {
                             />
                           ) : undefined
                         }
+                        headerActions={conversationActions}
                         renderPlugins={renderPlugins}
                         renderMessageMedia={renderMessageMedia}
                         mediaFeedProps={mediaFeedProps}
@@ -2087,7 +2140,7 @@ export default function Huddle() {
                           placeholder: noticeOpen
                             ? NOTICE_TEXT.noReplies
                             : composerLocked
-                              ? DESTINATION_TEXT.lockedPlaceholder
+                              ? DESTINATION_TEXT.lockedBoxPlaceholder
                               : postingTeamId
                                 ? 'Share an update, or post a Pulse…'
                                 : 'Share an update…',
@@ -2148,12 +2201,10 @@ export default function Huddle() {
                                       : undefined
                                   }
                                 />
-                                {postingTeamId && (
-                                  // Locked with the message box: nothing to type into.
-                                  <TicketButton
-                                    focusEditor={focusChatComposer}
-                                    disabled={composerLocked}
-                                  />
+                                {postingTeamId && !composerLocked && (
+                                  // Left out while locked: nothing to type into, and the
+                                  // row is for choosing where the post goes.
+                                  <TicketButton focusEditor={focusChatComposer} />
                                 )}
                                 <ScheduledPostsButton
                                   posts={myScheduledPosts}
@@ -2176,7 +2227,7 @@ export default function Huddle() {
                               </div>
                               {/* The standalone Pulse app stays available beside the composer's +,
                                   even when the ribbon can open the in-app recorder. */}
-                              {pulseTarget && (
+                              {pulseTarget && !composerLocked && (
                                 <div
                                   className={`huddle-composer-pulse flex items-center gap-1.5 ${styles.pulseGroup}`}
                                 >
@@ -2219,54 +2270,6 @@ export default function Huddle() {
                 )}
               {addBackPrompt}
               {listHeaderEl && createPortal(inboxControls, listHeaderEl)}
-              {/* Catch up is in every view; a team's bell is not, as the Personal view mixes teams. */}
-              {conversationHeaderEl &&
-                createPortal(
-                  <div className="huddle-conversation-actions flex items-center gap-1">
-                    <CatchUpButton
-                      teamId={scope === 'team' ? selectedTeamId : null}
-                      teamIds={catchUpTeamIds}
-                      onClick={() => setCatchUpOpen(true)}
-                    />
-                    {scope === 'team' && selectedTeamId && (
-                      <>
-                        {lockedWorkday && (
-                          <Badge
-                            variant="secondary"
-                            aria-label={lockedWorkdayNote}
-                            title={lockedWorkdayNote}
-                          >
-                            {DESTINATION_TEXT.closedBadge}
-                          </Badge>
-                        )}
-                        {otherAuthor && (
-                          <MessageDirectlyButton
-                            teamId={selectedTeamId}
-                            personId={otherAuthor.id}
-                            personName={otherAuthor.name}
-                            onOpened={(direct) => void openTopic(direct.id)}
-                            onUndone={(undone) => closeUndoneTopic(undone)}
-                          />
-                        )}
-                        {activeTopic && (
-                          <ConversationMenu
-                            conversation={activeTopic}
-                            canRenameForEveryone={
-                              activeTopic.kind === 'group' &&
-                              (activeTopic.createdBy === user?.id || viewerIsAdmin)
-                            }
-                            onChanged={() => void refreshTopics()}
-                          />
-                        )}
-                        <HuddleNotifyMenu
-                          teamId={selectedTeamId}
-                          teamName={teamOptions.find((t) => t.id === selectedTeamId)?.name ?? ''}
-                        />
-                      </>
-                    )}
-                  </div>,
-                  conversationHeaderEl,
-                )}
             </>
           )}
         </div>

@@ -20,7 +20,7 @@ import { useEffect, useState, type RefObject } from 'react';
 export const findListHeader = (root: HTMLElement) =>
   root.querySelector<HTMLElement>('[data-slot="superchat-conversations"] > div:first-child');
 
-/** The open conversation's header: holds the notifications bell (#784). */
+/** The open conversation's header: on screen when the conversation is being read. */
 export const findConversationHeader = (root: HTMLElement) =>
   root.querySelector<HTMLElement>('[data-slot="superchat-header"]');
 

@@ -448,6 +448,8 @@ export const DESTINATION_TEXT = {
   closedBadge: 'Closed',
   closedBadgeLabel: (name: string) => `${name} is closed and no longer takes new posts.`,
   lockedPlaceholder: 'This standup is closed. Choose where to post.',
+  // The message box's own hint: the destination chip beside it already says "Choose where to post".
+  lockedBoxPlaceholder: 'This standup is closed.',
   unresolved:
     "This conversation's details haven't loaded yet, so it can't be told who may see a reply. Your draft is kept; send again in a moment.",
   closedWorkday: (open: string, dest: string) =>
