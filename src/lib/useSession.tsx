@@ -8,6 +8,8 @@
 import { Capacitor } from '@capacitor/core';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
+import { noteSessionExpired, reportPulseAccount } from '../features/pulse-embed/signOut';
+import { PulseSignOutNotice } from '../features/pulse-embed/SignOutPulseDialog';
 import { authApi, orgApi, type TimecoreUser } from './api';
 import { DdpTimeoutError, getDdpClient } from './ddp';
 import { isNativeApp } from './device';
@@ -86,7 +88,8 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const ddp = getDdpClient();
       // With a stored session the org list can load alongside getMe instead of after it.
-      const orgsInFlight = localStorage.getItem('meteor_resume_token') ? loadOrganizations() : null;
+      const hadToken = !!localStorage.getItem('meteor_resume_token');
+      const orgsInFlight = hadToken ? loadOrganizations() : null;
       const meteorUser = await ddp.getCurrentUser();
 
       if (meteorUser) {
@@ -133,6 +136,20 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
+  // Only the server refusing the stored session is an expiry, whenever that
+  // resume runs (here or on a background reconnect); a network error keeps
+  // the session's token and the drafts. Subscribed before the first fetch.
+  // The refusal itself signs out: a background reconnect that resumes
+  // subscriptions runs no fetchSession, so nothing else would clear the user.
+  useEffect(
+    () =>
+      getDdpClient().onAuthRefused(() => {
+        noteSessionExpired();
+        setUser(null);
+      }),
+    [],
+  );
+
   useEffect(() => {
     fetchSession();
   }, [fetchSession]);
@@ -173,6 +190,13 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .markNativeAppSeen(platform)
       .catch(() => {});
   }, [nativeAppUserId]);
+
+  // Pulse in the app keeps each person's videos apart, so it learns who is
+  // signed in (sign-in, restore, sign-out, expiry) before it reads anything.
+  const pulseUserId = loading && !user ? undefined : (user?.id ?? null);
+  useEffect(() => {
+    if (pulseUserId !== undefined) void reportPulseAccount(pulseUserId);
+  }, [pulseUserId]);
 
   const signOut = useCallback(async () => {
     // Clear token FIRST so no wormhole calls fire with invalidated token
@@ -217,6 +241,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }}
     >
       {children}
+      <PulseSignOutNotice />
     </SessionContext.Provider>
   );
 };

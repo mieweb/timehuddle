@@ -700,12 +700,10 @@ describe('huddle post authoring over REST', () => {
     expect(media.map((m) => m.mimeType).sort()).toEqual(['image/jpeg', 'image/png']);
     expect(media.find((m) => m.url === pngUrl)?.size).toBe(70);
     await deletePostViaDdp(res.result.id);
-    expect(
-      await db
-        .collection('mediaitems')
-        .find({ url: { $in: [jpgUrl, pngUrl] } })
-        .toArray(),
-    ).toHaveLength(0);
+    // Last-reference deletion schedules cleanup after the attachment grace period.
+    for (const url of [jpgUrl, pngUrl]) {
+      expect((await db.collection('mediaitems').findOne({ url }))?.discardAt).toBeInstanceOf(Date);
+    }
   });
 
   it('answers only hasMore when asked without posts', async () => {

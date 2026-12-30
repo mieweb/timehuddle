@@ -101,7 +101,12 @@ interface Options {
 
 type LiveLink = PulseLink & { destinationKey: string; fromFile: boolean };
 type Reservation = PulseReservation;
-type Prepared = { key: string; reservation: Reservation; at: number };
+type Prepared = {
+  key: string;
+  at: number;
+  request: Promise<Reservation>;
+  reservation?: Reservation;
+};
 
 const isSettled = (status: PulseUploadStatus | null) =>
   status?.state === 'done' || status?.state === 'kept';
@@ -115,8 +120,9 @@ export function usePulseUpload(
 
   // Compared as a key: hosts build the destination object on every render.
   const destinationKey = JSON.stringify(destination);
-  const latestKey = useRef(destinationKey);
-  latestKey.current = destinationKey;
+  const preparedKey = `${destinationKey}|${prepareKey}`;
+  const latestKey = useRef(preparedKey);
+  latestKey.current = preparedKey;
   const mounted = useRef(true);
   // Cancels an app launch still on its way (the launcher loads first), so it
   // can't open Pulse for a screen that has since changed.
@@ -141,51 +147,46 @@ export function usePulseUpload(
   // its progress, failure and cleanup no longer touch these buttons.
   const activeFile = useRef<string | null>(null);
 
-  // In a phone's browser the link is ready before the tap, so the tap opens
-  // Pulse itself: a Universal Link / App Link opens the app only from a tap,
-  // not from a navigation that waited on the server. Reserving writes nothing
-  // (it signs a token), so an unused link just expires. Refreshed well before
-  // it would, and after each use for the next video.
+  // A link belongs to the destination it was reserved for. When the host
+  // moves on (another ticket), the earlier link still delivers where it was meant to.
+  const current = link?.destinationKey === destinationKey ? link : null;
+  const waiting = !!current && status?.state === 'waiting';
+
+  // A Universal Link / App Link needs to open within the tap, so prepare one
+  // link while the button is available. A waiting upload still owns that link:
+  // only prepare the next one once it lands or expires.
   const onPhoneBrowser = isMobileBrowser();
-  const [prepared, setPrepared] = useState<Prepared | null>(null);
+  const prepared = useRef<Prepared | null>(null);
   const [prepareRound, setPrepareRound] = useState(0);
-  const preparedKey = `${destinationKey}|${prepareKey}`;
-  // Any change drops the link prepared before it, even one whose key comes
-  // back ('' → shift → ''): a link made before that shift would be refused,
-  // whether or not the one in between ever arrived.
-  useEffect(() => setPrepared(null), [preparedKey]);
-  const preparedNow = useRef(prepared);
-  preparedNow.current = prepared;
   useEffect(() => {
-    if (!onPhoneBrowser || !prepare) return;
-    // One still fresh is kept (a row back on screen reserves nothing), and
-    // replaced when it is due; so is one that couldn't be reserved, by then.
-    const kept = preparedNow.current;
-    const fresh = kept?.key === preparedKey ? kept.at + PREPARED_FRESH_MS - Date.now() : 0;
+    // Even if a key comes back ('' → shift → ''), a pre-shift link is invalid.
+    if (prepared.current?.key !== preparedKey) prepared.current = null;
+    if (!onPhoneBrowser || !prepare || waiting) return;
+    const now = Date.now();
+    if (!prepared.current || now - prepared.current.at >= PREPARED_FRESH_MS) {
+      const next: Prepared = {
+        key: preparedKey,
+        at: now,
+        request: videoApi.reserve(JSON.parse(destinationKey) as PulseDestination),
+      };
+      prepared.current = next;
+      next.request.then(
+        (reservation) => {
+          next.reservation = reservation;
+        },
+        () => {
+          // A failed prefetch doesn't block a fresh attempt on the tap.
+          if (prepared.current === next) prepared.current = null;
+        },
+      );
+    }
     const refresh = setTimeout(
       () => setPrepareRound((n) => n + 1),
-      fresh > 0 ? fresh : PREPARED_FRESH_MS,
+      prepared.current.at + PREPARED_FRESH_MS - now,
     );
-    if (fresh > 0) return () => clearTimeout(refresh);
-    let cancelled = false;
-    videoApi
-      .reserve(JSON.parse(destinationKey) as PulseDestination)
-      .then((reservation) => {
-        if (!cancelled) setPrepared({ key: preparedKey, reservation, at: Date.now() });
-      })
-      .catch(() => {
-        // The tap reserves again, and says what went wrong.
-      });
-    return () => {
-      cancelled = true;
-      clearTimeout(refresh);
-    };
-  }, [onPhoneBrowser, prepare, destinationKey, preparedKey, prepareRound]);
+    return () => clearTimeout(refresh);
+  }, [onPhoneBrowser, prepare, waiting, destinationKey, preparedKey, prepareRound]);
 
-  // A link belongs to the destination it was reserved for. When the host
-  // moves on (another ticket), this hook starts afresh; the earlier link
-  // still delivers where it was meant to.
-  const current = link?.destinationKey === destinationKey ? link : null;
   useEffect(() => {
     // Whatever went wrong, or was opening or uploading, was for the destination before this one.
     setError(null);
@@ -302,15 +303,16 @@ export function usePulseUpload(
 
   /** A new link for the destination on screen, or null when it failed or the host moved on. */
   const reserve = useCallback(
-    async (fromFile: boolean): Promise<LiveLink | null> => {
+    async (fromFile: boolean, pending?: Promise<Reservation>): Promise<LiveLink | null> => {
       setReserving(true);
       setError(null);
       let reservation: Reservation;
       try {
-        reservation = await videoApi.reserve(JSON.parse(destinationKey) as PulseDestination);
+        reservation = await (pending ??
+          videoApi.reserve(JSON.parse(destinationKey) as PulseDestination));
       } catch (e) {
         // Not an error of the destination now on screen, if the host moved on meanwhile.
-        if (mounted.current && latestKey.current === destinationKey) {
+        if (mounted.current && latestKey.current === preparedKey) {
           setError(
             e instanceof Error && e.message ? e.message : 'Could not start Pulse. Try again.',
           );
@@ -323,39 +325,37 @@ export function usePulseUpload(
       // The host moved on (another ticket) or went away while this was
       // reserving: nobody has seen this link, so nothing can upload with it.
       // Dropped (it expires unused) rather than used for somewhere not on screen.
-      if (!mounted.current || latestKey.current !== destinationKey) return null;
+      if (!mounted.current || latestKey.current !== preparedKey) return null;
       return adopt(reservation, fromFile);
     },
-    [destinationKey, adopt],
+    [destinationKey, preparedKey, adopt],
   );
 
   const start = useCallback(
     async ({ afterTap = false }: { afterTap?: boolean } = {}) => {
       // One link, one upload: while the last link is still waiting, open it
       // again (a re-scan resumes it) rather than mint a second that could also land.
-      if (current && status?.state === 'waiting') {
+      if (current && waiting) {
         setError(null);
         await openLink(current, !afterTap);
         return;
       }
       // A phone with a link ready: opened before anything is awaited, so still
       // within the tap. The next video gets a fresh one.
+      const held = prepared.current;
       const ready =
-        prepared?.key === preparedKey && Date.now() - prepared.at < PREPARED_FRESH_MS
-          ? prepared
-          : null;
-      if (ready) {
-        // Started after all: whatever went wrong before (a file too large) is over.
+        held?.key === preparedKey && Date.now() - held.at < PREPARED_FRESH_MS ? held : null;
+      if (ready) prepared.current = null;
+      if (ready?.reservation) {
         setError(null);
-        setPrepared(null);
-        setPrepareRound((n) => n + 1);
         await openLink(adopt(ready.reservation, false), !afterTap);
         return;
       }
-      const next = await reserve(false);
+      // If the tap beat the server, finish that request instead of signing a second link.
+      const next = await reserve(false, ready?.request);
       if (next) await openLink(next, false);
     },
-    [current, status?.state, prepared, preparedKey, adopt, reserve, openLink],
+    [current, waiting, preparedKey, adopt, reserve, openLink],
   );
 
   const upload = useCallback(

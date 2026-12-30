@@ -69,6 +69,8 @@ export function useFeedWindow(feedKey: string) {
   // local day, `since` moves forward after midnight instead of growing.
   const today = windowSince(0);
   const since = useMemo(() => windowSince(state.days), [state.days, today]);
+  const sinceRef = useRef(since);
+  sinceRef.current = since;
 
   const update = useCallback(
     (key: string, change: (current: WindowState) => WindowState) =>
@@ -115,6 +117,24 @@ export function useFeedWindow(feedKey: string) {
     [update],
   );
 
+  // A request started before a Pulse delivery can finish after the refresh
+  // that saw the new video. Only a newer successful read supersedes it.
+  const refreshOrder = useRef({ started: 0, applied: 0 });
+  const beginRefresh = useCallback(() => {
+    const request = ++refreshOrder.current.started;
+    return (outcome: FeedOutcome): boolean => {
+      if (
+        feedKeyRef.current !== feedKey ||
+        sinceRef.current !== since ||
+        request < refreshOrder.current.applied
+      )
+        return false;
+      if (outcome.ok) refreshOrder.current.applied = request;
+      settle(feedKey, outcome);
+      return true;
+    };
+  }, [feedKey, since, settle]);
+
   return {
     since,
     days: state.days,
@@ -124,5 +144,6 @@ export function useFeedWindow(feedKey: string) {
     loadOlder,
     retry,
     settle,
+    beginRefresh,
   };
 }

@@ -90,6 +90,19 @@ describe('checkForcedUpdate — gate fires', () => {
     expect(vi.mocked(fetch).mock.calls[0][0]).toContain('channel=production');
   });
 
+  // The server answers with the newest bundle this shell can run, so the
+  // gate's minVersion applies even after a native floor is published.
+  it('asks for the bundle its native build can run', async () => {
+    const { checkForcedUpdate } = await loadOta('testflight');
+    mockLatest(LATEST);
+    runningBundle('1.0.1', '2.3.0');
+
+    await checkForcedUpdate();
+    const url = new URL(String(vi.mocked(fetch).mock.calls[0][0]), 'http://x');
+    expect(url.searchParams.get('nativeBuild')).toBe('2.3.0');
+    expect(url.searchParams.get('channel')).toBe('testflight');
+  });
+
   // Straight after a store install the running bundle reports "builtin", so the
   // native build version is the baseline the gate has to judge.
   it('gates a fresh store install using the native version', async () => {

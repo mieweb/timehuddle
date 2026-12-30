@@ -13,6 +13,7 @@ import {
   postEditedAt,
   postRevisions,
   keptAttachments,
+  withClockVideoProgress,
   withTodayConversation,
   conversationThreadId,
   toConversationTopics,
@@ -696,6 +697,122 @@ describe('postsToConversations', () => {
     const labelOf = (id: string) => conversation.thread.find((m) => m.id === id)?.label;
     expect(labelOf('update')).toBeUndefined();
     expect(labelOf('plan')).toBe('Plan');
+  });
+
+  describe('Pulse videos sent with a clock action', () => {
+    const session = { startTime: SEP_29_0858, endTime: SEP_29_1032 };
+    const at = new Date(SEP_29_1032).toISOString();
+    const labelOf = (post: HuddlePost) =>
+      postsToConversations([post], 'session', VIEWER_MEMBER, NOW)[0].thread.find(
+        (m) => m.id === post.id,
+      )?.label;
+
+    it("says the session post's wrap-up video is on its way", () => {
+      const post = makePost({
+        id: 'wrapup',
+        clockEventId: 'evt-1',
+        session,
+        wrapUpAt: at,
+        pendingVideos: [{ uploadId: 'up1', role: 'wrapup', at }],
+      });
+      expect(labelOf(post)).toBe('Wrap-up · Video on its way');
+    });
+
+    it('keeps the video status and only links tickets absent from the plan text', () => {
+      const post = makePost({
+        id: 'plan',
+        clockEventId: 'evt-1',
+        session,
+        content: { text: '- [ ] [Onboarding](/app/tickets/tkt-1)', mentions: [] },
+        tickets: [
+          { id: 'tkt-1', title: 'Onboarding' },
+          { id: 'tkt-2', title: 'Payroll' },
+        ],
+        pendingVideos: [{ uploadId: 'up1', role: 'plan', at }],
+      });
+      expect(labelOf(post)).toBe('Plan · Video on its way · [Payroll](/app/tickets/tkt-2)');
+    });
+
+    it("says a late one hasn't arrived yet, and a missing one didn't arrive", () => {
+      const overdue = makePost({
+        id: 'late',
+        clockEventId: 'evt-1',
+        session,
+        wrapUpAt: at,
+        pendingVideos: [{ uploadId: 'up1', role: 'wrapup', at, overdueAt: at }],
+      });
+      expect(labelOf(overdue)).toBe("Wrap-up · Wrap-up video hasn't arrived yet");
+      const missing = makePost({
+        id: 'gone',
+        clockEventId: 'evt-1',
+        session,
+        missingVideos: [{ uploadId: 'up2', role: 'plan', at }],
+      });
+      expect(labelOf(missing)).toBe("Plan · Plan video didn't arrive");
+    });
+
+    it('says nothing once the video has landed', () => {
+      const post = makePost({
+        id: 'landed',
+        clockEventId: 'evt-1',
+        session,
+        wrapUpAt: at,
+        pendingVideos: [],
+        missingVideos: [],
+      });
+      expect(labelOf(post)).toBe('Wrap-up');
+    });
+
+    it.each(['pendingVideos', 'missingVideos'] as const)(
+      'picks up delivery over stale %s without inventing an edit or losing live state',
+      (marks) => {
+        const live = makePost({
+          id: 'plan',
+          clockEventId: 'evt-1',
+          session,
+          likes: ['user-priya'],
+          [marks]: [{ uploadId: 'up1', role: 'plan', at }],
+        });
+        const landed = makePost({
+          id: 'plan',
+          pendingVideos: [],
+          missingVideos: [],
+          attachments: [{ mediaId: 'm1', type: 'video', url: '/pulsevault/artifacts/v1' }],
+        });
+        const merged = withClockVideoProgress(live, landed);
+        expect(merged.attachments).toEqual(landed.attachments);
+        expect(merged.likes).toEqual(live.likes);
+        expect(labelOf(merged)).toBe('Plan');
+        expect(postEditedAt(merged)).toBeUndefined();
+        expect(withClockVideoProgress(merged, live)).toBe(merged);
+
+        const edited = { ...live, updatedAt: at };
+        expect(withClockVideoProgress(edited, landed)).toBe(edited);
+        const deliveredAfterEdit = withClockVideoProgress(edited, { ...landed, updatedAt: at });
+        expect(postEditedAt(deliveredAfterEdit)).toBe(at);
+        expect(deliveredAfterEdit.attachments).toEqual(landed.attachments);
+      },
+    );
+
+    it('picks up a cancelled or overdue video with no attachment change, and never steps back', () => {
+      const onItsWay = { uploadId: 'up1', role: 'plan' as const, at };
+      const live = makePost({ id: 'plan', likes: ['user-priya'], pendingVideos: [onItsWay] });
+      const overdue = makePost({
+        id: 'plan',
+        pendingVideos: [{ ...onItsWay, overdueAt: at }],
+      });
+      const cancelled = makePost({ id: 'plan', pendingVideos: [], missingVideos: [onItsWay] });
+
+      const late = withClockVideoProgress(live, overdue);
+      expect(late.pendingVideos).toEqual(overdue.pendingVideos);
+      expect(late.likes).toEqual(live.likes);
+      const missing = withClockVideoProgress(late, cancelled);
+      expect(missing.pendingVideos).toEqual([]);
+      expect(missing.missingVideos).toEqual([onItsWay]);
+      // An older snapshot never undoes it.
+      expect(withClockVideoProgress(missing, live)).toBe(missing);
+      expect(withClockVideoProgress(missing, overdue)).toBe(missing);
+    });
   });
 
   describe('ticket links', () => {

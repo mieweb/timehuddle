@@ -24,6 +24,14 @@
   order: 1;
 }
 
+/* Docking the capture tools can remove the +. The separator belongs to
+   the pair of actions, so never leave it beside Pulse alone. */
+.inbox
+  :global([data-slot='chat-composer-card']):not(:has([data-slot='chat-composer-add-button']))
+  .pulseOr {
+  display: none;
+}
+
 /* A narrow message box (a tablet, beside the sidebar and the list of days)
    has ~200px for "Ticket + / Pulse", which needs ~225px. Dropping the "/" and
    trimming the Pulse chip's sides keeps "Ticket + Pulse" on one line; anything

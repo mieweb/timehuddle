@@ -34,6 +34,19 @@ describe('MediaLibrary upload', () => {
   });
   afterEach(cleanup);
 
+  it('plays a captioned library video with its PulseVault track', async () => {
+    const captionsUrl = '/pulsevault/artifacts/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    listGallery.mockResolvedValue({
+      items: [{ id: 'demo', type: 'video', title: 'Standup', url: '/demo.mp4', captionsUrl }],
+      nextBeforeId: null,
+    });
+    render(<MediaLibrary />);
+    const article = await screen.findByRole('article', { name: 'Standup' });
+    const video = article.querySelector('video');
+    expect(video?.getAttribute('crossorigin')).toBe('anonymous');
+    expect(video?.querySelector('track')?.getAttribute('src')).toBe(captionsUrl);
+  });
+
   it('adds an image to the library and lists it again', async () => {
     uploadImage.mockResolvedValue({});
     render(<MediaLibrary />);

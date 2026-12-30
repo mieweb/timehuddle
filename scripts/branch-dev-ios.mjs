@@ -75,15 +75,23 @@ export function createIosBuildPlan(config, { simulator = false } = {}) {
     `PRODUCT_BUNDLE_IDENTIFIER=${app.bundleId}`,
     `TIMEHUDDLE_DISPLAY_NAME=${app.displayName}`,
     `TIMEHUDDLE_URL_SCHEME=${app.scheme}`,
-    `CODE_SIGNING_ALLOWED=${simulator ? 'NO' : 'YES'}`,
-    'CODE_SIGN_ENTITLEMENTS=App/BranchLocal.entitlements',
+    // Xcode must sign the embedded frameworks even in Simulator. Ad hoc signing
+    // requires no development certificate or provisioning profile.
+    simulator ? 'CODE_SIGN_IDENTITY=-' : 'CODE_SIGNING_ALLOWED=YES',
+    // xcodebuild applies this setting to Swift package targets too. Relative
+    // paths resolve inside each package checkout rather than the staged app.
+    `CODE_SIGN_ENTITLEMENTS=${path.join(stageRoot, 'ios/App/App/BranchLocal.entitlements')}`,
   ];
   // Select existing local signing assets only. Never ask Xcode to create a
   // profile, register an app ID or register a connected device remotely.
   if (!simulator && process.env.BRANCH_IOS_PROVISIONING_PROFILE) {
+    // Command-line settings reach every Swift package, including resource
+    // bundles that reject profiles. Resolve these per target in Xcode.
     xcodeArgs.push(
-      'CODE_SIGN_STYLE=Manual',
-      `PROVISIONING_PROFILE_SPECIFIER=${process.env.BRANCH_IOS_PROVISIONING_PROFILE}`,
+      'BRANCH_STYLE_App=Manual',
+      'CODE_SIGN_STYLE=$(BRANCH_STYLE_$(TARGET_NAME):default=Automatic)',
+      `BRANCH_PROFILE_App=${process.env.BRANCH_IOS_PROVISIONING_PROFILE}`,
+      'PROVISIONING_PROFILE_SPECIFIER=$(BRANCH_PROFILE_$(TARGET_NAME))',
     );
   }
   if (!simulator && process.env.BRANCH_IOS_DEVELOPMENT_TEAM) {

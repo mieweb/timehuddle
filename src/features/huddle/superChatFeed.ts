@@ -10,12 +10,13 @@
  * .attic/huddle-superchat-inbox/README.md).
  */
 import { resolveMediaUrl } from '@lib/api';
-import type { HuddleConversation, HuddlePost } from '@lib/api';
+import type { HuddleConversation, HuddlePost, PulseVideoMark } from '@lib/api';
 import { avatarColorToCss, getUserColor } from './avatar';
 import { ticketIdsInText, ticketLinkMarkdown } from './planItems';
 import { formatDuration, formatTime } from '@lib/timeUtils';
 import { artifactPath, posterPath, pulseArtifactId } from '../pulse-upload/artifact';
 import { knownVideoName } from '../pulse-upload/videoNames';
+import { pulsePendingNote } from './PulsePendingNote';
 import type {
   Participant,
   SuperChatConversation,
@@ -100,6 +101,56 @@ export function postEditedAt(
     : undefined;
 }
 
+type VideoMarks = Pick<HuddlePost, 'pendingVideos' | 'missingVideos'>;
+
+/**
+ * How far a post's video has got: on its way (1), overdue (2), missing (3),
+ * or landed (4, no mark left). A mark only moves forward, and every mark is
+ * written with its post, so a copy without one is the copy where it landed.
+ */
+function videoProgress(
+  post: VideoMarks,
+  uploadId: string,
+): { rank: number; mark?: PulseVideoMark } {
+  const missing = post.missingVideos?.find((mark) => mark.uploadId === uploadId);
+  if (missing) return { rank: 3, mark: missing };
+  const pending = post.pendingVideos?.find((mark) => mark.uploadId === uploadId);
+  if (pending) return { rank: pending.overdueAt ? 2 : 1, mark: pending };
+  return { rank: 4 };
+}
+
+/**
+ * A clock video's progress from a REST refresh: overdue, missing (sending
+ * cancelled) or landed (an attachment added). None of them changes the
+ * post's edit timestamp, and a refresh can see them before DDP catches up.
+ * Each video keeps whichever copy is further along; the live post's other
+ * fields stay, and a later edit is never undone.
+ */
+export function withClockVideoProgress(post: HuddlePost, snapshot: HuddlePost): HuddlePost {
+  if (snapshot.updatedAt !== post.updatedAt) return post;
+  const ids = new Set(
+    [post, snapshot].flatMap((copy) =>
+      [...(copy.pendingVideos ?? []), ...(copy.missingVideos ?? [])].map((mark) => mark.uploadId),
+    ),
+  );
+  if (ids.size === 0) return post;
+  const pendingVideos: PulseVideoMark[] = [];
+  const missingVideos: PulseVideoMark[] = [];
+  let advanced = false;
+  for (const id of ids) {
+    const live = videoProgress(post, id);
+    const fresh = videoProgress(snapshot, id);
+    const ahead = fresh.rank > live.rank ? fresh : live;
+    if (ahead === fresh) advanced = true;
+    if (ahead.rank === 3) missingVideos.push(ahead.mark!);
+    else if (ahead.rank < 3) pendingVideos.push(ahead.mark!);
+  }
+  const attachments =
+    snapshot.attachments.length > post.attachments.length ? snapshot.attachments : post.attachments;
+  if (!advanced && attachments === post.attachments) return post;
+  return { ...post, attachments, pendingVideos, missingVideos };
+}
+
 /**
  * A post's earlier wording and its author's confirmation, as SuperChat's
  * revision history reads them. Each earlier version is shown as its text was
@@ -146,6 +197,7 @@ function postMedia(post: HuddlePost): SuperChatMediaAttachment[] {
           src: resolveMediaUrl(artifactPath(video)),
           poster: resolveMediaUrl(posterPath(video)),
           ...(name ? { title: name } : {}),
+          ...(att.captionsUrl ? { captionsUrl: att.captionsUrl } : {}),
           caption,
         },
       ];
@@ -814,6 +866,9 @@ function postLabelParts(post: HuddlePost, isSessionPost: boolean): string[] {
   if (isSessionPost) {
     parts.push(post.wrapUpAt ? 'Wrap-up' : 'Plan');
   }
+  // A Pulse video sent with its clock action: on its way, late, or not coming.
+  const pulseNote = pulsePendingNote(post);
+  if (pulseNote) parts.push(pulseNote);
   // A ticket written into the post as a plan item is already linked there.
   const inText = new Set(ticketIdsInText(post.content.text));
   for (const ticket of existingTickets(post)) {

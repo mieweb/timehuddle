@@ -5,9 +5,11 @@ Code TimeHuddle builds from source instead of installing from npm.
 | Path              | What it is                                                                                         |
 | ----------------- | -------------------------------------------------------------------------------------------------- |
 | `meteor-wormhole` | Submodule: Meteor package that exposes methods over REST, loaded by `meteor-backend`.              |
-| `ui`              | Submodule: [mieweb/ui](https://github.com/mieweb/ui) on `main`, ahead of its release.             |
+| `ui`              | Submodule: [mieweb/ui](https://github.com/mieweb/ui) at the commit used by this branch.             |
 | `mieweb-ui.tgz`   | `@mieweb/ui` packed from `ui`. The app installs it (`"@mieweb/ui": "file:vendor/mieweb-ui.tgz"`). |
 | `.ui-tarball-commit` | The `ui` commit the tarball was built from, so `ui:build` can skip an unchanged rebuild.        |
+| `mieweb-pulse-embed.tgz` | `@mieweb/pulse-embed` (Pulse's host client) packed from the Pulse repo. The app installs it (`"@mieweb/pulse-embed": "file:vendor/mieweb-pulse-embed.tgz"`). |
+| `mieweb-capacitor-pulse.tgz` | `@mieweb/capacitor-pulse` (the native Pulse plugin) packed from the Pulse repo at a `pulsekit-v*` release tag. The app installs it (`"@mieweb/capacitor-pulse": "file:vendor/mieweb-capacitor-pulse.tgz"`). |
 
 ## Why `@mieweb/ui` is vendored
 
@@ -15,15 +17,20 @@ Changes TimeHuddle needs from `@mieweb/ui` (see [`docs/superchat-inbox-gaps.md`]
 are built in the library itself, on a branch that is sent upstream as a PR, rather than worked
 around in this app. Vendoring lets the app use that branch before it is released.
 
-`ui` points at `mieweb/ui` `main`. TimeHuddle used to run an integration branch,
-`timehuddle/next` (`main` plus whatever was still in review); everything it carried has merged, so
-the app now builds straight from `main` and no longer uses that branch.
+For the PulseKit capture ribbon, this branch pins [mieweb/ui #916](https://github.com/mieweb/ui/pull/916)
+at [`e539e6b2`](https://github.com/mieweb/ui/commit/e539e6b24c56671d21d545c874cbb4098cfc61d4).
+It exposes the optional `@mieweb/ui/pulse` entry point and shares native camera actions
+between chat and editor ribbons. The shared Tooltip ignores touch taps and still opens
+for keyboard focus and mouse hover. Keep this revision until the change lands on UI's `main`.
+To rebuild the same archive, run `git submodule update --init vendor/ui` followed by
+`npm run ui:build -- --force`. Use `ui:sync` to return to `main` after the merge.
 
 CI and Docker never check the submodule out: they install the committed tarball.
 
 ```mermaid
 graph LR
-  Upstream[mieweb/ui main] -->|npm run ui:sync| Branch[vendor/ui<br/>main]
+  Upstream[mieweb/ui main] -->|npm run ui:sync| Branch[vendor/ui]
+  Work -->|pin for testing| Branch
   Branch -->|npm run ui:build| Tarball[vendor/mieweb-ui.tgz]
   Tarball -->|npm install| App[TimeHuddle]
   Work[PR branch off main] -->|PR merged| Upstream
@@ -33,6 +40,37 @@ graph LR
   class Upstream,Branch,Work lib
   class Tarball,App app
 ```
+
+## PulseKit release packages
+
+TimeHuddle uses the official `@mieweb/pulse-embed` and `@mieweb/capacitor-pulse` tarballs from
+[PulseKit 0.1.0](https://github.com/mieweb/pulse/releases/tag/pulsekit-v0.1.0) until both are
+available on npm. Use the same release for both. The plugin's Swift package downloads and checks
+the corresponding binary frameworks. Android uses the plugin's stub for the existing link flow.
+
+To update, set `version` to the desired release and run from the repository root.
+
+```sh
+set -e
+version=0.1.0
+dest=$(mktemp -d)
+gh release download "pulsekit-v$version" -R mieweb/pulse -D "$dest" \
+  -p SHA256SUMS -p "mieweb-pulse-embed-$version.tgz" -p "mieweb-capacitor-pulse-$version.tgz"
+for name in pulse-embed capacitor-pulse; do
+  file="mieweb-$name-$version.tgz"
+  (cd "$dest" && grep -F "  $file" SHA256SUMS | shasum -a 256 -c -)
+  cp "$dest/$file" "vendor/mieweb-$name.tgz"
+done
+npm install --package-lock-only --ignore-scripts
+npm ci
+npm run build
+npx cap sync
+python3 scripts/patch-ios-spm.py
+scripts/check-native-sync.sh
+```
+
+Commit both tarballs, the updated lockfile and any regenerated native files. Keep the Docker
+build's copies of both tarballs until switching to exact npm versions.
 
 ## Working on the library
 

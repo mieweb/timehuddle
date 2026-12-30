@@ -15,7 +15,7 @@
  *   huddle   → a new Huddle post in that team, with the Pulse draft's name as its text,
  *              in the conversation it names (else the team's open workday)
  *   clock-plan   → a new plan post in that team, then clock in to it
- *   clock-wrapup → the video and a wrap-up line on the session's post, then clock out
+ *   clock-wrapup → a video wrap-up post for the session, then clock out
  *   timesheet-request → the walkthrough on the uploader's own pending timesheet change
  *
  * Each kind is one entry in DESTINATIONS. `check` runs when the link is
@@ -36,6 +36,12 @@ import { appendWrapUp, createHuddlePost, POST_DATE_RE, requireTeamMember } from 
 import { CANONICAL_ITEM, cleanVideoName, isDuplicateKey } from './video-names.js';
 import { requireTeamMembership } from './permissions.js';
 import { resolvedPlace, teamPlace } from './pulse-link-hints-core.js';
+import {
+  deliveredPostUpdate,
+  huddlePostOptions,
+  postAttachment,
+  pulseAttachmentFields,
+} from './pulse-delivery-core.js';
 
 const { ObjectId } = MongoInternals.NpmModules.mongodb.module;
 
@@ -69,15 +75,19 @@ const attachment = (kind, check) => ({
   async delivered(_userId, { id }, video) {
     return (await existingAttachment({ kind, id }, video)) ? attachedNote(kind, id) : null;
   },
-  async deliver(userId, { id }, video) {
+  async deliver(userId, destination, video) {
+    const { id } = destination;
     // The video's name lives on its media item (video-names.js), not here.
     // Embedded: a ticket's or session's video isn't for the library.
     await addToLibrary(userId, video, { embedded: true });
+    // Idempotent (attachments.js): a replay gets the attachment already there.
+    // The Pulse fields say which video and which in-app upload it is (§12).
     await createAttachment({
       url: video.url,
       type: 'video',
       attachedTo: { kind, id },
       addedBy: userId,
+      ...pulseAttachmentFields(video, destination),
     });
     return attachedNote(kind, id);
   },
@@ -99,7 +109,7 @@ const attachment = (kind, check) => ({
  * was sent, such as a clock session, a timesheet walkthrough or a Huddle post
  * — one recorded for a post stays out of the library once the post is gone.
  */
-async function addToLibrary(userId, video, { embedded = false } = {}) {
+export async function addToLibrary(userId, video, { embedded = false } = {}) {
   const media = rawDb().collection('mediaitems');
   // An item made before this delivery: an earlier one, or a rename while the
   // video was still uploading (videos.rename), which knows only the name.
@@ -189,25 +199,65 @@ async function ownSession(userId, rawId) {
   return session;
 }
 
-/** The attachment shape a Huddle post stores for a Pulse video. */
-function postAttachment(mediaId, video) {
-  return { mediaId, type: 'video', url: video.url, filename: video.title };
+// The attachment shape a Huddle post stores for a Pulse video (with its
+// captions when delivery found them): pulse-delivery-core.js.
+export { postAttachment };
+
+/** `userId`'s open clock session in `teamId` now, or null. */
+async function openSessionIdOf(userId, teamId) {
+  const open = await rawDb()
+    .collection('clockevents')
+    .findOne({ userId, teamId, endTime: null }, { projection: { _id: 1 } });
+  return open ? open._id.toHexString() : null;
 }
 
-/** A new Huddle post carrying the video, with the Pulse draft's name as its text. */
-async function postVideo(userId, video, { teamId, postDate, conversationId }) {
+/**
+ * Finish a Huddle post carrying the video (deliveredPostUpdate): linked to
+ * the session it was sent in (`sessionUpdateId`, H4) as an update post, and
+ * the video's captions on its attachment. A session that is no longer the
+ * uploader's in this team leaves the post unlinked. Also run by a replay,
+ * for a delivery that stopped after the post was made.
+ */
+async function finishPost(userId, teamId, post, { sessionUpdateId, captionsUrl, videoUrl }) {
+  let sessionId = null;
+  if (sessionUpdateId && isObjectIdHex(sessionUpdateId)) {
+    const session = await rawDb()
+      .collection('clockevents')
+      .findOne({ _id: new ObjectId(sessionUpdateId.toLowerCase()), userId, teamId }, { projection: { _id: 1 } });
+    sessionId = session ? session._id.toHexString() : null;
+  }
+  const write = deliveredPostUpdate({ post: { ...post, userId }, sessionId, captionsUrl, videoUrl });
+  if (write) await rawDb().collection('huddlePosts').updateOne(write.filter, write.update, write.options);
+}
+
+/**
+ * The embedded upload keeps its conversation and session from Send. A
+ * standalone link follows the same rules as a typed post when it arrives.
+ */
+async function postVideo(userId, video, { teamId, postDate, conversationId, sessionUpdateId = null, pulseUploadId }) {
   const mediaId = await addToLibrary(userId, video, { embedded: true });
-  return createHuddlePost(userId, {
+  const openSessionId = sessionUpdateId ? await openSessionIdOf(userId, teamId) : null;
+  const created = await createHuddlePost(userId, {
     teamId,
     content: { text: video.name ?? '', mentions: [] },
     attachments: [postAttachment(mediaId, video)],
     ...(postDate ? { postDate } : {}),
-    // As a typed post: the uploader's running shift keeps its workday past
-    // the window, and any other conversation closed while it uploaded
-    // redirects to the open workday. Named only from Huddle's message box;
-    // with none, the video goes to the open workday.
-    ...(conversationId ? { conversationId, joinOpenSession: true } : {}),
+    conversationId,
+    onClosed: pulseUploadId ? 'refuse' : 'redirect',
+    joinOpenSession: pulseUploadId
+      ? huddlePostOptions({ sessionId: sessionUpdateId, openSessionId }).joinOpenSession
+      : Boolean(conversationId),
   });
+  if (sessionUpdateId || video.captionsUrl) {
+    const post = await rawDb()
+      .collection('huddlePosts')
+      .findOne(
+        { _id: new ObjectId(created.id) },
+        { projection: { _id: 1, clockEventId: 1, sessionUpdate: 1, attachments: 1 } },
+      );
+    if (post) await finishPost(userId, teamId, post, { sessionUpdateId, captionsUrl: video.captionsUrl, videoUrl: video.url });
+  }
+  return created;
 }
 
 /**
@@ -333,14 +383,23 @@ const DESTINATIONS = {
     },
     // This uploader's post in this team: a post elsewhere carrying the same
     // video (huddle.createPost takes attachment URLs) isn't this delivery.
-    async delivered(userId, { teamId }, video) {
+    // Sent from the app, a replay also finishes a post whose delivery
+    // stopped before it joined its session.
+    async delivered(userId, { teamId, sessionUpdateId = null }, video) {
       const post = await rawDb()
         .collection('huddlePosts')
-        .findOne({ teamId, userId, 'attachments.url': video.url }, { projection: { _id: 1 } });
-      return post ? HUDDLE_NOTE : null;
+        .findOne(
+          { teamId, userId, 'attachments.url': video.url },
+          { projection: { _id: 1, clockEventId: 1, sessionUpdate: 1, attachments: 1 } },
+        );
+      if (!post) return null;
+      if (sessionUpdateId || video.captionsUrl) {
+        await finishPost(userId, teamId, post, { sessionUpdateId, captionsUrl: video.captionsUrl, videoUrl: video.url });
+      }
+      return HUDDLE_NOTE;
     },
-    async deliver(userId, { teamId, conversationId }, video) {
-      await postVideo(userId, video, { teamId, conversationId });
+    async deliver(userId, destination, video) {
+      await postVideo(userId, video, destination);
       return HUDDLE_NOTE;
     },
   },
@@ -551,5 +610,15 @@ export async function deliverPulseVideo(userId, destination, video) {
     }
     throw err;
   }
-  return { state: 'done', note: await kind.deliver(userId, destination, video) };
+  try {
+    return { state: 'done', note: await kind.deliver(userId, destination, video) };
+  } catch (err) {
+    // The workday may close or the uploader lose access between Send and
+    // createHuddlePost. Keep the video instead of changing the audience.
+    if (destination.kind === 'huddle' && destination.pulseUploadId && err instanceof Meteor.Error &&
+        ['conversation-closed', 'forbidden', 'not-found'].includes(err.error)) {
+      return { state: 'kept', reason: err.reason };
+    }
+    throw err;
+  }
 }

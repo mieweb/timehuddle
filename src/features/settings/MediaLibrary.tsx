@@ -5,6 +5,7 @@ import { mediaApi, resolveMediaUrl, type MediaItem } from '../../lib/api';
 import { useRefresh } from '../../lib/RefreshContext';
 import { useFileUploadLauncher } from '../../lib/useFileUploadLauncher';
 import { posterPath, pulseArtifactId } from '../pulse-upload/artifact';
+import { FeedPlayer, useFeedPlayback } from '../pulse-upload/VideoFeedView';
 import { isVideoFile, uploadVideoTo, VIDEO_FILE_ACCEPT } from '../pulse-upload/videoFile';
 
 const UPLOAD_ACCEPT = `image/*,.gif,${VIDEO_FILE_ACCEPT}`;
@@ -39,6 +40,7 @@ export function MediaLibrary() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const latestRequest = useRef(0);
+  const playback = useFeedPlayback();
 
   const load = useCallback(async (beforeId?: string) => {
     const request = ++latestRequest.current;
@@ -116,6 +118,17 @@ export function MediaLibrary() {
         items={items}
         getId={(item) => item.id}
         getMedia={galleryMedia}
+        // Every item, captioned or not: a renderer that changed as older pages
+        // load would swap the player under a video and start it over.
+        renderMedia={(media, context) => (
+          <FeedPlayer
+            media={media}
+            context={context}
+            captionsUrl={context.item.captionsUrl}
+            title={context.item.title || context.item.filename}
+            playback={playback}
+          />
+        )}
         getTitle={(item) => item.title || item.filename}
         getCaption={(item) => item.caption}
         autoPlay={false}

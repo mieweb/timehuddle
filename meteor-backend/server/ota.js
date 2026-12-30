@@ -2,18 +2,39 @@
  * OTA live updates for the Capacitor apps (@capgo/capacitor-updater, self-hosted).
  *
  *   POST /ota/check?channel=<channel>          → update descriptor for a device
- *   GET  /ota/latest?channel=<channel>         → current bundle metadata (latest.json)
- *   GET  /ota/bundles/<channel>/<version>.zip  → bundle download
- *   POST /ota/publish?channel=&version=        → publish a bundle (Bearer token)
+ *   GET  /ota/latest?channel=<channel>[&nativeBuild=<native version>]
+ *                                              → metadata of the newest bundle that shell can
+ *                                                run (latest.json until a floor is published;
+ *                                                without nativeBuild, the newest floor-free one)
+ *   GET  /ota/bundles/<channel>/<file>.zip     → bundle download
+ *   POST /ota/publish?channel=&version=[&minVersion=][&nativeFloor=]
+ *                                              → publish a bundle (Bearer token)
  *   POST /ota/min-version?channel=&version=    → gate stale clients (Bearer token)
  *
  * minVersion is the kill switch: clients running older than it must update
  * before they can be used, rather than picking the bundle up whenever they
  * happen to background the app.
  *
+ * nativeFloor is the lowest native build a bundle runs on, for web code that
+ * needs something only newer shells carry. Each floor keeps its newest bundle,
+ * and /ota/check offers a device the newest bundle whose floor is at or below
+ * its native build (ota-floors-core.js). Until a floor is published, every
+ * answer is what it was before floors existed.
+ *
+ * After a floor is published the kill switch narrows. /ota/min-version
+ * rewrites latest.json only, so it reaches shells at the newest floor, and only
+ * through a forced-update gate that sends nativeBuild to /ota/latest; a gate
+ * that does not is answered as the oldest shell, so it is never handed a
+ * bundle its shell cannot run. A bad bundle that an older floor serves from
+ * floors/<floor>.json is replaced only by a new publish at that floor, which
+ * moves the floor in force down: pass the higher --native-floor again on the
+ * publish after it.
+ *
  * Layout on disk (OTA_DIR, default data/ota):
- *   <channel>/latest.json   { version, file, checksum, size, publishedAt, minVersion }
- *   <channel>/<version>.zip
+ *   <channel>/latest.json            { version, file, checksum, size, publishedAt, minVersion, nativeFloor }
+ *   <channel>/floors/<floor>.json    the newest bundle published at that floor (same shape)
+ *   <channel>/<version>-<checksum prefix>.zip  one per distinct bundle a manifest names;
+ *                                    the rest are deleted at each publish
  *
  * Protocol: https://capgo.app/docs/plugin/self-hosted/auto-update/
  */
@@ -23,6 +44,15 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
+import {
+  bundleFileName,
+  checkAnswer,
+  floorFileName,
+  floorFromFileName,
+  latestAnswer,
+  publishPlan,
+  unreferencedBundles,
+} from './ota-floors-core';
 import { persistentDir } from './storage-paths';
 
 const OTA_DIR = persistentDir(process.env.OTA_DIR, 'data/ota');
@@ -84,13 +114,63 @@ async function readLatest(channel) {
   }
 }
 
+/** Every floor manifest of a channel, each with its floor; [] when none. */
+async function readFloors(channel) {
+  const dir = path.join(OTA_DIR, channel, 'floors');
+  let names;
+  try {
+    names = await fsp.readdir(dir);
+  } catch {
+    return [];
+  }
+  const floors = [];
+  for (const name of names) {
+    const floor = floorFromFileName(name);
+    if (!floor) continue;
+    try {
+      const manifest = JSON.parse(await fsp.readFile(path.join(dir, name), 'utf8'));
+      floors.push({ ...manifest, nativeFloor: floor });
+    } catch {
+      // A damaged floor file only takes that floor out of the running.
+    }
+  }
+  return floors;
+}
+
 /** Rename-based write so a concurrent check never reads a half-written file. */
-async function writeLatest(channel, manifest) {
-  const dir = path.join(OTA_DIR, channel);
+async function writeManifest(dir, name, manifest) {
   await fsp.mkdir(dir, { recursive: true });
-  const tmp = path.join(dir, `latest.json.${randomBytes(8).toString('hex')}.tmp`);
+  const tmp = path.join(dir, `${name}.${randomBytes(8).toString('hex')}.tmp`);
   await fsp.writeFile(tmp, JSON.stringify(manifest, null, 2));
-  await fsp.rename(tmp, path.join(dir, 'latest.json'));
+  await fsp.rename(tmp, path.join(dir, name));
+}
+
+async function writeLatest(channel, manifest) {
+  await writeManifest(path.join(OTA_DIR, channel), 'latest.json', manifest);
+}
+
+async function writeFloor(channel, floor, manifest) {
+  await writeManifest(path.join(OTA_DIR, channel, 'floors'), floorFileName(floor), manifest);
+}
+
+/** Delete the channel's archives no manifest names any more (best-effort). */
+async function pruneBundles(channel) {
+  try {
+    const dir = path.join(OTA_DIR, channel);
+    const latest = await readLatest(channel);
+    // Unreadable, it names nothing: delete nothing rather than the live bundle.
+    if (!latest?.file) return;
+    const manifests = [latest, ...(await readFloors(channel))];
+    for (const file of unreferencedBundles(await fsp.readdir(dir), manifests)) {
+      await fsp.unlink(path.join(dir, file)).catch(() => {});
+    }
+  } catch (err) {
+    console.warn(`[ota] pruning ${channel} bundles failed:`, err);
+  }
+}
+
+function bundleUrl(channel, file) {
+  return `${PUBLIC_URL}/ota/bundles/${channel}/${encodeURIComponent(file)}`;
 }
 
 function isAuthorized(req) {
@@ -135,24 +215,18 @@ WebApp.connectHandlers.use('/ota/check', async (req, res) => {
     return;
   }
 
-  // version_name is the running OTA bundle, or "builtin" straight after a
-  // store install — in which case the native build version is the baseline.
-  const installed =
-    device.version_name && device.version_name !== 'builtin'
-      ? device.version_name
-      : device.version_build;
-
-  if (!isNewer(latest.version, installed)) {
+  // The newest bundle this device's native shell can run (ota-floors-core.js).
+  const answer = checkAnswer({
+    latest,
+    floors: await readFloors(channel),
+    device,
+    bundleUrl: (file) => bundleUrl(channel, file),
+  });
+  if (!answer) {
     upToDate(res);
     return;
   }
-
-  sendJson(res, 200, {
-    version: latest.version,
-    url: `${PUBLIC_URL}/ota/bundles/${channel}/${encodeURIComponent(latest.file)}`,
-    checksum: latest.checksum,
-    ...(latest.minVersion ? { minVersion: latest.minVersion } : {}),
-  });
+  sendJson(res, 200, answer);
 });
 
 // ── Latest bundle metadata ────────────────────────────────────────────────────
@@ -169,15 +243,23 @@ WebApp.connectHandlers.use('/ota/latest', async (req, res) => {
     return;
   }
 
-  const latest = await readLatest(channel);
+  // The newest bundle the caller's shell can run, so the forced-update gate
+  // never pulls a bundle above the shell's floor. A caller that does not send
+  // its native build is answered as the oldest shell (ota-floors-core.js).
+  let latest = await readLatest(channel);
+  if (latest) {
+    latest = latestAnswer({
+      latest,
+      floors: await readFloors(channel),
+      nativeBuild: queryOf(req).get('nativeBuild'),
+    });
+  }
   if (!latest) {
     sendJson(res, 404, { error: 'no_bundle', message: 'No bundle published for this channel' });
     return;
   }
 
-  const url = PUBLIC_URL
-    ? `${PUBLIC_URL}/ota/bundles/${channel}/${encodeURIComponent(latest.file)}`
-    : undefined;
+  const url = PUBLIC_URL ? bundleUrl(channel, latest.file) : undefined;
   sendJson(res, 200, { ...latest, url });
 });
 
@@ -229,6 +311,16 @@ WebApp.connectHandlers.use('/ota/bundles', (req, res, next) => {
 });
 
 // ── Publish ───────────────────────────────────────────────────────────────────
+
+/** Each channel's publishes and min-version changes, one at a time. */
+const publishing = new Map();
+
+/** Run `work` after every earlier one for `channel`; resolves when it is done. */
+function inOrder(channel, work) {
+  const run = (publishing.get(channel) ?? Promise.resolve()).then(work, work);
+  publishing.set(channel, run.catch(() => {}));
+  return run;
+}
 
 WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
   if (req.method !== 'POST') {
@@ -282,14 +374,17 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
     });
     return;
   }
-  const minVersion = requestedMin ?? (await readLatest(channel))?.minVersion;
+  // One publish per channel at a time: another's prune would otherwise delete
+  // this archive before its manifest names it (one process; see ota-floors-core.js).
+  await inOrder(channel, () => publishTo(res, channel, version, zip, requestedMin, queryOf(req).get('nativeFloor')));
+});
+
+async function publishTo(res, channel, version, zip, requestedMin, requestedFloor) {
+  const previous = await readLatest(channel);
+  const minVersion = requestedMin ?? previous?.minVersion;
 
   const checksum = createHash('sha256').update(zip).digest('hex');
-  const file = `${version}.zip`;
-  const dir = path.join(OTA_DIR, channel);
-  await fsp.mkdir(dir, { recursive: true });
-  await fsp.writeFile(path.join(dir, file), zip);
-
+  const file = bundleFileName(version, checksum);
   const manifest = {
     version,
     file,
@@ -298,11 +393,34 @@ WebApp.connectHandlers.use('/ota/publish', async (req, res) => {
     publishedAt: new Date().toISOString(),
     ...(minVersion ? { minVersion } : {}),
   };
-  await writeLatest(channel, manifest);
 
-  console.log(`[ota] published ${channel} ${version} (${zip.length} bytes)`);
-  sendJson(res, 200, manifest);
-});
+  // The native floor carries over like minVersion when not given; with none
+  // given and none in force, the plan is latest.json alone, as before floors.
+  const plan = publishPlan({
+    previous,
+    manifest,
+    requestedFloor: requestedFloor ?? undefined,
+  });
+  if (plan.error) {
+    sendJson(res, 400, { error: plan.error, message: plan.message });
+    return;
+  }
+
+  const dir = path.join(OTA_DIR, channel);
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, file), zip);
+
+  // Floors first: a check that lands in between still finds every bundle.
+  for (const { floor, manifest: floorManifest } of plan.floorWrites) {
+    await writeFloor(channel, floor, floorManifest);
+  }
+  await writeLatest(channel, plan.latest);
+  await pruneBundles(channel);
+
+  const floorNote = plan.latest.nativeFloor ? `, native floor ${plan.latest.nativeFloor}` : '';
+  console.log(`[ota] published ${channel} ${version} (${zip.length} bytes${floorNote})`);
+  sendJson(res, 200, plan.latest);
+}
 
 // ── Minimum version gate ──────────────────────────────────────────────────────
 
@@ -333,6 +451,11 @@ WebApp.connectHandlers.use('/ota/min-version', async (req, res) => {
     return;
   }
 
+  // In the channel's queue: a publish alongside would otherwise lose this write, or this one its.
+  await inOrder(channel, () => setMinVersion(res, channel, version));
+});
+
+async function setMinVersion(res, channel, version) {
   const latest = await readLatest(channel);
   if (!latest?.version) {
     sendJson(res, 404, { error: 'no_bundle', message: 'No bundle published for this channel' });
@@ -354,4 +477,4 @@ WebApp.connectHandlers.use('/ota/min-version', async (req, res) => {
 
   console.log(`[ota] ${channel} minVersion ${version || 'cleared'}`);
   sendJson(res, 200, manifest);
-});
+}

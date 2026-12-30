@@ -18,8 +18,9 @@ import React, { useEffect, useState } from 'react';
 import { ApiError, enterpriseApi, type SettingsPatch } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
 import { NOTIFICATION_DEFAULT_ROWS } from '../notifications/notificationCopy';
+import { usePulseEmbed } from '../pulse-embed/usePulseEmbed';
 import { DefaultsCard, type DefaultSettingRow } from '../settings/DefaultsCard';
-import { SETTINGS_STRINGS } from '../settings/settingsCopy';
+import { SETTINGS_STRINGS, changesPulseDefaults, pulseDefaultRows } from '../settings/settingsCopy';
 import { ENTERPRISE_STRINGS } from './enterpriseStrings';
 import { useEnterpriseDetail } from './useEnterpriseDetail';
 
@@ -50,11 +51,13 @@ export const ENTERPRISE_DEFAULT_ROWS: DefaultSettingRow[] = [
     lockable: true,
   },
   ...NOTIFICATION_DEFAULT_ROWS,
+  ...pulseDefaultRows('enterprise'),
 ];
 
 const S = ENTERPRISE_STRINGS.settings;
 
 export const EnterpriseSettings: React.FC = () => {
+  const { refresh: refreshPulse } = usePulseEmbed();
   const { refetchEnterprises, refetchOrganizations, refreshTeamSettings } = useTeam();
   const { enterprise, error, patch } = useEnterpriseDetail();
   const [name, setName] = useState('');
@@ -99,6 +102,7 @@ export const EnterpriseSettings: React.FC = () => {
       const view = await enterpriseApi.updateSettings(enterprise.id, change);
       patch({ ...view, id: enterprise.id });
       refreshTeamSettings();
+      if (changesPulseDefaults(change)) refreshPulse();
       refetchOrganizations();
     } catch (err) {
       setDefaultsError(err instanceof ApiError ? err.message : S.defaultsFailed);
