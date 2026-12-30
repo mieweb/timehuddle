@@ -1045,13 +1045,9 @@ export function postsToConversations(
     // so can a conversation, and a workday past midnight (#866).
     const thread =
       threadBy === 'all' || threadBy === 'conversation' ? withDayDividers(sorted) : sorted;
-    if (thread.some((m) => m.participantId === SYSTEM_PARTICIPANT_ID)) {
-      participants.set(SYSTEM_PARTICIPANT_ID, {
-        id: SYSTEM_PARTICIPANT_ID,
-        kind: 'system',
-        name: 'Clock',
-      });
-    }
+
+    // Clock lines and day dividers are `type: 'system'` rows, which render with no
+    // sender; listing one here would show it as a member in the header.
 
     // Live where someone is still clocked in: in a standup, only the one whose
     // span holds the "still clocked in" line, not every one that shift crossed.

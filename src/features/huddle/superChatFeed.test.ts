@@ -1371,6 +1371,12 @@ describe('the All grouping', () => {
     ]);
   });
 
+  it('lists only the people who posted, so the clock lines show no member in the header', () => {
+    expect(conversation.thread.some((m) => m.type === 'system')).toBe(true);
+    expect(conversation.participants.every((p) => p.kind === 'human')).toBe(true);
+    expect(conversation.participants.map((p) => p.name)).not.toContain('Clock');
+  });
+
   it('adds no date lines to the other groupings', () => {
     for (const threadBy of ['day', 'session', 'person', 'ticket'] as const) {
       const messages = postsToConversations(posts, threadBy, VIEWER_MEMBER, NOW).flatMap(
