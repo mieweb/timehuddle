@@ -76,10 +76,18 @@ async function deliveryFor(userId, data) {
  * allow. Returns the inserted document, or null when the user has the event
  * turned off. Mirror of notificationService.create.
  */
-export async function createNotification({ userId, title, body, data }) {
+export async function createNotification(notice) {
+  const doc = await prepareNotification(notice);
+  if (!doc) return null;
+  await notifications().insertOne(doc);
+  pushNotification(doc);
+  return doc;
+}
+
+async function prepareNotification({ userId, title, body, data }) {
   const delivery = await deliveryFor(userId, data);
   if (!delivery.inbox) return null;
-  const doc = {
+  return {
     _id: new ObjectId(),
     userId,
     title,
@@ -91,7 +99,10 @@ export async function createNotification({ userId, title, body, data }) {
     pushed: { desktop: delivery.desktop, phone: delivery.phone },
     createdAt: new Date(),
   };
-  await notifications().insertOne(doc);
+}
+
+function pushNotification(doc) {
+  const { userId, title, body, data, pushed: delivery } = doc;
   // A phone alert carries the new badge itself. Without one (phone alerts off, quiet time, a
   // desktop-only type) the stored row still raises the unread count, so the icon is told apart.
   if (!delivery.phone) syncBadge(userId);
@@ -106,7 +117,6 @@ export async function createNotification({ userId, title, body, data }) {
       console.error('[push] sendToUser failed:', err)
     );
   }
-  return doc;
 }
 
 /**
@@ -172,23 +182,44 @@ export async function notifyStandupStarted(team, starterId, workday) {
     : 'Standup started';
   const recipients = new Set([...(team.members ?? []), ...(team.admins ?? [])]);
   recipients.delete(starterId);
+  const notices = [...recipients].map((userId) => ({
+    userId,
+    title,
+    body: `New updates in ${team.name} now go to this standup.`,
+    data: {
+      type: 'standup-started',
+      teamId,
+      conversationId,
+      ...(starterId && { userId: starterId }),
+      url: huddleUrl({ teamId, conversationId }),
+    },
+  }));
+  if (workday.scheduled) {
+    // Commit the claim and all eligible inbox rows together. A failed read or
+    // write leaves the start unannounced for the next sweep, and only the
+    // transaction that won the claim can send a push.
+    const docs = (await Promise.all(notices.map(prepareNotification))).filter(Boolean);
+    const db = rawDb();
+    const claimed = await db.client.withSession((session) =>
+      session.withTransaction(async () => {
+        const result = await db.collection('huddleConversations').updateOne(
+          { _id: workday._id, teamId, open: true, scheduled: true, announcedAt: { $exists: false } },
+          { $set: { announcedAt: new Date() } },
+          { session },
+        );
+        if (!result.matchedCount) return false;
+        if (docs.length) await notifications().insertMany(docs, { session });
+        return true;
+      }),
+    );
+    if (claimed) docs.forEach(pushNotification);
+    return;
+  }
   await Promise.all(
-    [...recipients].map((userId) =>
-      createNotificationOnce(
-        {
-          userId,
-          title,
-          body: `New updates in ${team.name} now go to this standup.`,
-          data: {
-            type: 'standup-started',
-            teamId,
-            conversationId,
-            ...(starterId && { userId: starterId }),
-            url: huddleUrl({ teamId, conversationId }),
-          },
-        },
-        'conversationId',
-      ).catch((err) => console.error('[notify] standup-started failed:', err)),
+    notices.map((notice) =>
+      createNotificationOnce(notice, 'conversationId').catch((err) =>
+        console.error('[notify] standup-started failed:', err),
+      ),
     ),
   );
 }

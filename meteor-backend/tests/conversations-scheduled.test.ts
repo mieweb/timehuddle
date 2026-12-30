@@ -10,7 +10,7 @@ import {
   startWorkday,
   undoStart,
 } from '../server/conversations';
-import { notifyStandupStarted } from '../server/notify-core';
+import { sendToUser } from '../server/push';
 
 // Keep due fixtures out of the live scheduler's collection, including on restart.
 let db: Db;
@@ -18,13 +18,20 @@ const prefix = `test_${new ObjectId()}_`;
 const collection = (name: string) => db.collection(prefix + name);
 vi.mock('../server/collections', () => ({ rawDb: () => ({ client: db.client, collection }) }));
 vi.mock('meteor/meteor', () => ({ Meteor: { methods() {}, publish() {}, startup() {} } }));
+vi.mock('meteor/mongo', async () => ({
+  MongoInternals: { NpmModules: { mongodb: { module: await import('mongodb') } } },
+}));
 vi.mock('../server/auth-bridge', () => ({}));
 vi.mock('../server/permissions', () => ({}));
 vi.mock('../server/settings', () => ({}));
-vi.mock('../server/notify-core', () => ({ notifyStandupStarted: vi.fn() }));
+vi.mock('../server/activity-core', () => ({}));
+vi.mock('../server/notification-prefs', () => ({ getPrefs: async () => null }));
+vi.mock('../server/presence', () => ({ isViewingTeam: () => false }));
+vi.mock('../server/push', () => ({ sendToUser: vi.fn(async () => {}), syncBadge: vi.fn() }));
 
 const team = {
   _id: new ObjectId(),
+  name: 'Standup crew',
   admins: ['admin'],
   standupSchedule: { revision: 'original' },
   nextStandupAt: new Date(Date.now() - 60_000),
@@ -33,6 +40,7 @@ const teamId = String(team._id);
 const today = new Date().toISOString().slice(0, 10);
 const run = () => startScheduledStandup(team, today, 'UTC');
 const rows = () => collection('huddleConversations');
+const notices = () => collection('notifications');
 
 beforeAll(async () => {
   db = await getDb();
@@ -41,10 +49,16 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   await rows().deleteMany({});
+  await notices().deleteMany({});
   await collection('teams').replaceOne({ _id: team._id }, team, { upsert: true });
 });
 afterAll(async () => {
-  for (const name of ['huddleConversations', 'huddleConversationLabels', 'teams']) {
+  for (const name of [
+    'huddleConversations',
+    'huddleConversationLabels',
+    'teams',
+    'notifications',
+  ]) {
     await collection(name).drop();
   }
   await closeDb();
@@ -91,18 +105,19 @@ describe('scheduled standup rollover', () => {
     expect(press.started).toBe(false);
     expect(press.workday._id).toEqual(live._id);
     expect(await rows().countDocuments()).toBe(2);
-    expect(notifyStandupStarted).toHaveBeenCalledExactlyOnceWith(team, null, live);
+    expect(await notices().countDocuments({ 'data.conversationId': String(live._id) })).toBe(1);
+    expect(sendToUser).toHaveBeenCalledOnce();
   });
 
   it('skips a manual start until it is undone', async () => {
     const { workday } = await startWorkday('admin', team, today);
     await run();
     expect(await rows().countDocuments()).toBe(1);
-    expect(notifyStandupStarted).not.toHaveBeenCalled();
+    expect(sendToUser).not.toHaveBeenCalled();
     await undoStart('admin', workday._id.toHexString());
     await run();
     expect(await rows().countDocuments({ scheduled: true, open: true })).toBe(1);
-    expect(notifyStandupStarted).toHaveBeenCalledOnce();
+    expect(sendToUser).toHaveBeenCalledOnce();
   });
 
   it('ignores stale jobs when a revision or the due instant has changed', async () => {
@@ -117,7 +132,32 @@ describe('scheduled standup rollover', () => {
     );
     await run();
     expect(await rows().countDocuments()).toBe(0);
-    expect(notifyStandupStarted).not.toHaveBeenCalled();
+    expect(sendToUser).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the announcement on a partial inbox failure and retries every recipient once', async () => {
+    await collection('teams').updateOne(
+      { _id: team._id },
+      { $set: { members: ['admin', 'member'] } },
+    );
+    // Force the second write to fail after the first inbox row was inserted.
+    const index = await notices().createIndex({ 'data.conversationId': 1 }, { unique: true });
+    try {
+      await expect(run()).rejects.toMatchObject({ code: 11000 });
+      expect(await rows().countDocuments({ open: true, announcedAt: { $exists: false } })).toBe(1);
+      expect(await notices().countDocuments()).toBe(0);
+      expect(sendToUser).not.toHaveBeenCalled();
+    } finally {
+      await notices().dropIndex(index);
+    }
+    await Promise.all([run(), run(), run()]);
+    await run();
+    expect(await rows().countDocuments({ scheduled: true, announcedAt: { $exists: true } })).toBe(
+      1,
+    );
+    const delivered = await notices().find().sort({ userId: 1 }).toArray();
+    expect(delivered.map((doc) => doc.userId)).toEqual(['admin', 'member']);
+    expect(sendToUser).toHaveBeenCalledTimes(2);
   });
 
   it('finishes an interrupted announcement once, then leaves later manual starts alone', async () => {
@@ -131,13 +171,13 @@ describe('scheduled standup rollover', () => {
       startedAt: new Date(Date.now() - 120_000),
     });
     await Promise.all([run(), run()]);
-    expect(notifyStandupStarted).toHaveBeenCalledOnce();
+    expect(sendToUser).toHaveBeenCalledOnce();
     const extra = await startWorkday('admin', team, today);
     expect(extra.started).toBe(true);
     await run();
     expect((await currentWorkday(teamId))._id).toEqual(extra.workday._id);
     expect(await rows().countDocuments({ scheduled: true })).toBe(1);
-    expect(notifyStandupStarted).toHaveBeenCalledOnce();
+    expect(sendToUser).toHaveBeenCalledOnce();
   });
 
   it('keeps one winner when manual and scheduled starts race', async () => {
@@ -145,7 +185,7 @@ describe('scheduled standup rollover', () => {
     const live = await currentWorkday(teamId);
     expect(manual.workday._id).toEqual(live._id);
     expect(await rows().countDocuments()).toBe(1);
-    expect(notifyStandupStarted).toHaveBeenCalledTimes(manual.started ? 0 : 1);
+    expect(sendToUser).toHaveBeenCalledTimes(manual.started ? 0 : 1);
   });
 
   it('allows an extra manual start behind the schedule’s local date after the guard', async () => {

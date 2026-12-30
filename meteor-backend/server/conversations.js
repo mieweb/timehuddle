@@ -403,7 +403,11 @@ export async function startScheduledStandup(team, dateKey, timeZone) {
       if (!isDuplicateKey(err) || attempt >= MAX_START_ATTEMPTS) throw err;
     }
   }
-  if (workday) await announceStandup(team, null, workday._id.toHexString());
+  if (workday) {
+    // A recovery sweep can have read the team well before this rollover.
+    const currentTeam = await findTeam(teamId);
+    if (currentTeam) await notifyStandupStarted(currentTeam, null, workday);
+  }
 }
 
 /**
@@ -771,13 +775,18 @@ export async function undoStart(userId, conversationId) {
 }
 
 /**
- * Tell the team a standup started, once: claims it (`announcedAt`) only while
+ * Announce a manual start once: claim it (`announcedAt`) only while
  * it is open and unannounced, and Undo only closes one that is not, so exactly
  * one of the two gets it (#967).
  */
 export async function announceStandup(team, starterId, conversationId) {
   const workday = await conversationsCollection().findOneAndUpdate(
-    { _id: new ObjectId(conversationId), open: true, announcedAt: { $exists: false } },
+    {
+      _id: new ObjectId(conversationId),
+      open: true,
+      scheduled: { $ne: true },
+      announcedAt: { $exists: false },
+    },
     { $set: { announcedAt: new Date() } },
     { returnDocument: 'after' },
   );
