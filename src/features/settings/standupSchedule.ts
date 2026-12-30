@@ -1,4 +1,5 @@
 import {
+  parseMonthlyRule,
   parseRule,
   upcomingStarts,
   type ScheduleRule,
@@ -33,22 +34,64 @@ export function dayName(day: Weekday, weekday: 'short' | 'long' = 'short') {
   );
 }
 
-export function describeSchedule({ rrule, time, timeZone }: ScheduleRule) {
+type Monthly = ReturnType<typeof parseMonthlyRule>;
+
+export function monthPattern(
+  pattern: { monthDay: number } | { ordinal: number; weekday: Weekday },
+) {
+  if ('monthDay' in pattern) {
+    const day = pattern.monthDay;
+    return {
+      value: `BYMONTHDAY=${day}`,
+      label: day === -1 ? S.lastDay : S.monthDay(day.toLocaleString()),
+      maySkip: day > 28,
+    };
+  }
+  const { ordinal, weekday } = pattern;
+  return {
+    value: `BYDAY=${ordinal}${weekday}`,
+    label: S.ordinalDay(ordinal, dayName(weekday, 'long')),
+    maySkip: ordinal === 5,
+  };
+}
+
+/** The entered start date is a calendar date in the selected zone. */
+export function monthChoices(startDate: string, saved: Monthly | null) {
+  const date = new Date(startDate);
+  const day = date.getUTCDate();
+  const weekday = DAYS[(date.getUTCDay() + 6) % 7];
+  const options = [
+    monthPattern({ monthDay: day }),
+    monthPattern({ ordinal: Math.ceil(day / 7), weekday }),
+    monthPattern({ ordinal: -1, weekday }),
+    monthPattern({ monthDay: -1 }),
+  ];
+  // An existing rule may have a different start bound, e.g. the first
+  // Monday on or after the 15th. Preserve it when editing its time or zone.
+  const current = saved && monthPattern(saved);
+  if (current && !options.some(({ value }) => value === current.value)) options.push(current);
+  return { options, current };
+}
+
+function describeRepeat(rrule: string) {
+  if (rrule === DAILY) return S.daily;
+  if (rrule === WEEKDAYS) return S.weekdays;
+  if (rrule.startsWith('FREQ=MONTHLY;')) {
+    const rule = parseMonthlyRule(rrule);
+    return [rule.interval === 3 ? S.quarterly : S.monthly, monthPattern(rule).label].join(' · ');
+  }
   const { days, interval } = parseRule(rrule);
-  const pattern =
-    rrule === DAILY
-      ? S.daily
-      : rrule === WEEKDAYS
-        ? S.weekdays
-        : days.map((day) => dayName(day)).join(', ');
+  const labels = days.map((day) => dayName(day)).join(', ');
+  return interval > 1 ? [labels, S.everyWeeks(interval.toLocaleString())].join(' · ') : labels;
+}
+
+export function describeSchedule({ rrule, time, timeZone }: ScheduleRule) {
   const clock = new Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
     minute: '2-digit',
     timeZone: 'UTC',
   }).format(new Date(`2000-01-01T${time}:00Z`));
-  return [pattern, interval > 1 && S.everyWeeks(interval.toLocaleString()), clock, timeZone]
-    .filter(Boolean)
-    .join(' · ');
+  return [describeRepeat(rrule), clock, timeZone].join(' · ');
 }
 
 export function describeBounds({ startDate, endDate }: ScheduleRule) {

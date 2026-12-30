@@ -60,7 +60,11 @@ function checkedRule(rule) {
 async function applyChange(team, { action, rule, occurrence }, now) {
   const current = team.standupSchedule;
   const at = now.toISOString();
-  const skipped = (current?.skipped ?? []).filter((instant) => instant > at);
+  // A skip preserves an overdue job. Keep any exceptions that job still
+  // needs to check before it can advance past today.
+  const cutoff =
+    action === 'skip' && team.nextStandupAt < now ? team.nextStandupAt.toISOString() : at;
+  const skipped = (current?.skipped ?? []).filter((instant) => instant >= cutoff);
   const revision = randomUUID();
   if (action === 'save') {
     return {

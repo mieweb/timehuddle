@@ -142,6 +142,78 @@ describe('Standup schedule', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('previews and saves the first Monday of every third month in local time', async () => {
+    render(<StandupScheduleRow teamId="team" />);
+    fireEvent.click(await button(S.edit));
+    const editor = within(await screen.findByRole('dialog'));
+    fireEvent.click(editor.getByRole('radio', { name: S.quarterly }));
+    fireEvent.click(editor.getByText(S.monthDay('4')));
+    fireEvent.click(
+      await screen.findByRole('option', { name: S.ordinalDay(1, dayName('MO', 'long')) }),
+    );
+    expect(editor.getByText(when(first))).toBeTruthy();
+    expect(editor.getByText(when('2027-04-05T13:00:00Z'))).toBeTruthy();
+    expect(editor.getByText(when('2027-07-05T13:00:00Z'))).toBeTruthy();
+    fireEvent.click(editor.getByRole('button', { name: S.save }));
+    expect(update).toHaveBeenCalledWith('team', {
+      action: 'save',
+      revision: 'r1',
+      rule: expect.objectContaining({
+        rrule: 'FREQ=MONTHLY;INTERVAL=3;BYDAY=1MO',
+      }),
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('distinguishes day 31 from the last day, with a warning for missing dates', async () => {
+    render(<StandupScheduleRow teamId="team" />);
+    fireEvent.click(await button(S.edit));
+    const editor = within(await screen.findByRole('dialog'));
+    fireEvent.click(editor.getByRole('radio', { name: S.monthly }));
+    fireEvent.change(editor.getByLabelText(/Start date/), { target: { value: '01/31/2027' } });
+    expect(editor.getByText(S.skipMissing, { exact: false })).toBeTruthy();
+    expect(editor.queryByText(when('2027-02-28T14:00:00Z'))).toBeNull();
+    expect(editor.getByText(when('2027-03-31T13:00:00Z'))).toBeTruthy();
+    fireEvent.click(editor.getByText(S.monthDay('31')));
+    fireEvent.click(await screen.findByRole('option', { name: S.lastDay }));
+    expect(editor.queryByText(S.skipMissing, { exact: false })).toBeNull();
+    expect(editor.getByText(when('2027-02-28T14:00:00Z'))).toBeTruthy();
+    fireEvent.click(editor.getByRole('button', { name: S.save }));
+    expect(update).toHaveBeenCalledWith('team', {
+      action: 'save',
+      revision: 'r1',
+      rule: expect.objectContaining({
+        rrule: 'FREQ=MONTHLY;BYMONTHDAY=-1',
+        startDate: '2027-01-31',
+      }),
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each([
+    ['FREQ=MONTHLY;BYDAY=-1FR', S.monthly, S.ordinalDay(-1, dayName('FR', 'long'))],
+    ['FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=15', S.quarterly, S.monthDay('15')],
+  ])(
+    'preserves %s even when the pattern differs from the start date',
+    async (rrule, preset, label) => {
+      get.mockResolvedValueOnce({ ...state, schedule: { ...schedule, rrule } });
+      render(<StandupScheduleRow teamId="team" />);
+      await button(S.edit);
+      expect(screen.getByText(`${preset} · ${label}`, { exact: false })).toBeTruthy();
+      fireEvent.click(await button(S.edit));
+      const editor = within(await screen.findByRole('dialog'));
+      expect((editor.getByRole('radio', { name: preset }) as HTMLInputElement).checked).toBe(true);
+      expect(editor.getByText(label)).toBeTruthy();
+      fireEvent.click(editor.getByRole('button', { name: S.save }));
+      expect(update).toHaveBeenCalledWith('team', {
+        action: 'save',
+        revision: 'r1',
+        rule: expect.objectContaining({ rrule }),
+      });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    },
+  );
+
   it('confirms and skips only the displayed instant, then refreshes the preview', async () => {
     update.mockResolvedValue({
       ...state,

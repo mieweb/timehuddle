@@ -23,6 +23,10 @@ type Schedule = ScheduleRule & Partial<StandupSchedule>;
 
 export declare function validateRule(rule: ScheduleRule): void;
 export declare function parseRule(rrule: string): { days: Weekday[]; interval: number };
+/** Monthly or quarterly. A month day or ordinal of -1 means last. */
+export declare function parseMonthlyRule(
+  rrule: string,
+): { interval: 1 | 3; monthDay: number } | { interval: 1 | 3; ordinal: number; weekday: Weekday };
 export declare function localDate(at: Date, timeZone: string): string;
 /** The first `count` starts strictly after `after` (default 3). */
 export declare function nextStarts(schedule: Schedule, after: Date, count?: number): Date[];

@@ -2233,7 +2233,7 @@ Meteor.startup(async () => {
   });
 
   const standupRuleFields = {
-    rrule: { type: 'string', description: 'Daily or weekly with BYDAY and optional INTERVAL' },
+    rrule: { type: 'string', description: 'Daily, weekly with selected days, or monthly and quarterly by date or weekday' },
     time: { type: 'string', description: 'Local HH:mm' },
     timeZone: { type: 'string', description: 'IANA time zone' },
     startDate: { type: 'string', description: 'Inclusive YYYY-MM-DD' },

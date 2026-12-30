@@ -96,6 +96,8 @@ it('rejects invalid rules, times, zones, and reversed dates without scheduling a
     { rrule: 'FREQ=WEEKLY;BYDAY=' },
     { rrule: 'FREQ=WEEKLY;INTERVAL=0;BYDAY=TU' },
     { rrule: 'FREQ=MONTHLY' },
+    { rrule: 'FREQ=MONTHLY;BYMONTHDAY=32' },
+    { rrule: 'FREQ=MONTHLY;INTERVAL=3;BYDAY=0MO' },
     { time: '24:00' },
     { timeZone: 'Unknown/Test' },
     { endDate: day(6) },
@@ -146,7 +148,7 @@ it('allows just one edit from a revision, including two admins enabling scheduli
 
 // Move the saved pointer back to simulate downtime. Wake the real job without
 // waiting for a clock boundary or exposing a client-controlled server clock.
-async function overdue(fields = {}) {
+async function overdue(fields = {}, skipNext = false) {
   const db = await getDb();
   const prior = day(-3);
   const schedule = await save({
@@ -165,9 +167,18 @@ async function overdue(fields = {}) {
       },
     },
   );
-  await db.collection('agendajobs').updateOne(job, {
-    $set: { 'data.dueAt': due.toISOString(), nextRunAt: new Date(), lockedAt: null },
-  });
+  if (skipNext) {
+    const response = await change({
+      action: 'skip',
+      revision: schedule.revision,
+      occurrence: day(1) + 'T00:00:00.000Z',
+    });
+    expect(response.ok, response.error).toBe(true);
+  } else {
+    await db.collection('agendajobs').updateOne(job, {
+      $set: { 'data.dueAt': due.toISOString(), nextRunAt: new Date(), lockedAt: null },
+    });
+  }
   await expect
     .poll(async () => (await db.collection('teams').findOne({ _id }))?.nextStandupAt, {
       timeout: 10_000,
@@ -234,6 +245,15 @@ it('advances past a skipped day after downtime without opening a conversation', 
   );
 });
 
+it('keeps today skipped when an admin skips tomorrow before recovery runs', async () => {
+  await overdue({ skipped: [day(0) + 'T00:00:00.000Z'] }, true);
+  const db = await getDb();
+  expect(await db.collection('huddleConversations').countDocuments({ teamId })).toBe(0);
+  expect((await db.collection('teams').findOne({ _id }))?.nextStandupAt).toEqual(
+    new Date(day(2) + 'T00:00:00Z'),
+  );
+});
+
 it('leaves a manual start in place during recovery and does not send a scheduled notice', async () => {
   const manual = await wormhole<{ id: string }>(
     'huddle.startWorkday',
@@ -255,4 +275,38 @@ it('leaves a manual start in place during recovery and does not send a scheduled
       .collection('notifications')
       .countDocuments({ 'data.teamId': teamId, title: 'Standup started' }),
   ).toBe(0);
+});
+
+it('anchors a quarterly weekday to the start month, then edits it to the last day of each month', async () => {
+  const db = await getDb();
+  const year = new Date().getUTCFullYear() + 1;
+  const firstMonday = (month: number) => {
+    const first = new Date(Date.UTC(year, month, 1, 9));
+    first.setUTCDate(1 + ((8 - first.getUTCDay()) % 7));
+    return first;
+  };
+  const queued = async () => (await db.collection('agendajobs').findOne(job))?.nextRunAt;
+  const quarterly = {
+    rrule: 'FREQ=MONTHLY;INTERVAL=3;BYDAY=1MO',
+    timeZone: 'UTC',
+    time: '09:00',
+    startDate: year + '-01-01',
+  };
+  const schedule = await save(quarterly);
+  expect(await queued()).toEqual(firstMonday(0));
+  const skip = await change({
+    action: 'skip',
+    revision: schedule.revision,
+    occurrence: firstMonday(0).toISOString(),
+  });
+  expect(skip.ok, skip.error).toBe(true);
+  expect(await queued()).toEqual(firstMonday(3));
+  const monthly = await change({
+    action: 'save',
+    revision: skip.result.schedule!.revision,
+    rule: { ...quarterly, rrule: 'FREQ=MONTHLY;BYMONTHDAY=-1', startDate: year + '-02-01' },
+  });
+  expect(monthly.ok, monthly.error).toBe(true);
+  expect(await queued()).toEqual(new Date(Date.UTC(year, 2, 0, 9)));
+  expect(await db.collection('agendajobs').countDocuments(job)).toBe(1);
 });

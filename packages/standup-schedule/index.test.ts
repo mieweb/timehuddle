@@ -4,6 +4,7 @@ import {
   localDate,
   nextStarts,
   occurrenceOn,
+  parseMonthlyRule,
   parseRule,
   upcomingStarts,
   validateRule,
@@ -34,6 +35,17 @@ describe('team standup rules (#998)', () => {
 
   it.each([
     'FREQ=MONTHLY',
+    'FREQ=MONTHLY;BYMONTHDAY=0',
+    'FREQ=MONTHLY;BYMONTHDAY=32',
+    'FREQ=MONTHLY;BYMONTHDAY=-2',
+    'FREQ=MONTHLY;BYDAY=MO',
+    'FREQ=MONTHLY;BYDAY=1XX',
+    'FREQ=MONTHLY;BYDAY=6TU',
+    'FREQ=MONTHLY;BYDAY=-2MO',
+    'FREQ=MONTHLY;BYDAY=1FR;BYMONTHDAY=4',
+    'FREQ=MONTHLY;BYDAY=1WE;INTERVAL=2',
+    'FREQ=MONTHLY;INTERVAL=0;BYMONTHDAY=1',
+    'FREQ=MONTHLY;INTERVAL=9007199254740991;BYMONTHDAY=1',
     'FREQ=DAILY;INTERVAL=2',
     'FREQ=WEEKLY',
     'FREQ=WEEKLY;BYDAY=',
@@ -61,6 +73,75 @@ describe('team standup rules (#998)', () => {
     { timeZone: undefined },
   ])('rejects invalid schedule fields %j', (changes) => {
     expect(() => validateRule({ ...daily, ...changes } as ScheduleRule)).toThrow();
+  });
+});
+
+describe('monthly and quarterly starts', () => {
+  const monthly = (pattern: string) => ({ ...daily, rrule: 'FREQ=MONTHLY;' + pattern });
+
+  it('decodes only the calendar patterns supported by the editor', () => {
+    expect(parseMonthlyRule('FREQ=MONTHLY;BYMONTHDAY=-1')).toEqual({ interval: 1, monthDay: -1 });
+    expect(parseMonthlyRule('FREQ=MONTHLY;BYDAY=-1FR;INTERVAL=3')).toEqual({
+      interval: 3,
+      ordinal: -1,
+      weekday: 'FR',
+    });
+    expect(() => parseMonthlyRule('FREQ=WEEKLY;BYDAY=MO')).toThrow();
+    expect(() => parseRule('FREQ=MONTHLY;BYDAY=1MO')).toThrow();
+  });
+
+  it.each([
+    ['BYMONTHDAY=31', ['2027-01-31', '2027-03-31', '2027-05-31']],
+    ['BYDAY=5MO', ['2027-03-29', '2027-05-31', '2027-08-30']],
+    ['INTERVAL=3;BYMONTHDAY=31', ['2027-01-31', '2027-07-31', '2027-10-31']],
+    ['INTERVAL=3;BYDAY=-1FR', ['2027-01-29', '2027-04-30', '2027-07-30']],
+  ] as const)(
+    'matches the preview and job for %s without rolling missing dates forward',
+    (pattern, dates) => {
+      const rule = monthly(pattern);
+      const preview = upcomingStarts(rule, jan1, {});
+      expect(preview.map((at) => localDate(at, rule.timeZone))).toEqual(dates);
+      dates.forEach((date, i) => expect(occurrenceOn(rule, date)).toEqual(preview[i]));
+      expect(occurrenceOn(rule, '2027-02-28')).toBeNull();
+      expect(occurrenceOn(rule, '2027-03-01')).toBeNull();
+    },
+  );
+
+  it('anchors quarters to the partial first month across years, skips and pauses', () => {
+    const rule = {
+      ...monthly('INTERVAL=3;BYDAY=1MO'),
+      startDate: '2027-11-10',
+      endDate: '2028-08-07',
+    };
+    const dates = [
+      new Date('2028-02-07T14:00:00Z'),
+      new Date('2028-05-01T13:00:00Z'),
+      new Date('2028-08-07T13:00:00Z'),
+    ];
+    expect(nextStarts(rule, jan1, 4)).toEqual(dates);
+    const skipped = { ...rule, skipped: [dates[0].toISOString()] };
+    expect(occurrenceOn(skipped, '2028-02-07')).toBeNull();
+    expect(nextStarts(skipped, jan1)).toEqual(dates.slice(1));
+    expect(nextStarts({ ...rule, paused: true }, jan1)).toEqual([]);
+    expect(nextStarts({ ...rule, activeFrom: dates[1].toISOString() }, jan1)).toEqual(
+      dates.slice(2),
+    );
+    expect(occurrenceOn(rule, '2028-11-06')).toBeNull();
+  });
+
+  it('distinguishes the last day of leap February from the 31st', () => {
+    const rule = monthly('BYMONTHDAY=-1');
+    expect(occurrenceOn(rule, '2028-02-28')).toBeNull();
+    expect(occurrenceOn(rule, '2028-02-29')).toEqual(new Date('2028-02-29T14:00:00Z'));
+    expect(occurrenceOn(monthly('BYMONTHDAY=31'), '2028-02-29')).toBeNull();
+  });
+
+  it('skips the spring gap on the second Sunday without shifting the requested time', () => {
+    const rule = { ...monthly('BYDAY=2SU'), time: '02:30' };
+    expect(occurrenceOn(rule, '2027-03-14')).toBeNull();
+    expect(nextStarts(rule, new Date('2027-03-01T00:00:00Z'), 1)).toEqual([
+      new Date('2027-04-11T06:30:00Z'),
+    ]);
   });
 });
 

@@ -21,6 +21,7 @@ import {
 } from '@mieweb/ui';
 import {
   localDate,
+  parseMonthlyRule,
   parseRule,
   validateRule,
   type ScheduleRule,
@@ -44,6 +45,7 @@ import {
   describeSchedule,
   formatStart,
   isoDate,
+  monthChoices,
   pickerDate,
   previewStarts,
 } from './standupSchedule';
@@ -88,11 +90,18 @@ interface EditorProps {
 function ScheduleEditor({ state, now, saving, error, onSave, onClose }: EditorProps) {
   const { schedule } = state;
   const original = schedule?.rrule ?? WEEKDAYS;
-  const [preset, setPreset] = useState(
-    original === DAILY || original === WEEKDAYS ? original : 'selected',
+  const savedMonth = original.startsWith('FREQ=MONTHLY;') ? parseMonthlyRule(original) : null;
+  const [preset, setPreset] = useState(() => {
+    if (savedMonth) return savedMonth.interval === 3 ? 'quarterly' : 'monthly';
+    return original === DAILY || original === WEEKDAYS ? original : 'selected';
+  });
+  const [days, setDays] = useState(() => parseRule(savedMonth ? WEEKDAYS : original).days);
+  const [weeks, setWeeks] = useState(() =>
+    savedMonth ? '1' : String(parseRule(original).interval),
   );
-  const [days, setDays] = useState(() => parseRule(original).days);
-  const [weeks, setWeeks] = useState(() => String(parseRule(original).interval));
+  // Selecting an option by position keeps the same kind of pattern (e.g.
+  // nth weekday) as the admin changes the start date.
+  const [monthOption, setMonthOption] = useState<number | null>(null);
   const [time, setTime] = useState(schedule?.time ?? '09:00');
   const [timeZone, setTimeZone] = useState(
     () => schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -110,9 +119,18 @@ function ScheduleEditor({ state, now, saving, error, onSave, onClose }: EditorPr
 
   const selected = preset === 'selected';
   const interval = Number(weeks);
-  const rrule = selected
-    ? `FREQ=WEEKLY;${interval === 1 ? '' : `INTERVAL=${interval};`}BYDAY=${days.join(',')}`
-    : preset;
+  const monthly = preset === 'monthly' || preset === 'quarterly';
+  const choices = monthly && validStart && startDate ? monthChoices(startDate, savedMonth) : null;
+  const pattern =
+    choices &&
+    ((monthOption !== null && choices.options[monthOption]) ||
+      choices.current ||
+      choices.options[0]);
+  const rrule = pattern
+    ? `FREQ=MONTHLY;${preset === 'quarterly' ? 'INTERVAL=3;' : ''}${pattern.value}`
+    : selected
+      ? `FREQ=WEEKLY;${interval === 1 ? '' : `INTERVAL=${interval};`}BYDAY=${days.join(',')}`
+      : preset;
   const rule = { rrule, time, timeZone, startDate, ...(endDate && { endDate }) };
 
   function problem() {
@@ -156,6 +174,8 @@ function ScheduleEditor({ state, now, saving, error, onSave, onClose }: EditorPr
             <Radio value={DAILY} label={S.daily} />
             <Radio value={WEEKDAYS} label={S.weekdays} />
             <Radio value="selected" label={S.selected} />
+            <Radio value="monthly" label={S.monthly} />
+            <Radio value="quarterly" label={S.quarterly} />
           </RadioGroup>
           {selected && (
             <>
@@ -235,6 +255,24 @@ function ScheduleEditor({ state, now, saving, error, onSave, onClose }: EditorPr
               disabled={saving}
             />
           </div>
+          {choices && pattern && (
+            <Select
+              label={S.monthPattern}
+              value={pattern.value}
+              options={choices.options}
+              onValueChange={(value) =>
+                setMonthOption(choices.options.findIndex((item) => item.value === value))
+              }
+              helperText={[
+                preset === 'quarterly' && S.quarterlyHint,
+                S.monthHint,
+                pattern.maySkip && S.skipMissing,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              disabled={saving}
+            />
+          )}
           {invalid ? (
             <Alert variant="warning">{invalid}</Alert>
           ) : (
