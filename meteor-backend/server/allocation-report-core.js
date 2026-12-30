@@ -84,10 +84,12 @@ function addTimer(row, timer) {
   };
   let cursor = 0;
   // Periods are in cut order, followed by the final split if it was reviewed.
-  for (const { start, end, hasLocal, issues, frozenAt } of row.periods) {
-    // A run the older dialog handled before this period froze isn't the log's
-    // to cover: the log left it out, so it stays as recorded time.
-    if (timer.handledAt != null && timer.handledAt <= (frozenAt ?? Infinity)) continue;
+  for (const { start, end, hasLocal, issues, frozenAt, excluded } of row.periods) {
+    // Even an empty saved exclusion list is authoritative after reconnecting.
+    const handled = excluded
+      ? excluded.has(String(timer._id))
+      : timer.handledAt != null && timer.handledAt <= (frozenAt ?? Infinity);
+    if (handled) continue;
     // Editing clock-out to before a frozen cut leaves no final interval.
     if (end <= start) continue;
     const from = upTo(start);
@@ -123,6 +125,8 @@ function recordedIssue(saved, timers, start, end) {
 export function reportForShift(periods, runs) {
   const report = new Map();
   for (const { log, entries, start, end, local } of periods) {
+    const excludedIds = log.localReview?.excludedTimerIds;
+    const excluded = excludedIds && new Set(excludedIds);
     const ledger = new Map((log.shares ?? []).map((share) => [share.key, share]));
     const original = new Map(log.entries.map((entry) => [entry.key, entry]));
     const grouped = new Map();
@@ -156,6 +160,7 @@ export function reportForShift(periods, runs) {
         hasLocal: false,
         issues: new Set(),
         frozenAt: log.sendStartedAt ?? null,
+        excluded,
       };
       const share = ledger.get(entry.key);
       // Single-destination local saves have no stored issue. Use the timer

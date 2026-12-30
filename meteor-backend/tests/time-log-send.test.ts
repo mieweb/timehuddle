@@ -490,6 +490,60 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       },
     );
 
+    it.each(['period', 'day'] as const)(
+      'does not credit an identical pre-existing entry to a lost %s request',
+      async (kind) => {
+        const attempt = await sendHour(kind, 1409);
+        const id = ++lastEntryId;
+        hoursById.set(id, 1);
+        stored.push({
+          id,
+          issue: { id: 1409 },
+          spent_on: date,
+          hours: 1,
+          comments: 'Logged by TimeHuddle',
+          created_on: new Date(Date.now() - 5 * MIN).toISOString(),
+        });
+        losingRequest.add(1409);
+        expect((await attempt()).result.results[0].reason).toBe('unreachable');
+        losingRequest.clear();
+
+        const retry = await attempt();
+        expect(created).toHaveLength(1);
+        expect(retry.result.results[0]).toMatchObject({ ok: true, entryId: stored[1].id });
+        expect(await ledger({ ticketId: '1409' })).toMatchObject([
+          { redmineTimeEntryId: stored[1].id },
+        ]);
+      },
+    );
+
+    it('holds a matching entry for an older attempt with no snapshot', async () => {
+      const attempt = await sendHour('period', 1411);
+      losingReply.add(1411);
+      await attempt();
+      losingReply.clear();
+      const db = await getDb();
+      await db
+        .collection('timelogs')
+        .updateOne({ userId }, { $unset: { 'attempts.0.existingIds': '' } });
+
+      const retry = await attempt();
+      expect(retry.result.results[0].reason).toBe('send-unconfirmed');
+      expect(retry.result.sentToRedmineAt).toBeNull();
+      expect(created).toHaveLength(1);
+      expect(await ledger({ ticketId: '1411' })).toHaveLength(0);
+    });
+
+    it('does not post without a complete pre-send snapshot', async () => {
+      const attempt = await sendHour('period', 1410);
+      lookup = 'incomplete';
+      expect((await attempt()).result.results[0].reason).toBe('send-check-failed');
+      expect(created).toHaveLength(0);
+      lookup = 'ok';
+      expect((await attempt()).result.results[0].ok).toBe(true);
+      expect(created).toHaveLength(1);
+    });
+
     it('sends again when Redmine never received the first request', async () => {
       const attempt = await sendHour('period', 1402);
       losingRequest.add(1402);
@@ -1634,6 +1688,30 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       expect((await save(60)).ok).toBe(true);
       await expectLogged(issue, 30);
       await expectLogged(HUDDLE_TICKET, 30);
+    });
+
+    it('keeps a local approval stable when reconnecting reveals an earlier dialog send', async () => {
+      const id = await session(at(8, 0), at(8, 30), [
+        [HUDDLE_TICKET, at(8, 0), at(8, 15), date, '1140'],
+        [HUDDLE_TICKET, at(8, 15), at(8, 30), date, '1140'],
+      ]);
+      const db = await getDb();
+      await db.collection('redmine_time_syncs').insertOne({
+        userId,
+        ticketId: '1140',
+        date,
+        redmineTimeEntryId: ++lastEntryId,
+        syncedSeconds: 900,
+        syncedHours: 0.25,
+        lastAttemptAt: new Date(at(8, 15)),
+      });
+      expect((await wormhole('redmine.disconnect', {}, jwt)).ok).toBe(true);
+      const entries = [{ key: HUDDLE_TICKET, minutes: 30 }];
+      expect((await wormhole('timeLog.save', { clockEventId: id, entries }, jwt)).ok).toBe(true);
+      const approved = { [id]: { [HUDDLE_TICKET]: 1800 } };
+      expect(await allocations(at(8, 0), at(8, 30))).toEqual(approved);
+      expect((await wormhole('redmine.connect', { apiKey: 'not-a-real-key' }, jwt)).ok).toBe(true);
+      expect(await allocations(at(8, 0), at(8, 30))).toEqual(approved);
     });
 
     it('rounds only unreviewed linked time after reconnecting to Redmine', async () => {

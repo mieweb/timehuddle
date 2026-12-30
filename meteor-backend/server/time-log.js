@@ -12,7 +12,7 @@
  *                    `redmineIssueId`. Tickets added without a timer carry
  *                    `manual: { date, issueId }`.
  *   savedAt          when the entries were last saved
- *   localReview      { issueIds } for a complete, locally approved split,
+ *   localReview      { issueIds, excludedTimerIds } for a complete, locally approved split,
  *                    null for a draft or send. No Redmine receipts are created.
  *   sendStartedAt    when sending to Redmine began (time-log-send.js): the
  *                    entries are frozen from then, and a cut sent is where the
@@ -401,6 +401,7 @@ export async function loadPeriod(
     bounds,
     breaks,
     worked,
+    excludedTimerIds: handled.map((timer) => String(timer._id)),
     // Do not reopen a period whose only runs went through the old push dialog.
     canAddTickets:
       budget > 0 &&
@@ -704,7 +705,7 @@ export async function writeEntries(
         savedEntries.push({ key: ticket.key, minutes: 0, github: [] });
       }
     }
-    localReview = { issueIds: [...issueIds] };
+    localReview = { issueIds: [...issueIds], excludedTimerIds: period.excludedTimerIds };
   }
   const frozen = sending
     ? {

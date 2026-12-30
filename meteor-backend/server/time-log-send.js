@@ -80,25 +80,13 @@ const clearAttempt = (collection, log, share) =>
  * Looks in Redmine for the entry an earlier attempt may have created: the
  * caller's own entry on exactly that issue and day (a lookup by issue also
  * returns its subtasks') with the hours and comment that were posted, created
- * since the attempt began and not already in the ledger.
- *
- * It only ever answers when it can prove it. Anything unclear holds the share
- * back instead of posting again or recording an entry that may not be ours.
- * @returns {Promise<object|null>} the one entry that matches, null when Redmine
- *   has none, or `{reason}` when that can't be settled: Redmine couldn't give a
- *   complete, readable list (`send-check-failed`), or an entry can't be told
- *   from this attempt's: several match, or one has no creation time
- *   (`send-unconfirmed`)
+ * since the attempt began and absent from both the pre-send snapshot and ledger.
  */
-async function findLostEntry(userId, account, row, attempt) {
-  let entries;
-  try {
-    entries = await listIssueDayTimeEntries(account, { issueId: row.ticketId, spentOn: row.date });
-  } catch {
-    return { reason: 'send-check-failed' };
-  }
+async function findLostEntry(userId, row, attempt, entries) {
+  const existing = new Set(attempt.existingIds);
   const same = entries.filter(
     (entry) =>
+      !existing.has(entry.id) &&
       Number(entry.issue.id) === Number(row.ticketId) &&
       entry.spent_on === row.date &&
       hoursAgree(attempt.hours, Number(entry.hours)) &&
@@ -114,27 +102,16 @@ async function findLostEntry(userId, account, row, attempt) {
   const unrecorded = same
     .filter((entry) => !recorded.has(entry.id))
     .map((entry) => ({ entry, at: Date.parse(entry.created_on) }));
-  // An entry that can't be shown to be newer than the attempt can't be told
-  // from an older one with the same hours.
-  if (unrecorded.some(({ at }) => Number.isNaN(at))) return { reason: 'send-unconfirmed' };
-  const since = attempt.at - CLOCK_SKEW_MS;
-  const after = unrecorded.filter(({ at }) => at >= since);
-  if (after.length === 1) return after[0].entry;
-  return after.length ? { reason: 'send-unconfirmed' } : null;
-}
-
-/**
- * Settles a share whose earlier send ended without an answer, before anything
- * is posted again: records the entry Redmine kept, or holds the share back when
- * that can't be told. Null when Redmine has no such entry, so it can be sent.
- */
-async function settleEarlierAttempt(userId, account, stillHeld, row, attempt, ledger) {
-  const found = await findLostEntry(userId, account, row, attempt);
-  if (found === null) return null;
-  const failure = { ticketId: row.ticketId, date: row.date, ok: false };
-  if (found.reason) return { ...failure, reason: found.reason };
-  if (!(await stillHeld())) return { ...failure, reason: 'push-interrupted' };
-  return settleCreated(userId, account, row, found, ledger);
+  if (!unrecorded.length) return null;
+  // Older attempts have no baseline. A similar entry alone isn't a receipt.
+  if (
+    attempt.existingIds &&
+    unrecorded.length === 1 &&
+    unrecorded[0].at >= attempt.at - CLOCK_SKEW_MS
+  ) {
+    return unrecorded[0].entry;
+  }
+  return { reason: 'send-unconfirmed' };
 }
 
 /** What the user confirmed for each ticket, by key, checked before anything is sent. */
@@ -208,7 +185,12 @@ async function handledOutsideLog(userId, since, rows) {
  * @returns {{results: object[], sentToRedmineAt: number|null}} one result per
  *   entry tried, with its `key`; `sentToRedmineAt` once nothing is left
  */
-async function sendLog(userId, account, stillHeld, { log, worked, choices, localOnly, collection }) {
+async function sendLog(
+  userId,
+  account,
+  stillHeld,
+  { log, worked, choices, localOnly, collection },
+) {
   const timeLogId = log._id.toHexString();
   // As frozen at the first send; a log frozen before shares were kept works them out.
   const shares = log.shares ?? datedShares(account, worked, log.entries);
@@ -254,31 +236,43 @@ async function sendLog(userId, account, stillHeld, { log, worked, choices, local
     const comment = comments.get(share) ?? choice.comment;
     const ledger = { timeLogId, ticketKey: share.baseKey ?? share.key, coverage: share.coverage };
     const id = shareKey(share);
-    // An earlier send of this share may have reached Redmine without an answer
-    // coming back. Look there before posting it again.
+    // The same read checks a lost reply and establishes the baseline for
+    // the next POST if the previous request never arrived.
+    const failure = { key: share.key, ticketId: row.ticketId, date: row.date, ok: false };
+    let entries;
+    try {
+      entries = await listIssueDayTimeEntries(account, {
+        issueId: row.ticketId,
+        spentOn: row.date,
+      });
+    } catch {
+      results.push({ ...failure, reason: 'send-check-failed' });
+      continue;
+    }
     const earlier = log.attempts?.find((each) => each.share === id);
-    if (earlier) {
-      const settled = await settleEarlierAttempt(userId, account, stillHeld, row, earlier, ledger);
-      if (settled) {
-        if (settled.entryId != null) await clearAttempt(collection, log, id);
-        results.push({ key: share.key, ...settled });
-        continue;
-      }
+    const found = earlier && (await findLostEntry(userId, row, earlier, entries));
+    if (found?.reason) {
+      results.push({ ...failure, reason: found.reason });
+      continue;
+    }
+    if (!(await stillHeld())) {
+      results.push({ ...failure, reason: 'push-interrupted' });
+      continue;
+    }
+    if (found) {
+      const settled = await settleCreated(userId, account, row, found, ledger);
+      if (settled.entryId != null) await clearAttempt(collection, log, id);
+      results.push({ key: share.key, ...settled });
+      continue;
     }
     await recordAttempt(collection, log, {
       share: id,
       at: Date.now(),
+      existingIds: entries.map((entry) => entry.id),
       hours: row.hours,
       comment: comment || PUSH_COMMENT,
     });
-    const outcome = await sendRow(
-      userId,
-      account,
-      row,
-      stillHeld,
-      { ...choice, comment },
-      ledger,
-    );
+    const outcome = await sendRow(userId, account, row, stillHeld, { ...choice, comment }, ledger);
     if (!UNKNOWN_OUTCOME.has(outcome.reason)) await clearAttempt(collection, log, id);
     results.push({ key: share.key, ...outcome });
   }

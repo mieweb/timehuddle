@@ -41,7 +41,7 @@ const FAILURE_TEXT: Record<string, string> = {
   'rejected-by-redmine': 'Redmine rejected the entry',
   unreachable: 'Could not reach Redmine',
   'send-check-failed':
-    'Not sent again: TimeHuddle could not check whether Redmine already has this entry. Try again once Redmine is reachable',
+    'Not sent: TimeHuddle could not check whether Redmine already has this entry. Try again once Redmine is reachable',
   'send-unconfirmed':
     'Not sent again: Redmine has an entry that could be this one, and TimeHuddle cannot tell for sure. Check Redmine, delete any extra copy, then send again',
   'hours-mismatch': 'Redmine stored different hours than we sent',

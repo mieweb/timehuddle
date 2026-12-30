@@ -440,7 +440,8 @@ const TIME_ENTRY_PAGES = 10;
 const readableTimeEntry = (entry) =>
   Boolean(entry) &&
   typeof entry === 'object' &&
-  entry.id != null &&
+  Number.isSafeInteger(entry.id) &&
+  entry.id > 0 &&
   entry.issue?.id != null &&
   typeof entry.spent_on === 'string' &&
   Number.isFinite(Number(entry.hours));
@@ -455,6 +456,7 @@ const readableTimeEntry = (entry) =>
  */
 export async function listIssueDayTimeEntries(account, { issueId, spentOn }) {
   const entries = [];
+  let expected;
   for (let page = 0; page < TIME_ENTRY_PAGES; page++) {
     const params = new URLSearchParams({
       issue_id: String(issueId),
@@ -466,11 +468,21 @@ export async function listIssueDayTimeEntries(account, { issueId, spentOn }) {
     const data = await redmineRequest(`/time_entries.json?${params.toString()}`, { account });
     const rows = data?.time_entries;
     const total = data?.total_count;
-    if (!Array.isArray(rows) || !Number.isInteger(total) || !rows.every(readableTimeEntry)) {
+    expected ??= total;
+    if (
+      !Array.isArray(rows) ||
+      !Number.isInteger(total) ||
+      total !== expected ||
+      entries.length + rows.length > total ||
+      !rows.every(readableTimeEntry)
+    ) {
       throw new Error('Redmine returned a list of time entries that cannot be read.');
     }
     entries.push(...rows);
-    if (entries.length >= total) return entries;
+    if (entries.length === total) {
+      if (new Set(entries.map((entry) => entry.id)).size !== total) break;
+      return entries;
+    }
     if (!rows.length) break;
   }
   throw new Error('Redmine did not return every time entry.');
