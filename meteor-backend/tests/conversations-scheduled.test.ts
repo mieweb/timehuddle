@@ -12,17 +12,27 @@ import {
 } from '../server/conversations';
 import { sendToUser } from '../server/push';
 import { startStandupRecovery } from '../server/standup-job';
+import '../server/standup-schedule';
 
 // Keep due fixtures out of the live scheduler's collection, including on restart.
 let db: Db;
 const prefix = `test_${new ObjectId()}_`;
 const collection = (name: string) => db.collection(prefix + name);
 vi.mock('../server/collections', () => ({ rawDb: () => ({ client: db.client, collection }) }));
-vi.mock('meteor/meteor', () => ({ Meteor: { methods() {}, publish() {}, startup() {} } }));
+const methods = vi.hoisted(() => ({}) as Record<string, (change: object) => Promise<unknown>>);
+vi.mock('meteor/meteor', () => ({
+  Meteor: {
+    methods: (handlers: object) => Object.assign(methods, handlers),
+    Error,
+    publish() {},
+    startup() {},
+  },
+}));
 vi.mock('meteor/mongo', async () => ({
   MongoInternals: { NpmModules: { mongodb: { module: await import('mongodb') } } },
 }));
-vi.mock('../server/auth-bridge', () => ({}));
+vi.mock('../server/auth-bridge', () => ({ requireIdentity: async () => ({ userId: 'admin' }) }));
+vi.mock('../server/agenda', () => ({ getAgenda: () => ({ cancel: vi.fn() }) }));
 vi.mock('../server/permissions', () => ({}));
 vi.mock('../server/settings', () => ({}));
 vi.mock('../server/activity-core', () => ({}));
@@ -134,6 +144,52 @@ describe('scheduled standup rollover', () => {
     await run();
     expect(await rows().countDocuments()).toBe(0);
     expect(sendToUser).not.toHaveBeenCalled();
+  });
+
+  it.each(['rollover', 'advance'])('rejects a skip that loses a race with %s', async (race) => {
+    const due = new Date('2027-01-04T09:00:00Z');
+    const schedule = {
+      ...team.standupSchedule,
+      rrule: 'FREQ=DAILY',
+      startDate: '2027-01-04',
+      endDate: '2027-01-04',
+      time: '09:00',
+      timeZone: 'UTC',
+    };
+    const original = { ...team, nextStandupAt: due, standupSchedule: schedule };
+    await collection('teams').replaceOne({ _id: team._id }, original);
+    // Validate just before the deadline, then let the worker commit between
+    // reading the current schedule and writing the skip.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(due.getTime() - 1);
+    const write = Collection.prototype.findOneAndUpdate;
+    const delayed = vi
+      .spyOn(Collection.prototype, 'findOneAndUpdate')
+      .mockImplementationOnce(async function (this: Collection, ...args) {
+        vi.setSystemTime(due);
+        if (race === 'rollover') {
+          await startScheduledStandup(original, schedule.startDate, schedule.timeZone);
+        } else {
+          await collection('teams').updateOne({ _id: team._id }, { $unset: { nextStandupAt: '' } });
+        }
+        return write.apply(this, args);
+      });
+    try {
+      const skip = {
+        teamId,
+        action: 'skip',
+        revision: schedule.revision,
+        occurrence: due.toISOString(),
+      };
+      await expect(methods['huddle.standupSchedule.update'](skip)).rejects.toThrow('conflict');
+      expect((await collection('teams').findOne({ _id: team._id }))?.standupSchedule).toEqual(
+        schedule,
+      );
+      expect(await rows().countDocuments({ scheduled: true })).toBe(race === 'rollover' ? 1 : 0);
+    } finally {
+      delayed.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('rolls back the announcement on a partial inbox failure and retries every recipient once', async () => {

@@ -120,7 +120,16 @@ Meteor.methods({
     const updated = await rawDb()
       .collection('teams')
       .findOneAndUpdate(
-        { _id: team._id, 'standupSchedule.revision': revision },
+        {
+          _id: team._id,
+          'standupSchedule.revision': revision,
+          // A worker can commit a start and then advance the due date
+          // without editing the rule. Reject a skip if either step won.
+          ...(change.action === 'skip' && {
+            lastScheduledStandupAt: team.lastScheduledStandupAt ?? null,
+            nextStandupAt: team.nextStandupAt ?? null,
+          }),
+        },
         {
           $set: {
             updatedAt: now,
