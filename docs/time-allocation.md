@@ -30,7 +30,7 @@ The starting split is the same whether or not your organization runs several tim
 
 Redmine’s day view adds each ticket’s shares across unsent sessions with Redmine work. For example, an hour shared between A and B followed by a separate 30-minute session on A gives **1:00 for A and 0:30 for B**.
 
-Before you send, assign all the available minutes. You can give a ticket zero minutes if you spent that time on other work. If you missed a ticket, add it before you confirm the split.
+Before you send, assign all the available minutes. You can give a ticket zero minutes if you spent that time on other work. When you send, any eligible timed ticket omitted from the split also counts as zero in reports. If you missed a ticket, add it before you confirm the split.
 
 - Drag a slider or type a duration such as `0:30` or `30m`. Press Enter or leave the field to apply it. The other shares adjust to keep the total unchanged.
 - **Split evenly** divides the total across the visible tickets when the log includes a manually added ticket. Otherwise it restores the original per-session split.

@@ -618,15 +618,24 @@ export function checkLocalSplit(localOnly, shares) {
 }
 
 /** Only the fields a log entry has, in whole minutes. */
-function cleanEntries(entries, eligible) {
+function cleanEntries(entries, eligible, { sending }) {
   const byKey = new Map(eligible.map((ticket) => [ticket.key, ticket]));
-  return entries.map((entry) => ({
+  const saved = entries.map((entry) => ({
     key: entry.key,
     ...savedDestination(byKey.get(entry.key)),
     minutes: entry.minutes,
     ...(entry.manual && { manual: { date: entry.manual.date, issueId: entry.manual.issueId } }),
     github: (entry.github ?? []).map((item) => ({ url: item.url, minutes: item.minutes })),
   }));
+  // A send covers every eligible timer. Without an explicit zero, an
+  // unlinked ticket has no Redmine share to keep its raw time out of reports.
+  if (sending && saved.length < byKey.size) {
+    for (const entry of saved) byKey.delete(entry.key);
+    for (const ticket of byKey.values()) {
+      saved.push({ key: ticket.key, ...savedDestination(ticket), minutes: 0, github: [] });
+    }
+  }
+  return saved;
 }
 
 /**
@@ -691,7 +700,7 @@ export async function writeEntries(
     period.cutAt == null &&
     (!period.account || !eligible.some((ticket) => redmineIssueOf(ticket, period.account))) &&
     entries.reduce((sum, entry) => sum + entry.minutes, 0) === period.budget;
-  const savedEntries = cleanEntries(entries, eligible);
+  const savedEntries = cleanEntries(entries, eligible, { sending });
   let localReview = null;
   if (local) {
     const included = new Set(entries.map((entry) => entry.key));
@@ -710,7 +719,7 @@ export async function writeEntries(
   const frozen = sending
     ? {
         redmineBaseUrl: destinationOf(period.account),
-        shares: datedShares(period.account, eligible, entries),
+        shares: datedShares(period.account, eligible, savedEntries),
       }
     : {};
   if (frozen.shares) checkLocalSplit(localOnly, frozen.shares);
@@ -1006,15 +1015,16 @@ export async function startDaySend(userId, day, entries, now, shown, stillHeld) 
     );
   }
   const eligible = await eligibleTickets(userId, day, entries, { sending: true });
+  const savedEntries = cleanEntries(entries, eligible, { sending: true });
   const row = {
     userId,
     date: day.date,
     clockEventIds: day.periods.map((period) => period.clockEventId),
-    sessionAllocations: dayAllocations(day.periods, eligible, entries),
-    entries: cleanEntries(entries, eligible),
+    sessionAllocations: dayAllocations(day.periods, eligible, savedEntries),
+    entries: savedEntries,
     // Frozen with the entries: what each ticket-day is sent as on every retry.
     redmineBaseUrl: destinationOf(day.account),
-    shares: datedShares(day.account, eligible, entries),
+    shares: datedShares(day.account, eligible, savedEntries),
     savedAt: now,
     sendStartedAt: now,
     sentToRedmineAt: null,

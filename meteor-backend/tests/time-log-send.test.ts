@@ -1666,6 +1666,26 @@ describe.skipIf(!KEY || !BASE_URL)('sending a session’s time log to Redmine', 
       },
     );
 
+    it.each(['period', 'day'])(
+      'counts an omitted overlapping TimeHuddle ticket as zero on a %s send',
+      async (kind) => {
+        const issue = 'redmine:1143';
+        const id = await session(at(9, 0), at(10, 0), [
+          [issue, at(9, 0), at(10, 0)],
+          [HUDDLE_TICKET, at(9, 0), at(10, 0)],
+        ]);
+        const entries = [{ key: issue, minutes: 60 }];
+        const sent = kind === 'day' ? await sendDay(date, entries) : await send(id, entries);
+        expect(sent.result.sentToRedmineAt).toEqual(expect.any(Number));
+        expect(created).toMatchObject([{ issue_id: 1143, hours: 1 }]);
+        await expectLogged(issue, 60);
+        await expectLogged(HUDDLE_TICKET, 0);
+        expect(await allocations(at(9, 0), at(10, 0))).toEqual({
+          [id]: { [issue]: 3600, [HUDDLE_TICKET]: 0 },
+        });
+      },
+    );
+
     it('keeps omitted issues at zero only for a complete local approval', async () => {
       const issue = 'redmine:1142';
       const clockEventId = await session(at(9, 0), at(10, 0), [
