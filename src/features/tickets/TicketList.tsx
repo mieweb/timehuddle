@@ -35,6 +35,7 @@ import {
   ME,
   NO_PRIORITY,
   UNASSIGNED,
+  type FilterOption,
   type SortField,
   type SortSpec,
   type TicketFilters,
@@ -63,6 +64,8 @@ export interface TicketListProps {
   listKey: string;
   /** Everything matching the search, whatever the filters, used to build the filter menus. */
   optionSource: UnifiedTicket[];
+  /** Project options to offer even when no row in `optionSource` carries them. */
+  knownContainers?: readonly FilterOption[];
   loading: boolean;
   errors: { sourceId: TicketSourceId; message: string }[];
   isCreator: (ticket: UnifiedTicket) => boolean;
@@ -124,6 +127,7 @@ export const TicketList: React.FC<TicketListProps> = ({
   tickets,
   listKey,
   optionSource,
+  knownContainers,
   loading,
   errors,
   isCreator,
@@ -231,7 +235,7 @@ export const TicketList: React.FC<TicketListProps> = ({
       filter: {
         anyLabel: 'All projects',
         searchPlaceholder: 'Search projects',
-        options: containerOptions(optionSource),
+        options: containerOptions(optionSource, knownContainers),
         multiple: true,
         values: filters.containers,
         onChange: (values) => set('containers', values),

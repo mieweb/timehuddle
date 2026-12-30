@@ -10,9 +10,10 @@ import {
   type TeamSettingKey,
 } from '../../lib/api';
 import { useTeam } from '../../lib/TeamContext';
+import { usePulseEmbed } from '../pulse-embed/usePulseEmbed';
 import { TeamChoiceSettingRow } from './TeamChoiceSettingRow';
 import { TeamSettingRow } from './TeamSettingRow';
-import { SETTINGS_STRINGS } from './settingsCopy';
+import { PULSE_SETTING_KEYS, SETTINGS_STRINGS } from './settingsCopy';
 import { useSourceNames } from './useSourceNames';
 
 const GroupLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -21,18 +22,30 @@ const GroupLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   </Text>
 );
 
+// Semantic classes for the Pulse rows; e2e specs find a setting by its row's class.
+const PULSE_ROW_CLASS = {
+  pulseInApp: 'team-setting-pulse-in-app',
+  pulseClockInOut: 'team-setting-pulse-clock',
+  pulseSharedDevice: 'team-setting-pulse-shared-phones',
+} as const;
+
 /**
- * A team's own settings (plan requirement, auto-accept), each with where its
+ * A team's own settings (plan requirement, auto-accept, Pulse), each with where its
  * value comes from. Shared by the Teams page's Settings tab and Settings → Team,
  * so both read and write the same team document.
  */
 export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
   const { refetchTeams } = useTeam();
+  const { refresh: refreshPulse } = usePulseEmbed();
   // The switch shows the value being saved until the server confirms it.
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Partial<Record<TeamSettingKey, boolean>>>({});
   const [pendingHours, setPendingHours] = useState<ClosedWorkdayHours | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // A failed save's message, shown under the row that failed.
+  const [error, setError] = useState<{
+    key: TeamSettingKey | 'huddleClosedWorkdayHours';
+    message: string;
+  } | null>(null);
 
   const names = useSourceNames(team.orgId);
 
@@ -45,14 +58,16 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
       try {
         await teamApi.updateSettings(team.id, { [key]: value });
         refetchTeams();
+        // The recorder reads its own resolved settings from pulseUploadTypes.list.
+        if (key in PULSE_ROW_CLASS) refreshPulse();
       } catch (e: any) {
-        setError(e.message || SETTINGS_STRINGS.failedToSave);
+        setError({ key, message: e.message || SETTINGS_STRINGS.failedToSave });
       } finally {
         setSaving(false);
         setPending({});
       }
     },
-    [team.id, refetchTeams],
+    [team.id, refetchTeams, refreshPulse],
   );
 
   // `hours` null resets the setting to the inherited one.
@@ -65,7 +80,10 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
         await teamApi.updateSettings(team.id, { huddleClosedWorkdayHours: hours });
         refetchTeams();
       } catch (e: any) {
-        setError(e.message || SETTINGS_STRINGS.failedToSave);
+        setError({
+          key: 'huddleClosedWorkdayHours',
+          message: e.message || SETTINGS_STRINGS.failedToSave,
+        });
       } finally {
         setSaving(false);
         setPendingHours(null);
@@ -104,18 +122,25 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
     // A server from before a setting existed doesn't send it.
     if (!setting) return null;
     return (
-      <TeamSettingRow
-        className={className}
-        title={copy.title}
-        description={copy.description}
-        switchLabel={copy.switchLabel}
-        setting={setting}
-        names={names}
-        checked={pending[key] ?? setting.value}
-        saving={saving}
-        onToggle={(checked) => void update(key, checked)}
-        onReset={() => void update(key, null)}
-      />
+      <>
+        <TeamSettingRow
+          className={className}
+          title={copy.title}
+          description={copy.description}
+          switchLabel={copy.switchLabel}
+          setting={setting}
+          names={names}
+          checked={pending[key] ?? setting.value}
+          saving={saving}
+          onToggle={(checked) => void update(key, checked)}
+          onReset={() => void update(key, null)}
+        />
+        {error?.key === key && (
+          <Text variant="destructive" size="xs" className="mb-4" role="alert">
+            {error.message}
+          </Text>
+        )}
+      </>
     );
   };
 
@@ -124,17 +149,25 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
       <GroupLabel>{SETTINGS_STRINGS.teamSettings.clockGroup}</GroupLabel>
       {row('requirePlanForClock', 'team-setting-plan-for-clock')}
       {row('autoStartFirstTicket', 'team-setting-auto-start-first-ticket')}
-      {error && (
-        <Text variant="destructive" size="xs" className="mb-4" role="alert">
-          {error}
-        </Text>
-      )}
       {team.resolvedSettings.huddleClosedWorkdayHours && (
         <GroupLabel>{SETTINGS_STRINGS.teamSettings.huddleGroup}</GroupLabel>
       )}
       {closedWorkdayRow()}
+      {error?.key === 'huddleClosedWorkdayHours' && (
+        <Text variant="destructive" size="xs" className="mb-4" role="alert">
+          {error.message}
+        </Text>
+      )}
       <GroupLabel>{SETTINGS_STRINGS.teamSettings.membershipGroup}</GroupLabel>
       {row('autoAcceptJoins', 'team-setting-auto-accept')}
+      {PULSE_SETTING_KEYS.some((key) => team.resolvedSettings[key]) && (
+        <>
+          <GroupLabel>{SETTINGS_STRINGS.teamSettings.pulseGroup}</GroupLabel>
+          {PULSE_SETTING_KEYS.map((key) => (
+            <React.Fragment key={key}>{row(key, PULSE_ROW_CLASS[key])}</React.Fragment>
+          ))}
+        </>
+      )}
     </div>
   );
 };

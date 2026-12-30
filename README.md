@@ -281,6 +281,9 @@ The default host is a private IPv4 address on this machine. Set `TIMEHUDDLE_DEV_
 pass `--host` to select the interface reachable from your phone. Use `127.0.0.1` for
 Mac/Simulator-only runs. A wildcard development provisioning profile can sign every branch
 app on the same team. The local iPhone build omits the push entitlement so the wildcard works.
+For a manually managed profile already installed on your Mac, use its name with
+`BRANCH_IOS_PROVISIONING_PROFILE="TH Branch Dev" npm run branch -- ios`. Only the App target
+uses that profile. Leave the variable unset for Xcode-managed signing.
 Use a development role or password for native branch sign-in. Branch builds have OTA updates
 disabled and stage Xcode inputs and outputs in their own directory. The `ios` command
 prints the built app's path.

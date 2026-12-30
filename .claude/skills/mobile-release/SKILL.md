@@ -38,7 +38,7 @@ sequenceDiagram
   CI->>Backend: POST /ota/publish?channel=&version= (Bearer OTA_PUBLISH_TOKEN)
   Phone->>Backend: POST /ota/check?channel= (on background)
   Backend-->>Phone: {version, url, checksum} if version > installed
-  Phone->>Backend: GET /ota/bundles/<channel>/<version>.zip
+  Phone->>Backend: GET /ota/bundles/<channel>/<file>.zip
   Phone->>Phone: swap bundle on next background/foreground
 ```
 

@@ -648,6 +648,9 @@ Meteor.methods({
     autoStartFirstTicket,
     autoAcceptJoins,
     huddleClosedWorkdayHours,
+    pulseInApp,
+    pulseClockInOut,
+    pulseSharedDevice,
   }) {
     const identity = await requireIdentity(this);
     const userId = identity.userId;
@@ -658,6 +661,9 @@ Meteor.methods({
         autoStartFirstTicket,
         autoAcceptJoins,
         huddleClosedWorkdayHours,
+        pulseInApp,
+        pulseClockInOut,
+        pulseSharedDevice,
       }).filter(([, value]) => value !== undefined),
     );
     if (Object.keys(settings).length === 0) {

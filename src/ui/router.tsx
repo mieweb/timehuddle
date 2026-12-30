@@ -43,12 +43,11 @@ export const useRouter = () => useContext(RouterContext);
  *
  *   /app/timesheet → the personal timesheet, now Dashboard → Me → Timesheet
  *   /app/messages → Dashboard.
- *   /app/media → the owner's personal media library in Settings.
+ * MediaPage handles /app/media because its destination depends on the phone's drafts.
  */
 const RETIRED_ROUTES: Record<string, string> = {
   '/app/timesheet': '/app/dashboard?view=timesheet',
   '/app/messages': '/app/dashboard',
-  '/app/media': '/app/settings?section=media',
   '/app/activity': '/app/settings?section=activity',
   '/app/org/members': '/app/organization?tab=members',
   '/app/org/usage': '/app/settings?section=usage',

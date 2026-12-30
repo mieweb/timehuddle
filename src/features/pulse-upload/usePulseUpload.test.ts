@@ -197,7 +197,6 @@ describe('usePulseUpload', () => {
     let assign: ReturnType<typeof vi.fn>;
     beforeEach(() => {
       device.phoneBrowser = true;
-      // Each use prepares the next link.
       reserve.mockResolvedValue({ videoid: 'next', uploadToken: 'next' });
       assign = vi.fn();
       vi.stubGlobal('location', { ...window.location, assign });
@@ -240,6 +239,64 @@ describe('usePulseUpload', () => {
       expect(params.has('ref')).toBe(false);
     });
 
+    it('prepares only the resolved Huddle destination and reuses it until delivery', async () => {
+      vi.useFakeTimers();
+      const team = { kind: 'huddle' as const, teamId: 't1' };
+      const topic = { ...team, conversationId: 'c1' };
+      reserve.mockResolvedValueOnce(RESERVATION).mockResolvedValueOnce(SECOND);
+      const { result, rerender } = renderHook(
+        ({ ready }) => usePulseUpload(ready ? topic : team, { prepare: ready }),
+        { initialProps: { ready: false } },
+      );
+      expect(reserve).not.toHaveBeenCalled();
+      rerender({ ready: true });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(reserve).toHaveBeenCalledWith(topic);
+
+      await act(() => result.current.start());
+      await act(() => result.current.start());
+      expect(assign).toHaveBeenCalledTimes(2);
+      expect(assign.mock.calls[0][0]).toBe(assign.mock.calls[1][0]);
+      expect(reserve).toHaveBeenCalledTimes(1);
+
+      status.mockResolvedValueOnce({ state: 'done', note: 'Posted to Huddle' });
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(reserve).toHaveBeenCalledTimes(2);
+      await act(() => result.current.start());
+      expect(assign.mock.calls[2][0]).toContain(SECOND.videoid);
+    });
+
+    it('uses a reservation still in flight when tapped, even after the row returns', async () => {
+      const answer = deferredReserve();
+      const { result, rerender } = renderHook(
+        ({ prepare }) => usePulseUpload(TICKET_A, { prepare }),
+        { initialProps: { prepare: true } },
+      );
+      rerender({ prepare: false });
+      rerender({ prepare: true });
+      await act(async () => {
+        const started = result.current.start();
+        answer();
+        await started;
+      });
+      expect(reserve).toHaveBeenCalledTimes(1);
+      expect(result.current.link?.videoid).toBe(RESERVATION.videoid);
+      expect(result.current.modalOpen).toBe(true);
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it('lets a tap recover after a failed prefetch without a background retry loop', async () => {
+      reserve.mockRejectedValueOnce(new Error('HTTP 500')).mockResolvedValueOnce(SECOND);
+      const { result } = renderHook(() => usePulseUpload(TICKET_A));
+      await act(async () => {});
+      expect(reserve).toHaveBeenCalledTimes(1);
+      expect(result.current.error).toBeNull();
+      await act(() => result.current.start());
+      expect(reserve).toHaveBeenCalledTimes(2);
+      expect(result.current.link?.videoid).toBe(SECOND.videoid);
+      expect(result.current.modalOpen).toBe(true);
+    });
+
     it('with prepare off (a row off screen), reserves only on the tap, then offers the window', async () => {
       reserve.mockReset();
       const { result } = renderHook(() => usePulseUpload(TICKET_A, { prepare: false }));
@@ -280,7 +337,6 @@ describe('usePulseUpload', () => {
     it('reserves a new link for a row that comes back after its link went stale', async () => {
       vi.useFakeTimers();
       reserve.mockReset();
-      // Each use prepares the next link.
       reserve.mockResolvedValue({ videoid: 'next', uploadToken: 'next' });
       reserve.mockResolvedValueOnce(RESERVATION).mockResolvedValueOnce(SECOND);
       const { result, rerender } = renderHook(
@@ -330,12 +386,36 @@ describe('usePulseUpload', () => {
       expect(result.current.link?.videoid).toBe(SECOND.videoid);
     });
 
+    it('drops an in-flight plan link if a shift starts while the tap is waiting', async () => {
+      const answer = deferredReserve();
+      const { result, rerender } = renderHook(
+        ({ shift }) =>
+          usePulseUpload(
+            { kind: 'clock-plan', teamId: 't1', postDate: '2026-01-02' },
+            { prepare: !shift, prepareKey: shift },
+          ),
+        { initialProps: { shift: '' } },
+      );
+      let started: Promise<void> = Promise.resolve();
+      act(() => {
+        started = result.current.start();
+      });
+      rerender({ shift: 'shift-1' });
+      await act(async () => {
+        answer();
+        await started;
+      });
+      expect(reserve).toHaveBeenCalledTimes(1);
+      expect(result.current.modalOpen).toBe(false);
+      expect(result.current.link).toBeNull();
+    });
+
     it('never goes back to a link prepared before the key changed and changed back', async () => {
-      // '' → shift-1: its link fails; shift-1 → '': its link hasn't arrived.
+      // Both prefetches after the initial one fail.
       reserve
         .mockResolvedValueOnce(RESERVATION)
         .mockRejectedValueOnce(new Error('offline'))
-        .mockReturnValueOnce(new Promise(() => {}) as never)
+        .mockRejectedValueOnce(new Error('offline'))
         .mockResolvedValueOnce(SECOND);
       const { result, rerender } = renderHook(
         ({ prepareKey }) => usePulseUpload(TICKET_A, { prepareKey }),

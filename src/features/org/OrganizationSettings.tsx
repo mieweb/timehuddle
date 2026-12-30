@@ -1,7 +1,8 @@
 /**
  * OrganizationSettings — Settings → Organization, for owners and admins of the
  * selected organization: the defaults its teams inherit (with locks) and its
- * ticket ID prefixes. Both cards are unchanged from when they sat on Members.
+ * ticket ID prefixes. Both cards are unchanged from when they sat on Members,
+ * apart from the Pulse defaults.
  */
 import { Alert, Spinner } from '@mieweb/ui';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -16,12 +17,13 @@ import {
 import { useRefresh } from '../../lib/RefreshContext';
 import { useTeam } from '../../lib/TeamContext';
 import { NOTIFICATION_DEFAULT_ROWS } from '../notifications/notificationCopy';
+import { usePulseEmbed } from '../pulse-embed/usePulseEmbed';
 import { DefaultsCard, type DefaultSettingRow } from '../settings/DefaultsCard';
-import { SETTINGS_STRINGS } from '../settings/settingsCopy';
+import { SETTINGS_STRINGS, changesPulseDefaults, pulseDefaultRows } from '../settings/settingsCopy';
 import { TicketIdsCard } from './TicketIdsCard';
 import { RepoLinksCard } from './RepoLinksCard';
 
-const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
+export const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
   {
     key: 'requirePlanForClock',
     title: 'Require a plan for every clock-in/out',
@@ -54,6 +56,7 @@ const TEAM_DEFAULT_ROWS: DefaultSettingRow[] = [
     lockable: false,
   },
   ...NOTIFICATION_DEFAULT_ROWS,
+  ...pulseDefaultRows('org'),
 ];
 
 const STRINGS = {
@@ -74,6 +77,7 @@ interface Loaded {
 }
 
 export const OrganizationSettings: React.FC = () => {
+  const { refresh: refreshPulse } = usePulseEmbed();
   const { selectedOrgId, organizations, enterprises, refreshTeamSettings, refetchOrganizations } =
     useTeam();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -120,6 +124,7 @@ export const OrganizationSettings: React.FC = () => {
         loadSeq.current++;
         setLoaded((prev) => (prev?.orgId === selectedOrgId ? { ...prev, view } : prev));
         refreshTeamSettings();
+        if (changesPulseDefaults(patch)) refreshPulse();
         refetchOrganizations();
       } catch (err) {
         setSaveError(err instanceof ApiError ? err.message : STRINGS.failedToSave);
@@ -127,7 +132,7 @@ export const OrganizationSettings: React.FC = () => {
         setSaving(false);
       }
     },
-    [selectedOrgId, refreshTeamSettings, refetchOrganizations],
+    [selectedOrgId, refreshTeamSettings, refetchOrganizations, refreshPulse],
   );
 
   // Names for "Locked by …" / "Inherited from …"; the enterprise's is absent for non-members.

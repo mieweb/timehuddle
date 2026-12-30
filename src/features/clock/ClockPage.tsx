@@ -24,6 +24,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import {
   Badge,
   Button,
+  ButtonGroup,
   cn,
   DropzoneOverlay,
   Input,
@@ -34,7 +35,8 @@ import {
   type AttachmentUpload,
 } from '@mieweb/ui';
 import type { RichEditorHandle } from '@mieweb/ui/kerebron';
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Video } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import {
   clockApi,
@@ -92,6 +94,9 @@ import { SendTimeSoFar } from '../session-log/SendTimeSoFar';
 import { SessionTimeLog } from '../session-log/SessionTimeLog';
 import { useUnsentRedmineDays } from '../session-log/useUnsentRedmineDays';
 import { usePulseUpload, type PulseUpload } from '../pulse-upload/usePulseUpload';
+import { useClockPulse, useClockUnsent, type ClockPulse } from '../pulse-embed/clockFlows';
+import { UnsentVideosLink } from '../pulse-embed/UnsentVideosLink';
+import { PulsePendingNote } from '../huddle/PulsePendingNote';
 import { CLOCK_LOCALE, HUDDLE_LINK_TOKEN, clockText, type ComposerMode } from './clockStrings';
 import { sessionSecondsByTicket, withTicketTimes } from './wrapUpTimes';
 import { RecentSessionsPanel } from './RecentSessionsPanel';
@@ -130,17 +135,62 @@ function uploadsLabel(items: AttachmentUpload<MediaItem>[]): string {
   return UPLOAD_TEXT.waiting(Math.floor(total > 0 ? (sent / total) * 100 : 0));
 }
 
-/** "or Clock in/out with Pulse" — beside every way this page clocks in or out. */
-const PulseAlternative: React.FC<{ pulse: PulseUpload | null; label: string }> = ({
-  pulse,
-  label,
-}) =>
-  pulse && (
+/**
+ * "Clock in/out with video" where Pulse runs in the app and the team
+ * has it on (clockFlows.ts): disabled offline, saying why.
+ */
+const PulseVideoButton: React.FC<{ video: ClockPulse }> = ({ video }) => {
+  const reasonId = useId();
+  return (
+    <>
+      <Button
+        ref={video.buttonRef}
+        type="button"
+        variant="primary"
+        leftIcon={<Video className="size-4" aria-hidden="true" />}
+        className={cn('clock-pulse-video', COMPACT_PILL)}
+        onClick={video.start}
+        disabled={!video.online}
+        aria-describedby={video.disabledReason ? reasonId : undefined}
+        // Not `disabled` while Pulse is open: focus comes back to it after.
+        aria-disabled={video.busy || undefined}
+        aria-busy={video.busy || undefined}
+      >
+        {video.label}
+      </Button>
+      {video.disabledReason && (
+        <Text id={reasonId} variant="muted" size="sm" className="shrink-0 text-center">
+          {video.disabledReason}
+        </Text>
+      )}
+      {video.prompt}
+    </>
+  );
+};
+
+/**
+ * "or Clock in/out with Pulse" — beside every way this page clocks in or out:
+ * the Pulse app link and, when supported, the in-app camera.
+ */
+const PulseAlternative: React.FC<{
+  pulse: PulseUpload | null;
+  label: string;
+  video: ClockPulse | null;
+}> = ({ pulse, label, video }) =>
+  (video || pulse) && (
     <>
       <Text variant="muted" size="sm" className="shrink-0 text-center">
         {clockText.or}
       </Text>
-      <PulseChip pulse={pulse} ariaLabel={label} main={{ label, className: COMPACT_PILL }} />
+      <ButtonGroup
+        orientation="horizontal"
+        className="max-w-full flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center"
+      >
+        {video && <PulseVideoButton video={video} />}
+        {pulse && (
+          <PulseChip pulse={pulse} ariaLabel={label} main={{ label, className: COMPACT_PILL }} />
+        )}
+      </ButtonGroup>
     </>
   );
 
@@ -157,8 +207,8 @@ export const ClockPage: React.FC = () => {
     isSelectedTeamMember,
     activeClockEvent,
     currentTime,
-    clockReady,
     teamsReady,
+    clockReady,
     refetchClock,
   } = useTeam();
   const { navigate } = useRouter();
@@ -700,19 +750,32 @@ export const ClockPage: React.FC = () => {
   const todayStr = toDateString(new Date());
   const [postDate, setPostDate] = useState(todayStr);
   const [planTeamId, setPlanTeamId] = useState(gateTeamId ?? '');
-  // A plan link reserved before a shift that has since started is refused
-  // (clockInWithPlan), so one prepared ahead on a phone is replaced whenever
-  // you clock in or out.
+  // Only prepare the action currently offered, once its destination has caught
+  // up with the clock. An empty id or a closed wrap-up session is refused.
+  const prepareClock = teamsReady && clockReady && (!composerOwed || owedWrapUpOptional);
   const planPulse = usePulseUpload(
     { kind: 'clock-plan', teamId: planTeamId, postDate },
-    { onSettled: refreshClockFor(planDraftRef), prepareKey: activeClockEvent?.id ?? '' },
+    {
+      onSettled: refreshClockFor(planDraftRef),
+      // A shift starting invalidates any plan link prepared before it.
+      prepareKey: activeClockEvent?.id ?? '',
+      prepare:
+        prepareClock &&
+        !isClockedIn &&
+        isSelectedTeamMember &&
+        !!planTeamId &&
+        planTeamId === gateTeamId,
+    },
   );
   // The session a wrap-up is for, kept after it ends: the wrap-up landing is
   // what clocks you out, and its link must still be the one being watched.
   const [wrapUpSessionId, setWrapUpSessionId] = useState(activeClockEvent?.id ?? '');
   const wrapUpPulse = usePulseUpload(
     { kind: 'clock-wrapup', clockEventId: wrapUpSessionId, postDate },
-    { onSettled: refreshClockFor(wrapUpDraftRef) },
+    {
+      onSettled: refreshClockFor(wrapUpDraftRef),
+      prepare: prepareClock && !!wrapUpSessionId && wrapUpSessionId === activeClockEvent?.id,
+    },
   );
   const planLinkId = planPulse.link?.videoid;
   const wrapUpLinkId = wrapUpPulse.link?.videoid;
@@ -764,6 +827,28 @@ export const ClockPage: React.FC = () => {
       ? planPulse
       : null;
   const clockPulseLabel = clockText.pulse(isClockedIn);
+  // Pulse in the app, with "Clock in and out with a Pulse video" on: the clock
+  // action runs at Send (clockFlows.ts); null keeps today's link above.
+  const embeddedPulse = useClockPulse({
+    session: activeClockEvent,
+    teamId: isSelectedTeamMember ? gateTeamId : null,
+    teamName,
+    postDate: todayStr,
+    onClockOutNow: () => void clockOut(),
+  });
+  // Match the link flow: save the running plan ticket's check before a
+  // recording that can end this session. A cancelled prompt stops both.
+  const clockPulseVideo =
+    embeddedPulse?.type === 'clock.wrapup'
+      ? {
+          ...embeddedPulse,
+          start: async () => {
+            if (embeddedPulse.busy || !embeddedPulse.online) return;
+            if ((await runningCheck.confirmClockOut()).proceed) embeddedPulse.start();
+          },
+        }
+      : embeddedPulse;
+  const clockUnsent = useClockUnsent();
 
   // Clear attach/ticket/mention selections whenever the composer opens fresh
   // (mode switches between plan/wrap-up/hidden, e.g. after a successful post).
@@ -1268,6 +1353,7 @@ export const ClockPage: React.FC = () => {
                   <PulseAlternative
                     pulse={composerOwed ? null : clockPulse}
                     label={clockPulseLabel}
+                    video={composerOwed ? null : clockPulseVideo}
                   />
                 </div>
               ) : (
@@ -1348,6 +1434,7 @@ export const ClockPage: React.FC = () => {
                     <PulseAlternative
                       pulse={composerOwed ? null : clockPulse}
                       label={clockPulseLabel}
+                      video={composerOwed ? null : clockPulseVideo}
                     />
                     <Text variant="muted" size="sm" className="font-mono">
                       {clockText.shortcutHint(composerMode, !hasContent, composerOwed)}
@@ -1374,7 +1461,7 @@ export const ClockPage: React.FC = () => {
              — children stretch to the container's full width on mobile, so
              "or" actually centers and both buttons match width too. */}
         {(!composerMode || owedWrapUpOptional) && (
-          <div className="clock-actions flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="clock-actions flex shrink-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
             {!isClockedIn ? (
               <Button
                 variant="primary"
@@ -1399,7 +1486,7 @@ export const ClockPage: React.FC = () => {
                 {clockText.clockOut}
               </Button>
             )}
-            <PulseAlternative pulse={clockPulse} label={clockPulseLabel} />
+            <PulseAlternative pulse={clockPulse} label={clockPulseLabel} video={clockPulseVideo} />
           </div>
         )}
 
@@ -1407,6 +1494,15 @@ export const ClockPage: React.FC = () => {
         {activeClockEvent && (
           <SendTimeSoFar clockEventId={activeClockEvent.id} onBreak={isPaused} />
         )}
+
+        {/* This phone's clock videos not yet sent, and the session post's video on its way. */}
+        <UnsentVideosLink
+          count={clockUnsent.count}
+          attention={clockUnsent.attention}
+          onOpen={() => navigate('/app/media')}
+          className="shrink-0"
+        />
+        {sessionPost && <PulsePendingNote post={sessionPost} className="shrink-0" />}
 
         {/* An organization owner can open a team they haven't joined; clocking in needs membership. */}
         {!isClockedIn && !!selectedTeamId && !isSelectedTeamMember && (

@@ -38,6 +38,8 @@ import {
 } from './huddle-schedule-core';
 import { cancelPostDelivery, scheduleMentionRetry, schedulePostDelivery } from './agenda';
 import { videoIdOf, videoNamesFor } from './video-names.js';
+import { captionsUrlOf } from './pulse-captions-core.js';
+import { publicVideoMarks } from './pulse-clock-core.js';
 import {
   AttachmentError,
   cleanPostAttachments,
@@ -326,7 +328,7 @@ async function enrichPost(post) {
   // A video's name is its media item's (video-names.js), shown on its card
   // here as everywhere else. A feed looked them all up at once
   // (attachEnrichment); a single post looks up its own, none without a video.
-  const videoNames = post.videoNames ?? (await videoNamesFor(postVideoIds(post)));
+  const videoNames = post.videoNames ?? (await videoFactsFor(postVideoIds(post)));
 
   // The timer a "Working on …" update started (attachTimers).
   const timer = post.timer !== undefined ? post.timer : (await attachTimers([post]))[0].timer;
@@ -348,7 +350,11 @@ async function enrichPost(post) {
       ...(att.type === 'video'
         ? (() => {
             const video = videoNames.get(videoIdOf(att.url));
-            return { name: video?.name ?? null, ownerId: video?.ownerId ?? null };
+            return {
+              name: video?.name ?? null,
+              ownerId: video?.ownerId ?? null,
+              captionsUrl: att.captionsUrl ?? video?.captionsUrl ?? null,
+            };
           })()
         : {}),
       url: att.url && /^https?:\/\//i.test(att.url)
@@ -369,6 +375,9 @@ async function enrichPost(post) {
     // Always a boolean: a live `changed` that left it out would keep a promoted
     // plan's stale `true` in the client cache, which merges fields.
     sessionUpdate: post.sessionUpdate === true,
+    // Pulse clock videos on their way to this post, or that won't come (pulse-clock.js).
+    pendingVideos: publicVideoMarks(post.pendingVideos),
+    missingVideos: publicVideoMarks(post.missingVideos),
     session,
     // Always present: a live `changed` that left it out would keep a stale
     // running timer in the client cache, which merges fields.
@@ -515,6 +524,29 @@ function postVideoIds(post) {
 }
 
 /**
+ * videoNamesFor, with each video's captionsUrl (pulse-captions-core.js) from
+ * its media item, so a post's video plays with its captions wherever it came
+ * from.
+ */
+async function videoFactsFor(videoIds) {
+  const ids = [...new Set(videoIds.filter(Boolean))];
+  const [names, captioned] = await Promise.all([
+    videoNamesFor(ids),
+    ids.length
+      ? rawDb()
+          .collection('mediaitems')
+          .find({ videoid: { $in: ids }, captionsId: { $type: 'string' } }, { projection: { videoid: 1, captionsId: 1 } })
+          .toArray()
+      : [],
+  ]);
+  for (const item of captioned) {
+    const captionsUrl = captionsUrlOf(item);
+    if (captionsUrl) names.set(item.videoid, { ...names.get(item.videoid), captionsUrl });
+  }
+  return names;
+}
+
+/**
  * Batch lookups for a list of posts — one `$in` query each for sessions,
  * authors and ticket titles instead of one per post, since
  * `huddlePosts.byTeam`, `huddle.getPosts` and `huddle.getMyPosts` enrich an
@@ -531,7 +563,7 @@ async function attachEnrichment(posts) {
       .find({ _id: { $in: userIds } }, { projection: { 'profile.name': 1 } })
       .toArray(),
     fetchPostTickets(ticketIds),
-    videoNamesFor(posts.flatMap(postVideoIds)),
+    videoFactsFor(posts.flatMap(postVideoIds)),
     attachSessions(posts),
     attachTimers(posts),
   ]);
@@ -924,6 +956,7 @@ export async function createHuddlePost(
     conversationId: requestedConversationId,
     onClosed = 'redirect',
     joinOpenSession = false,
+    pendingVideos,
   },
 ) {
   if (!content || typeof content.text !== 'string') {
@@ -1034,6 +1067,8 @@ export async function createHuddlePost(
     ...(sessionId ? { clockEventId: sessionId } : {}),
     ...(updateSessionId ? { sessionUpdate: true } : {}),
     ...(wrapUp === true ? { wrapUpAt: at } : {}),
+    // Pulse clock videos on their way to this post (pulse-clock.js).
+    ...(pendingVideos?.length ? { pendingVideos } : {}),
     ...(schedule ?? {}),
     // Bumped on every write that changes deliverAt/deliveredAt/postDate, so a
     // client merging a cached REST snapshot against a live DDP copy can tell
@@ -1101,15 +1136,17 @@ export async function createHuddlePost(
  * server-side callers — a Pulse wrap-up video that lands on its own, which
  * checks first that it isn't posted already.
  */
-export async function appendWrapUp(userId, { teamId, clockEventId, postDate, line, attachment }) {
-  await createHuddlePost(userId, {
+export async function appendWrapUp(userId, { teamId, clockEventId, postDate, line, attachment, pendingVideo }) {
+  const created = await createHuddlePost(userId, {
     teamId,
     content: { text: line, mentions: [] },
-    attachments: [attachment],
+    attachments: attachment ? [attachment] : [],
+    pendingVideos: pendingVideo ? [pendingVideo] : undefined,
     postDate,
     clockEventId,
     wrapUp: true,
   });
+  return created.id;
 }
 
 /**
