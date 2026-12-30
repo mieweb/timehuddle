@@ -6,7 +6,12 @@
 import { localDate, nextStarts, occurrenceOn } from '@timehuddle/standup-schedule';
 
 import { rawDb } from './collections';
-import { findTeam, startScheduledStandup } from './conversations';
+import {
+  announceScheduledStandup,
+  conversationsCollection,
+  findTeam,
+  startScheduledStandup,
+} from './conversations';
 
 const START = 'standup-start';
 const SWEEP = 'standup-start-sweep';
@@ -57,6 +62,19 @@ async function recoverDue(agenda) {
       console.error('[standup] Could not recover a due standup', team._id, error);
     }
   }
+  // A crash after rollover may outlive the scheduled date or the schedule
+  // itself. The live conversation remains the record of unfinished delivery.
+  const pending = conversationsCollection().find(
+    { open: true, scheduled: true, announcedAt: { $exists: false } },
+    { projection: { teamId: 1, scheduled: 1 } },
+  );
+  for await (const workday of pending) {
+    try {
+      await announceScheduledStandup(workday);
+    } catch (error) {
+      console.error('[standup] Could not recover an announcement', workday._id, error);
+    }
+  }
 }
 
 export function defineStandupJobs(agenda) {
@@ -83,6 +101,10 @@ export function defineStandupJobs(agenda) {
 
 export async function startStandupRecovery(agenda) {
   await teams().createIndex({ nextStandupAt: 1 }, { sparse: true });
+  await conversationsCollection().createIndex(
+    { announcedAt: 1 },
+    { partialFilterExpression: { open: true, scheduled: true } },
+  );
   await agenda.every('1 minute', SWEEP);
   await recoverDue(agenda);
 }

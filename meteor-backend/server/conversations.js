@@ -332,7 +332,7 @@ async function standupOn(teamId, dateKey, timeZone, session) {
   const conversations = conversationsCollection();
   const scheduled = await conversations.findOne(
     { teamId, dateKey, scheduled: true },
-    { session, projection: { scheduled: 1, announcedAt: 1, open: 1 } },
+    { session, projection: { teamId: 1, scheduled: 1, announcedAt: 1, open: 1 } },
   );
   if (scheduled) return scheduled;
   const midnight = Date.parse(`${dateKey}T00:00:00Z`);
@@ -406,11 +406,13 @@ export async function startScheduledStandup(team, dateKey, timeZone) {
       if (!isDuplicateKey(err) || attempt >= MAX_START_ATTEMPTS) throw err;
     }
   }
-  if (workday) {
-    // A recovery sweep can have read the team well before this rollover.
-    const currentTeam = await findTeam(teamId);
-    if (currentTeam) await notifyStandupStarted(currentTeam, null, workday);
-  }
+  if (workday) await announceScheduledStandup(workday);
+}
+
+export async function announceScheduledStandup(workday) {
+  // A recovery sweep can have read the team well before this rollover.
+  const currentTeam = await findTeam(workday.teamId);
+  if (currentTeam) await notifyStandupStarted(currentTeam, null, workday);
 }
 
 /**

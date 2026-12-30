@@ -11,6 +11,7 @@ import {
   undoStart,
 } from '../server/conversations';
 import { sendToUser } from '../server/push';
+import { startStandupRecovery } from '../server/standup-job';
 
 // Keep due fixtures out of the live scheduler's collection, including on restart.
 let db: Db;
@@ -178,6 +179,33 @@ describe('scheduled standup rollover', () => {
     expect((await currentWorkday(teamId))._id).toEqual(extra.workday._id);
     expect(await rows().countDocuments({ scheduled: true })).toBe(1);
     expect(sendToUser).toHaveBeenCalledOnce();
+  });
+
+  it('recovers a live announcement after midnight even if scheduling has since been disabled', async () => {
+    const yesterday = new Date(Date.now() - 86_400_000);
+    const prior = {
+      teamId,
+      kind: 'workday',
+      scheduled: true,
+      startedBy: null,
+      startedAt: yesterday,
+      dateKey: yesterday.toISOString().slice(0, 10),
+    };
+    const { insertedId } = await rows().insertOne({ ...prior, open: true });
+    // Recovery must never announce a superseded standup.
+    await rows().insertOne({ ...prior, dateKey: '2000-01-01', closedAt: yesterday });
+    await collection('teams').updateOne(
+      { _id: team._id },
+      { $unset: { nextStandupAt: '', standupSchedule: '' } },
+    );
+    const agenda = { every: vi.fn() };
+    await Promise.all([startStandupRecovery(agenda), startStandupRecovery(agenda)]);
+    await startStandupRecovery(agenda);
+    const delivered = await notices().find().toArray();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].data.conversationId).toBe(String(insertedId));
+    expect(sendToUser).toHaveBeenCalledOnce();
+    expect(await rows().countDocuments()).toBe(2);
   });
 
   it('keeps one winner when manual and scheduled starts race', async () => {
