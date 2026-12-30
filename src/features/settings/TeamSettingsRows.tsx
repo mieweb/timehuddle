@@ -40,7 +40,10 @@ const PULSE_ROW_CLASS = {
 export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
   const { refetchTeams } = useTeam();
   const { user } = useSession();
-  const showSchedule = !team.isPersonal && isTeamMember(team, user?.id ?? null);
+  // Huddle accepts an explicit team admin even if absent from members.
+  // Organization ownership alone only grants access to general settings.
+  const showSchedule =
+    !team.isPersonal && !!user && (isTeamMember(team, user.id) || team.admins.includes(user.id));
   const { refresh: refreshPulse } = usePulseEmbed();
   // The switch shows the value being saved until the server confirms it.
   const [saving, setSaving] = useState(false);

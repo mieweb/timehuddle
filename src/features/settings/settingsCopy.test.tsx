@@ -188,10 +188,14 @@ function makeTeam(resolved: Partial<Team['resolvedSettings']> = {}): Team {
 }
 
 describe('TeamSettingsRows, standup schedule', () => {
+  const get = vi.mocked(teamApi.getStandupSchedule);
+  beforeEach(() => {
+    get.mockReset();
+  });
   afterEach(cleanup);
 
   it('only requests the schedule once the organization owner has joined the team', async () => {
-    const get = vi.mocked(teamApi.getStandupSchedule).mockResolvedValue({
+    get.mockResolvedValue({
       canManage: false,
       schedule: null,
       serverNow: '2027-01-04T12:00:00.000Z',
@@ -202,6 +206,18 @@ describe('TeamSettingsRows, standup schedule', () => {
     rerender(<TeamSettingsRows team={{ ...team, members: ['owner'] }} />);
     expect(await screen.findByRole('region', { name: 'Standup schedule' })).toBeTruthy();
     expect(get).toHaveBeenCalledWith('team-1');
+  });
+
+  it('shows the schedule to a team admin absent from the members list', async () => {
+    get.mockResolvedValue({
+      canManage: true,
+      schedule: null,
+      serverNow: '2027-01-04T12:00:00.000Z',
+    });
+    const team = { ...makeTeam(), admins: ['owner'] };
+    render(<TeamSettingsRows team={team} />);
+    expect(get).toHaveBeenCalledWith('team-1');
+    expect(await screen.findByRole('button', { name: 'Set schedule' })).toBeTruthy();
   });
 });
 
