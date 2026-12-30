@@ -231,7 +231,7 @@ async function closeWorkday(workday, now = new Date()) {
  * yet (that start is between its close and its open), else null: this start
  * then opens the new one at that close's instant, leaving no gap.
  */
-async function justClosed(teamId, now) {
+async function justClosed(teamId, now, session) {
   const closed = await conversationsCollection().findOne(
     {
       teamId,
@@ -239,7 +239,7 @@ async function justClosed(teamId, now) {
       startedAt: { $ne: null },
       closedAt: { $gte: new Date(now.getTime() - RESTART_GUARD_MS) },
     },
-    { sort: { closedAt: -1 }, projection: { closedAt: 1 } },
+    { sort: { closedAt: -1 }, projection: { closedAt: 1 }, session },
   );
   return closed?.closedAt instanceof Date ? closed : null;
 }
@@ -379,12 +379,15 @@ export async function startScheduledStandup(team, dateKey, timeZone) {
       { session },
     );
     if (!claim.matchedCount) return null;
-    await conversationsCollection().updateOne(
+    const { matchedCount } = await conversationsCollection().updateOne(
       { teamId, open: true },
       { $set: { closedAt: now }, $unset: { open: '' } },
       { session },
     );
-    const { workday } = await openWorkdayOwned(teamId, dateKey, null, now, {
+    // A manual start may have closed the live standup and still be opening
+    // its replacement. Both contenders must use that same clock boundary.
+    const boundary = matchedCount ? now : (await justClosed(teamId, now, session))?.closedAt ?? now;
+    const { workday } = await openWorkdayOwned(teamId, dateKey, null, boundary, {
       scheduled: true,
       session,
     });

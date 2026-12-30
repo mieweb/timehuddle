@@ -1,6 +1,6 @@
 /** Exercise the rollover against real Mongo transactions without waiting for Agenda (#998). */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Db } from 'mongodb';
+import { Collection, type Db } from 'mongodb';
 import { closeDb, getDb, ObjectId } from './helpers';
 import {
   currentWorkday,
@@ -186,6 +186,37 @@ describe('scheduled standup rollover', () => {
     expect(manual.workday._id).toEqual(live._id);
     expect(await rows().countDocuments()).toBe(1);
     expect(sendToUser).toHaveBeenCalledTimes(manual.started ? 0 : 1);
+  });
+
+  it('keeps a shared clock boundary when a scheduled start wins between manual close and open', async () => {
+    const yesterday = new Date(Date.now() - 86_400_000);
+    const { insertedId } = await rows().insertOne({
+      teamId,
+      kind: 'workday',
+      dateKey: yesterday.toISOString().slice(0, 10),
+      startedBy: 'admin',
+      startedAt: yesterday,
+      open: true,
+    });
+    // The manual start has closed yesterday. Let the scheduler insert first
+    // on a later clock tick so using its own "now" would leave a visible gap.
+    const insert = Collection.prototype.insertOne;
+    const paused = vi
+      .spyOn(Collection.prototype, 'insertOne')
+      .mockImplementationOnce(async function (this: Collection, doc, options) {
+        const tick = Date.now();
+        await vi.waitUntil(() => Date.now() > tick, { interval: 1 });
+        await run();
+        return insert.call(this, doc, options);
+      });
+    const manual = await startWorkday('admin', team, today).finally(() => paused.mockRestore());
+    const old = await rows().findOne({ _id: insertedId });
+    const live = await rows().findOne({ open: true });
+    expect(manual.started).toBe(false);
+    expect(live).toMatchObject({ _id: manual.workday._id, scheduled: true });
+    expect(old?.closedAt).toEqual(live?.startedAt);
+    expect(await rows().countDocuments()).toBe(2);
+    expect(await rows().countDocuments({ open: true })).toBe(1);
   });
 
   it('allows an extra manual start behind the schedule’s local date after the guard', async () => {
