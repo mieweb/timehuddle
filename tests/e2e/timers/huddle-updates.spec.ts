@@ -42,12 +42,12 @@ test.describe('Huddle updates for ticket timers', () => {
     const update = inboxMessage(page, title);
     await expect(update).toBeVisible({ timeout: 15000 });
     // The update shows the stint's time, ticking while it runs; no timer button.
-    await expect(update).toContainText(/Working on ☐ \d+/);
+    await expect(update).toContainText(/Working on ⚑ \d+/);
     await expect(update.getByRole('timer', { name: /, running$/ })).toBeVisible();
     await expect(update.getByRole('button', { name: /^Stop timer for / })).toHaveCount(0);
 
     // Only the internal ticket ID links to the ticket. Its title wraps beside it.
-    await expect(update.getByRole('link')).toHaveText(/^☐ \d+$/);
+    await expect(update.getByRole('link')).toHaveText(/^⚑ \d+$/);
     await update.getByRole('link').click();
     await expect(page).toHaveURL(/\/app\/tickets\/[0-9a-f]{24}$/);
     await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();

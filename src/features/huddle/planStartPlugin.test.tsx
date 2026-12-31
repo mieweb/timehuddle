@@ -86,10 +86,10 @@ describe('starting tickets from the plan post (#886)', () => {
       { id: 't1', ref: 'timehuddle-web-42', kind: 'pr', code: 'timehuddle-web', key: '42' },
       'timehuddle… PR 42',
     ],
-    [{ id: 't1', ref: 'TH-24', kind: 'internal' }, '☐ 24'],
-    [{ id: 't1', ref: 'OPS-24', kind: 'internal' }, '☐ OPS-24'],
-    [{ id: 't1', ref: 'THX-24', kind: 'internal' }, '☐ THX-24'],
-    [{ id: 't1', ref: '#3fa2c', kind: 'internal' }, '☐ 3fa2c'],
+    [{ id: 't1', ref: 'TH-24', kind: 'internal' }, '⚑ 24'],
+    [{ id: 't1', ref: 'OPS-24', kind: 'internal' }, '⚑ OPS-24'],
+    [{ id: 't1', ref: 'THX-24', kind: 'internal' }, '⚑ THX-24'],
+    [{ id: 't1', ref: '#3fa2c', kind: 'internal' }, '⚑ 3fa2c'],
     [{ id: 't1', ref: 'RMX-150', kind: 'issue', code: 'RMX', key: '150' }, 'RMX #150'],
     [{ id: 't1', ref: 'TH-27', kind: 'issue', code: 'Redmine', key: '151' }, 'Redmine #151'],
   ])('uses source metadata for %o in an attached ticket label', (ticket, expected) => {
@@ -101,7 +101,7 @@ describe('starting tickets from the plan post (#886)', () => {
     const link = screen.getByRole('link');
     expect(link.textContent).toBe(expected);
     expect(link.getAttribute('aria-label')).toBe(
-      `${expected.replace(/^☐ /, 'Internal ticket ')}: Title`,
+      `${expected.replace(/^⚑ /, 'Internal ticket ')}: Title`,
     );
     expect(link.getAttribute('title')).toBe(`${ticket.ref}: Title`);
     expect(screen.getByText('Title').closest('a')).toBeNull();
@@ -114,7 +114,7 @@ describe('starting tickets from the plan post (#886)', () => {
       { ticketChips: new Map([['post', [ticket]]]) },
       '[#3fa2c: Sync](/app/tickets/abc3fa2c)',
     );
-    expect(screen.getByRole('link').textContent).toBe('☐ 3fa2c');
+    expect(screen.getByRole('link').textContent).toBe('⚑ 3fa2c');
   });
 
   it('does not substitute the current source for an older saved reference or another post', () => {
