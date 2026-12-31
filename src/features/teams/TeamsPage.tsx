@@ -73,6 +73,7 @@ import { CreateTeamModal } from './CreateTeamModal';
 import { LinkifiedText } from '../../ui/LinkifiedText';
 import { PendingJoinRequests } from './PendingJoinRequests';
 import { TEAMS_STRINGS } from './teamsStrings';
+import { StandupScheduleRow } from '../settings/StandupScheduleRow';
 import { TeamSettingsRows } from '../settings/TeamSettingsRows';
 import { UserAvatar } from '../../ui/UserAvatar';
 
@@ -624,6 +625,12 @@ export const TeamsPage: React.FC = () => {
               </TabsList>
             )}
             <MembersTab alone={tabs.length === 1}>
+              {/* Members without a Settings tab can still see the schedule. The server
+                  grants editing to everyone who can start a standup, even on a team
+                  without admins. */}
+              {!canManageTeamSettings && !selectedTeam.isPersonal && !isOwnerOnlyTeam && (
+                <StandupScheduleRow key={selectedTeam.id} teamId={selectedTeam.id} />
+              )}
               <div className="mt-4 rounded-lg border border-neutral-100 p-4 dark:border-neutral-800">
                 <div className="mb-3 flex items-center justify-between">
                   <Text

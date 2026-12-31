@@ -45,9 +45,9 @@ export function runsTeam(team, userId, orgRole) {
  */
 export const RESTART_GUARD_MS = 60_000;
 
-/** Whether `workday` was started by a person less than RESTART_GUARD_MS before `now`. */
+/** A manual or scheduled start absorbs another press, unlike a first clock-in. */
 export function isFreshStart(workday, now) {
-  if (!workday?.startedBy || !workday.startedAt) return false;
+  if (!workday?.startedAt || (!workday.startedBy && !workday.scheduled)) return false;
   return now.getTime() - new Date(workday.startedAt).getTime() < RESTART_GUARD_MS;
 }
 

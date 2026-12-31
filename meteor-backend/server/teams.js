@@ -276,7 +276,11 @@ Meteor.publish('teams.byUser', async function () {
     if (stopped) return null;
     publishOwnership(ownedOrgIds);
     const selector = teamsSelectorFor(this.userId, ownedOrgIds);
-    const observer = await Teams.find(selector).observeChangesAsync(teamCallbacks);
+    // Some org owners see teams they haven't joined. Standup schedules are
+    // member-only, and the scheduler's bookkeeping never belongs in this feed.
+    const observer = await Teams.find(selector, {
+      fields: { standupSchedule: 0, nextStandupAt: 0, lastScheduledStandupAt: 0 },
+    }).observeChangesAsync(teamCallbacks);
     if (stopped) {
       observer.stop();
       return null;

@@ -732,7 +732,7 @@ export function standupSpan(
   if (topic?.kind !== 'workday' || !topic.startedAt) return null;
   const from = Date.parse(topic.startedAt);
   const to = topic.closedAt ? Date.parse(topic.closedAt) : Infinity;
-  if (topic.startedBy) return { from, to, reachBack: null };
+  if (topic.startedBy || topic.scheduled) return { from, to, reachBack: null };
   // Opened by a post or clock-in (#957 D7), after that clock-in was pressed.
   const closes = [...(topics?.byId.values() ?? [])]
     .map((t) => (t.kind === 'workday' && t.closedAt ? Date.parse(t.closedAt) : -Infinity))

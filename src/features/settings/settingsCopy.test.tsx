@@ -22,12 +22,13 @@ import {
 } from './settingsCopy';
 
 const teamContext = vi.hoisted(() => ({ refetchTeams: vi.fn() }));
+vi.mock('../../lib/useSession', () => ({ useSession: () => ({ user: { id: 'owner' } }) }));
 vi.mock('../../lib/TeamContext', () => ({
   useTeam: () => ({ organizations: [], enterprises: [], refetchTeams: teamContext.refetchTeams }),
 }));
 vi.mock('../../lib/api', () => ({
   ApiError: class ApiError extends Error {},
-  teamApi: { updateSettings: vi.fn() },
+  teamApi: { updateSettings: vi.fn(), getStandupSchedule: vi.fn() },
   orgApi: {},
   enterpriseApi: {},
 }));
@@ -185,6 +186,40 @@ function makeTeam(resolved: Partial<Team['resolvedSettings']> = {}): Team {
     updatedAt: null,
   };
 }
+
+describe('TeamSettingsRows, standup schedule', () => {
+  const get = vi.mocked(teamApi.getStandupSchedule);
+  beforeEach(() => {
+    get.mockReset();
+  });
+  afterEach(cleanup);
+
+  it('only requests the schedule once the organization owner has joined the team', async () => {
+    get.mockResolvedValue({
+      canManage: false,
+      schedule: null,
+      serverNow: '2027-01-04T12:00:00.000Z',
+    });
+    const team = makeTeam();
+    const { rerender } = render(<TeamSettingsRows team={team} />);
+    expect(get).not.toHaveBeenCalled();
+    rerender(<TeamSettingsRows team={{ ...team, members: ['owner'] }} />);
+    expect(await screen.findByRole('region', { name: 'Standup schedule' })).toBeTruthy();
+    expect(get).toHaveBeenCalledWith('team-1');
+  });
+
+  it('shows the schedule to a team admin absent from the members list', async () => {
+    get.mockResolvedValue({
+      canManage: true,
+      schedule: null,
+      serverNow: '2027-01-04T12:00:00.000Z',
+    });
+    const team = { ...makeTeam(), admins: ['owner'] };
+    render(<TeamSettingsRows team={team} />);
+    expect(get).toHaveBeenCalledWith('team-1');
+    expect(await screen.findByRole('button', { name: 'Set schedule' })).toBeTruthy();
+  });
+});
 
 // These hand the component the resolvedSettings shape publicTeamSettings sends
 // and mock teamApi, so they cover the rows and the call they make, not the

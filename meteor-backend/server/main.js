@@ -69,6 +69,7 @@ import { exposePulseUploads } from './pulse-uploads-expose.js';
 import './pulse-link';
 import './huddle';
 import './conversations';
+import './standup-schedule';
 // M8 — Live collaborative editing relay (Yjs) on /yjs
 import './yjs';
 // M3 — Org & profiles
@@ -2147,6 +2148,7 @@ Meteor.startup(async () => {
       dateKey: { type: 'string', description: 'Workday only: the date its huddle started' },
       startedAt: { type: ['string', 'null'] },
       startedBy: { type: ['string', 'null'] },
+      scheduled: { type: 'boolean' },
       closedAt: { type: ['string', 'null'] },
       undoWindowMs: {
         type: 'number',
@@ -2228,6 +2230,61 @@ Meteor.startup(async () => {
       required: ['teamId', 'dateKey'],
     },
     outputSchema: huddleConversationSchema,
+  });
+
+  const standupRuleFields = {
+    rrule: { type: 'string', description: 'Daily, weekly with selected days, or monthly and quarterly by date or weekday' },
+    time: { type: 'string', description: 'Local HH:mm' },
+    timeZone: { type: 'string', description: 'IANA time zone' },
+    startDate: { type: 'string', description: 'Inclusive YYYY-MM-DD' },
+    endDate: { type: 'string', description: 'Inclusive YYYY-MM-DD' },
+  };
+  const scheduleState = {
+    type: 'object',
+    properties: {
+      schedule: {
+        type: ['object', 'null'],
+        properties: {
+          ...standupRuleFields,
+          paused: { type: 'boolean' },
+          activeFrom: { type: 'string' },
+          skipped: { type: 'array', items: { type: 'string' } },
+          revision: { type: 'string' },
+        },
+      },
+      canManage: { type: 'boolean' },
+      serverNow: { type: 'string' },
+      scheduledDates: { type: 'array', items: { type: 'string' } },
+      lastStartedAt: { type: 'string' },
+    },
+  };
+  Wormhole.expose('huddle.standupSchedule.get', {
+    description: 'Read a team’s recurring standup schedule and permission to manage it.',
+    inputSchema: {
+      type: 'object',
+      properties: { teamId: { type: 'string' } },
+      required: ['teamId'],
+    },
+    outputSchema: scheduleState,
+  });
+  Wormhole.expose('huddle.standupSchedule.update', {
+    description: 'Manage the schedule as someone who can start a standup. Use the revision read from get.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string' },
+        revision: { type: ['string', 'null'], description: 'Null to create' },
+        action: { type: 'string', enum: ['save', 'pause', 'resume', 'skip', 'disable'] },
+        rule: {
+          type: 'object',
+          properties: standupRuleFields,
+          required: ['rrule', 'time', 'timeZone', 'startDate'],
+        },
+        occurrence: { type: 'string', description: 'For skip, the exact next ISO instant shown' },
+      },
+      required: ['teamId', 'revision', 'action'],
+    },
+    outputSchema: scheduleState,
   });
 
   Wormhole.expose('huddle.conversations.list', {

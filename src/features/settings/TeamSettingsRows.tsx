@@ -9,8 +9,11 @@ import {
   type Team,
   type TeamSettingKey,
 } from '../../lib/api';
+import { isTeamMember } from '../../lib/organizationAccess';
 import { useTeam } from '../../lib/TeamContext';
+import { useSession } from '../../lib/useSession';
 import { usePulseEmbed } from '../pulse-embed/usePulseEmbed';
+import { StandupScheduleRow } from './StandupScheduleRow';
 import { TeamChoiceSettingRow } from './TeamChoiceSettingRow';
 import { TeamSettingRow } from './TeamSettingRow';
 import { PULSE_SETTING_KEYS, SETTINGS_STRINGS } from './settingsCopy';
@@ -36,6 +39,11 @@ const PULSE_ROW_CLASS = {
  */
 export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
   const { refetchTeams } = useTeam();
+  const { user } = useSession();
+  // Huddle accepts an explicit team admin even if absent from members.
+  // Organization ownership alone only grants access to general settings.
+  const showSchedule =
+    !team.isPersonal && !!user && (isTeamMember(team, user.id) || team.admins.includes(user.id));
   const { refresh: refreshPulse } = usePulseEmbed();
   // The switch shows the value being saved until the server confirms it.
   const [saving, setSaving] = useState(false);
@@ -149,9 +157,10 @@ export const TeamSettingsRows: React.FC<{ team: Team }> = ({ team }) => {
       <GroupLabel>{SETTINGS_STRINGS.teamSettings.clockGroup}</GroupLabel>
       {row('requirePlanForClock', 'team-setting-plan-for-clock')}
       {row('autoStartFirstTicket', 'team-setting-auto-start-first-ticket')}
-      {team.resolvedSettings.huddleClosedWorkdayHours && (
+      {(team.resolvedSettings.huddleClosedWorkdayHours || showSchedule) && (
         <GroupLabel>{SETTINGS_STRINGS.teamSettings.huddleGroup}</GroupLabel>
       )}
+      {showSchedule && <StandupScheduleRow key={team.id} teamId={team.id} />}
       {closedWorkdayRow()}
       {error?.key === 'huddleClosedWorkdayHours' && (
         <Text variant="destructive" size="xs" className="mb-4" role="alert">

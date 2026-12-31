@@ -10,6 +10,7 @@
  */
 import { Meteor } from 'meteor/meteor';
 import { ObjectId } from 'mongodb';
+import { localDate } from '@timehuddle/standup-schedule';
 
 import { requireIdentity } from './auth-bridge';
 import { HuddleConversations, rawDb } from './collections';
@@ -72,6 +73,16 @@ export async function ensureConversationIndexes() {
     { teamId: 1, dateKey: 1 },
     { unique: true, partialFilterExpression: { legacy: true }, name: 'one_legacy_workday_per_day' },
   );
+  // Manual starts may still create extra standups on the same date (#998).
+  await conversations.createIndex(
+    { teamId: 1, dateKey: 1 },
+    {
+      unique: true,
+      partialFilterExpression: { scheduled: true },
+      name: 'one_scheduled_standup_per_day',
+    },
+  );
+  await conversations.createIndex({ teamId: 1, startedAt: 1 });
   await conversationLabelsCollection().createIndex(
     { userId: 1, conversationId: 1 },
     { unique: true },
@@ -134,9 +145,21 @@ export async function openWorkday(teamId, dateKey, startedBy) {
 }
 
 /** openWorkday, also saying whether this call opened it (`opened`) or found another's. */
-async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
+async function openWorkdayOwned(
+  teamId,
+  dateKey,
+  startedBy,
+  now = new Date(),
+  { scheduled, session } = {},
+) {
   const conversations = conversationsCollection();
-  const opened = { open: true, closedAt: null, startedAt: now, startedBy };
+  const opened = {
+    open: true,
+    closedAt: null,
+    startedAt: now,
+    startedBy,
+    ...(scheduled && { scheduled }),
+  };
   try {
     // Only a legacy day never started: one a start already adopted and a later
     // start closed (#957 allows several a day) stays closed as it was.
@@ -150,7 +173,7 @@ async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
         startedAt: null,
       },
       { $set: opened },
-      { returnDocument: 'after' },
+      { returnDocument: 'after', session },
     );
     if (reopened) return { workday: reopened, opened: true };
     const row = {
@@ -162,10 +185,11 @@ async function openWorkdayOwned(teamId, dateKey, startedBy, now = new Date()) {
       createdBy: startedBy,
       createdAt: now,
     };
-    await conversations.insertOne(row);
+    await conversations.insertOne(row, { session });
     return { workday: row, opened: true };
   } catch (err) {
-    if (!isDuplicateKey(err)) throw err;
+    // Transactions must retry the whole operation on a duplicate key.
+    if (session || !isDuplicateKey(err)) throw err;
     const winner = await findOpenWorkday(teamId);
     if (winner) return { workday: winner, opened: false };
     throw err;
@@ -207,7 +231,7 @@ async function closeWorkday(workday, now = new Date()) {
  * yet (that start is between its close and its open), else null: this start
  * then opens the new one at that close's instant, leaving no gap.
  */
-async function justClosed(teamId, now) {
+async function justClosed(teamId, now, session) {
   const closed = await conversationsCollection().findOne(
     {
       teamId,
@@ -215,7 +239,7 @@ async function justClosed(teamId, now) {
       startedAt: { $ne: null },
       closedAt: { $gte: new Date(now.getTime() - RESTART_GUARD_MS) },
     },
-    { sort: { closedAt: -1 }, projection: { closedAt: 1 } },
+    { sort: { closedAt: -1 }, projection: { closedAt: 1 }, session },
   );
   return closed?.closedAt instanceof Date ? closed : null;
 }
@@ -236,11 +260,11 @@ const MAX_START_ATTEMPTS = 3;
 /**
  * Start the team's standup: close the open workday and open one for `dateKey`.
  * A team may start more than one a day (#957); a start within RESTART_GUARD_MS
- * of a person's start returns that standup, whatever date it carries (two
+ * of a manual or scheduled start returns that standup, whatever date it carries (two
  * admins in different time zones), so a double press makes one.
  * Who may start one is the caller's to check (userRunsTeam).
  *
- * @returns {Promise<{ workday: object, started: boolean }>} `started` only for
+ * @returns {Promise<{ workday: { _id: ObjectId }, started: boolean }>} `started` only for
  *   the one request that opened it, so only that one announces it.
  */
 export async function startWorkday(userId, team, dateKey, attempt = 0) {
@@ -248,7 +272,13 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
   const now = new Date();
   const current = await findOpenWorkday(teamId);
   if (isFreshStart(current, now)) return { workday: current, started: false };
-  const error = checkStartDateKey(dateKey, current?.dateKey ?? null, now);
+  // The schedule's calendar can already say tomorrow for an admin farther
+  // west. Keep the real-date and server proximity checks for their extra start.
+  const error = checkStartDateKey(
+    dateKey,
+    current?.scheduled ? null : (current?.dateKey ?? null),
+    now,
+  );
   if (error) throw new Meteor.Error('bad-request', error);
   // One instant ends the old standup and starts the new one, so a clock line
   // in between falls in one of them, not neither nor both (#957 D9). Two starts
@@ -268,13 +298,13 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
     return { workday: (await findOpenWorkday(teamId)) ?? current, started: false };
   }
   const { workday, opened } = await openWorkdayOwned(teamId, dateKey, userId, boundary);
-  if (workday.startedBy === null) {
+  if (workday.startedBy === null && !workday.scheduled) {
     // A post opened this one in the moment between our close and open (#866 R2):
     // it is the new workday, so the first start to claim it takes its date and name.
     const startedAt = boundary;
     // Only while it is still open: another start may already have closed it.
     const claimed = await conversationsCollection().updateOne(
-      { _id: workday._id, startedBy: null, open: true },
+      { _id: workday._id, startedBy: null, scheduled: { $ne: true }, open: true },
       { $set: { startedBy: userId, startedAt, dateKey } },
     );
     if (claimed.modifiedCount === 0) {
@@ -289,6 +319,100 @@ export async function startWorkday(userId, team, dateKey, attempt = 0) {
   }
   if (opened) await recordReplaced(workday, replaced);
   return { workday, started: opened };
+}
+
+/**
+ * Scheduled starts keep their original local date across schedule edits.
+ * Also check start times in the current zone: a manual start's dateKey belongs
+ * to its starter and a schedule edit may change the zone. Limit that search to
+ * the three UTC dates that could overlap this local day, even across DST.
+ * A first clock-in has no starter, and Undo removes a manual start entirely.
+ */
+async function standupOn(teamId, dateKey, timeZone, session) {
+  const conversations = conversationsCollection();
+  const scheduled = await conversations.findOne(
+    { teamId, dateKey, scheduled: true },
+    { session, projection: { teamId: 1, scheduled: 1, announcedAt: 1, open: 1 } },
+  );
+  if (scheduled) return scheduled;
+  const midnight = Date.parse(`${dateKey}T00:00:00Z`);
+  const day = 86_400_000;
+  const candidates = await conversations
+    .find(
+      {
+        teamId,
+        kind: 'workday',
+        $or: [{ startedBy: { $ne: null } }, { scheduled: true }],
+        startedAt: { $gte: new Date(midnight - day), $lt: new Date(midnight + 2 * day) },
+      },
+      { session, projection: { startedAt: 1 } },
+    )
+    .toArray();
+  return candidates.find((row) => localDate(row.startedAt, timeZone) === dateKey);
+}
+
+export async function hasStandupOn(teamId, dateKey, timeZone) {
+  return !!(await standupOn(String(teamId), dateKey, timeZone));
+}
+
+/**
+ * Start an eligible occurrence (#998). Writing the team in the same transaction
+ * as the rollover makes a racing edit, pause or skip invalidate this attempt.
+ * A retry after commit can still claim the announcement. Never send from
+ * inside the transaction, which Mongo may run more than once.
+ */
+export async function startScheduledStandup(team, dateKey, timeZone) {
+  const db = rawDb();
+  const teamId = String(team._id);
+  const start = async (session) => {
+    const now = new Date();
+    if (localDate(now, timeZone) !== dateKey || team.nextStandupAt > now) return null;
+    const prior = await standupOn(teamId, dateKey, timeZone, session);
+    if (prior) return prior.scheduled && prior.open && !prior.announcedAt ? prior : null;
+    const claim = await db.collection('teams').updateOne(
+      {
+        _id: team._id,
+        'standupSchedule.revision': team.standupSchedule.revision,
+        nextStandupAt: team.nextStandupAt,
+      },
+      { $set: { lastScheduledStandupAt: now } },
+      { session },
+    );
+    if (!claim.matchedCount) return null;
+    const { matchedCount } = await conversationsCollection().updateOne(
+      { teamId, open: true },
+      { $set: { closedAt: now }, $unset: { open: '' } },
+      { session },
+    );
+    // A manual start may have closed the live standup and still be opening
+    // its replacement. Both contenders must use that same clock boundary.
+    const boundary = matchedCount ? now : (await justClosed(teamId, now, session))?.closedAt ?? now;
+    const { workday } = await openWorkdayOwned(teamId, dateKey, null, boundary, {
+      scheduled: true,
+      session,
+    });
+    return workday;
+  };
+  let workday;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      workday = await db.client.withSession((session) =>
+        session.withTransaction(() => start(session)),
+      );
+      break;
+    } catch (err) {
+      // A manual start or first clock-in can win the unique open index
+      // before our insert. Check eligibility again against that winner.
+      if (!isDuplicateKey(err) || attempt >= MAX_START_ATTEMPTS) throw err;
+    }
+  }
+  if (workday) await announceScheduledStandup(workday);
+}
+
+export async function announceScheduledStandup(workday) {
+  // A recovery sweep can have read the team well before this rollover.
+  const currentTeam = await findTeam(workday.teamId);
+  if (currentTeam) await notifyStandupStarted(currentTeam, null, workday);
 }
 
 /**
@@ -365,7 +489,7 @@ export async function currentWorkday(teamId, { postDate, at = new Date() } = {})
 }
 
 /** The team, if `userId` is on it; throws otherwise. */
-async function requireTeam(userId, teamId) {
+export async function requireTeam(userId, teamId) {
   if (!teamId || typeof teamId !== 'string')
     throw new Meteor.Error('bad-request', 'teamId is required');
   const team = await findTeam(teamId);
@@ -390,6 +514,7 @@ export function toConversationShape(row, { displayLabel: shown = null, myLabel =
           dateKey: row.dateKey,
           startedAt: row.startedAt ? row.startedAt.toISOString() : null,
           startedBy: row.startedBy ?? null,
+          ...(row.scheduled && { scheduled: true }),
           closedAt: row.closedAt ? row.closedAt.toISOString() : null,
         }
       : {
@@ -655,13 +780,18 @@ export async function undoStart(userId, conversationId) {
 }
 
 /**
- * Tell the team a standup started, once: claims it (`announcedAt`) only while
+ * Announce a manual start once: claim it (`announcedAt`) only while
  * it is open and unannounced, and Undo only closes one that is not, so exactly
  * one of the two gets it (#967).
  */
 export async function announceStandup(team, starterId, conversationId) {
   const workday = await conversationsCollection().findOneAndUpdate(
-    { _id: new ObjectId(conversationId), open: true, announcedAt: { $exists: false } },
+    {
+      _id: new ObjectId(conversationId),
+      open: true,
+      scheduled: { $ne: true },
+      announcedAt: { $exists: false },
+    },
     { $set: { announcedAt: new Date() } },
     { returnDocument: 'after' },
   );
@@ -690,7 +820,7 @@ async function announceStandupLater(
 }
 
 /** Whether `userId` runs `team` (#957): see runsTeam in conversations-core. */
-async function userRunsTeam(team, userId) {
+export async function userRunsTeam(team, userId) {
   if ((team.admins ?? []).includes(userId)) return isTeamMember(team, userId);
   return runsTeam(team, userId, await resolveOrgRoleForTeam(userId, team));
 }
@@ -750,7 +880,7 @@ export async function setMyLabel(userId, conversationId, label) {
 }
 
 /** The team row by id, either id form. */
-function findTeam(teamId) {
+export function findTeam(teamId) {
   const id = String(teamId);
   return rawDb()
     .collection('teams')
