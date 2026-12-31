@@ -73,7 +73,7 @@ test('a plan distinguishes ticket sources and wraps full titles under the chips 
       'TH #998',
       'widget #42',
       'PR widget-43',
-      '☐ TH-24',
+      '☐ 24',
       `☐ ${rows[6].id.slice(-5)}`,
       'RMX #150',
       'Redmine #151',

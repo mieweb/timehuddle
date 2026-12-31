@@ -66,9 +66,15 @@ function textOf(node: HastNode | undefined): string {
 // hand-written link text alone, even if it contains a colon.
 const TICKET_LABEL = /^([\w.-]+-\d+|#[\w-]+)(?:: (.+))?$/s;
 
+// The box identifies internal work. Keep custom prefixes and reserve TH
+// in the displayed chip for the GitHub repository.
+function internalId(ref: string) {
+  return ref.replace(/^(?:TH-(?=\d+$)|#)/, '');
+}
+
 const chipText = {
-  internal: (ref: string) => `☐ ${ref.replace(/^#/, '')}`,
-  internalName: (ref: string) => `Internal ticket ${ref}`,
+  internal: (ref: string) => `☐ ${internalId(ref)}`,
+  internalName: (ref: string) => `Internal ticket ${internalId(ref)}`,
   pullRequest: (id: string) => `PR ${id}`,
   issue: (code: string, key: string) => `${code} #${key}`,
 };
