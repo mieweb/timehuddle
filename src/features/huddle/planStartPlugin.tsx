@@ -10,6 +10,7 @@
  */
 import { ReferenceChip } from '@mieweb/ui';
 import { useTextRenderContext, type SuperChatRenderPlugin } from '@mieweb/ui/components/SuperChat';
+import { githubTicketChip, type GitHubTicketChip } from '@timehuddle/ticket-sources';
 import React, { createContext, useContext } from 'react';
 
 import type { HuddleTicketChip } from '../../lib/api';
@@ -89,7 +90,7 @@ function matchesSavedRef(item: HuddleTicketChip, ref: string) {
   return item.ref === ref || (item.kind === 'internal' && ref === `#${item.id.slice(-5)}`);
 }
 
-function ticketChipLabel(ref: string, source?: HuddleTicketChip) {
+function ticketChipLabel(ref: string, source?: HuddleTicketChip | GitHubTicketChip) {
   // Old servers, deleted tickets and historical refs after a relink: never
   // guess the kind or apply a new number to an unrelated saved label.
   if (!source) return ref.replace(/^.+(?=-\d+$)/, shortCode);
@@ -111,7 +112,23 @@ export function withPlanStart(plugin: SuperChatRenderPlugin): SuperChatRenderPlu
     const { messageId } = useTextRenderContext();
     const href = typeof props.href === 'string' ? props.href : '';
     const ticketId = ticketIdOfHref(href);
-    if (!ticketId) return <Link {...props} />;
+    if (!ticketId) {
+      // A post can retain the direct URL, e.g. when the sender hasn't
+      // connected GitHub. Keep custom Markdown labels and code intact.
+      const github = props.children === href ? githubTicketChip(href, 'direct') : null;
+      if (!github) return <Link {...props} />;
+      return (
+        <ReferenceChip
+          href={href}
+          kind="ticket"
+          variant="default"
+          label={ticketChipLabel(github.ref, github)}
+          title={typeof props.title === 'string' ? props.title : href}
+          target="_blank"
+          rel="noopener noreferrer"
+        />
+      );
+    }
 
     const name = textOf(props.node as HastNode | undefined) || ticketId;
     const [, ref, title] = (typeof props.children === 'string' && TICKET_LABEL.exec(name)) || [];

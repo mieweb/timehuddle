@@ -3,7 +3,7 @@
  * own OAuth token (Connect GitHub in Settings → Sources), so nothing is
  * registered per org. Only GitHub's own server, so no address to configure.
  */
-import { defineSource, hook, matchIssueUrl } from '../core.js';
+import { defineSource, hook, matchIssueUrl, showId } from '../core.js';
 
 export const github = defineSource({
   kind: 'github',
@@ -48,6 +48,32 @@ export const github = defineSource({
     write: hook('githubWrite'),
   },
 });
+
+// Scope aliases to the owner too. Another owner's timehuddle isn't TH.
+const REPO_CODES = new Map([['mieweb/timehuddle', 'TH']]);
+
+/** The same display details for a team's ticket and a direct GitHub link. */
+export function githubTicketChip(url, destination) {
+  const item = matchIssueUrl(github, url);
+  if (!item?.container) return null;
+  const parsed = new URL(url);
+  const [, , , type, number] = parsed.pathname.split('/');
+  // A ticket keeps the source's existing ID rules, even for a .patch URL.
+  // Only hide a direct URL when it points to the issue or PR on the web.
+  if (
+    destination === 'direct' &&
+    (!['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port ||
+      number !== item.key)
+  ) {
+    return null;
+  }
+  const code = REPO_CODES.get(item.container.toLowerCase()) ?? item.container.split('/')[1];
+  const kind = type === 'pull' ? 'pr' : 'issue';
+  return { ref: showId(github, item), kind, code, key: item.key };
+}
 
 /** Issues and pull requests share a repository's numbering, regardless of link spelling. */
 export function githubWorkKey(url) {

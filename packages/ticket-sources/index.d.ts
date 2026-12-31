@@ -217,6 +217,16 @@ export declare function showId(
 export declare const timehuddle: Readonly<SourceDefinition>;
 export declare const redmine: Readonly<SourceDefinition>;
 export declare const github: Readonly<SourceDefinition>;
+export interface GitHubTicketChip {
+  ref: string;
+  kind: 'pr' | 'issue';
+  code: string;
+  key: string;
+}
+export declare function githubTicketChip(
+  url: string | null | undefined,
+  destination: 'direct' | 'ticket',
+): GitHubTicketChip | null;
 export declare function githubWorkKey(url: string): string | null;
 export declare const SOURCES: Readonly<{
   timehuddle: Readonly<SourceDefinition>;

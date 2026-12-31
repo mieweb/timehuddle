@@ -5,8 +5,8 @@
  * `tickets.carryIssue`), and put on the sender's My Board. The address is then
  * posted as a link to that ticket, which the post draws as its chip.
  *
- * An address whose ticket can't be had stays a plain link and the reason is
- * toasted: the post itself still goes out.
+ * If the lookup fails, keep the original link and explain why. The post
+ * still goes out and Huddle can draw a GitHub chip from the URL alone.
  */
 import { useCallback, useRef } from 'react';
 import { useToast } from '@mieweb/ui';
@@ -19,7 +19,7 @@ import { planTicketName, ticketLinkMarkdown } from './planItems';
 
 /** User-facing copy, kept together for translation. */
 export const ISSUE_LINK_TEXT = {
-  failed: "Couldn't add a ticket for a link, so it was posted as a plain link.",
+  failed: "Couldn't add a ticket for a link. The post keeps the original link.",
 };
 
 async function carry(teamId: string, issue: IssueLink): Promise<Ticket> {
