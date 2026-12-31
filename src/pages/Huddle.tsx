@@ -88,6 +88,7 @@ import {
 import { CatchUp, CatchUpButton } from '../features/huddle/CatchUp';
 import { isNoticeActionsMedia, NoticeActions } from '../features/notifications/NoticeActions';
 import { useConversationTopics } from '../features/huddle/useConversationTopics';
+import { useHuddleComposerLayout } from '../features/huddle/useHuddleComposerLayout';
 import { useHuddlePulseCapture } from '../features/huddle/useHuddlePulseCapture';
 import { StartStandupButton } from '../features/huddle/StartStandupButton';
 import {
@@ -1370,7 +1371,15 @@ export default function Huddle() {
     messageBoxHadFocus.current = false;
     destinationChipRef.current?.focus();
   }, [composerLocked, activeConversation?.id]);
-  // Where the composer's next post goes, always shown beside it (#866).
+
+  // A locked thread needs its destination picker to enable the input.
+  const composerLayout = useHuddleComposerLayout(
+    postingTeamId,
+    activeConversationId,
+    composerLocked || noticeOpen,
+  );
+
+  // Where the composer's next post goes, shown whenever Send is available (#866).
   // The team names it too (a direct message names the person, its audience).
   const composerDestination = postDestination(
     activeConversation?.id,
@@ -1880,6 +1889,7 @@ export default function Huddle() {
           ref={feedRef}
           className="huddle-feed flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
           onClickCapture={openAppLinkHere}
+          onScrollCapture={composerLayout.onScrollCapture}
         >
           {scope === 'team' && unjoinedTeam && (
             <div className="huddle-not-joined flex flex-col items-center justify-center gap-4 py-16 px-4 text-center">
@@ -2080,8 +2090,10 @@ export default function Huddle() {
                         }
                         onMessageReconfirmed={handleMessageReconfirmed}
                         composerProps={{
-                          // Input on its own row, labelled buttons underneath.
-                          layout: 'stacked',
+                          // Keep the same input, uploads and destination when reading older posts.
+                          layout: composerLayout.compact ? 'responsive' : 'stacked',
+                          className: composerLayout.compact ? styles.compactComposer : undefined,
+                          textareaProps: { onFocus: composerLayout.expand },
                           captureRibbon: pulseCapture?.ribbon,
                           // Pulse sits in this row; say it's another way to post.
                           placeholder: noticeOpen

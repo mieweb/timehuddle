@@ -13,6 +13,15 @@
   overflow-wrap: anywhere;
 }
 
+/* SuperChat's responsive layout keeps the draft to one line. While reading,
+   leave that field as the way back in. Hide Send together with its destination
+   and keep the controls and upload previews mounted for when focus returns. */
+.compactComposer :global([data-slot='chat-composer-grid']) > :has([data-mieweb-chat-input]) ~ *,
+.compactComposer :global([data-slot='chat-composer-attachments']),
+.compactComposer :global([data-slot='chat-composer-capture-ribbon']) {
+  display: none;
+}
+
 /* ChatComposer draws its own + after the leadingSlot, and the slot is one
    wrapper; let the slot's children join the row so Pulse (behind its "/")
    can sit to the right of the +. Visual order only: in the DOM, and so for
