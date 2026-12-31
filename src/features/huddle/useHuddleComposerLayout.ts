@@ -62,15 +62,18 @@ export function useHuddleComposerLayout(
         return;
       }
 
-      // Allow for the space we're about to free. Otherwise growing the
-      // viewport can itself reach the end and reopen the composer.
+      // Leave SuperChat's pinned zone clear even after the viewport grows.
+      // Otherwise the collapse itself can hide the jump-to-latest button.
       if (gap <= PINNED_DISTANCE) return;
       const composer = thread
         .closest('[data-slot="superchat"]')
         ?.querySelector<HTMLElement>(':scope > [data-slot="chat-composer"]');
-      if (!composer || gap <= composer.offsetHeight) return;
-      // A menu can have focus in a portal outside the composer.
-      if (composer.matches(':focus-within') || composer.querySelector('[aria-expanded="true"]'))
+      if (!composer || gap <= PINNED_DISTANCE + composer.offsetHeight) return;
+      // Keep portaled menus and the stop button for a live recording reachable.
+      if (
+        composer.matches(':focus-within') ||
+        composer.querySelector('[aria-expanded="true"], [data-capture-action][aria-pressed="true"]')
+      )
         return;
       setCompact(true);
     });

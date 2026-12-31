@@ -185,13 +185,20 @@ test.describe('Huddle conversation topics', () => {
     await expect.poll(gap).toBeLessThan(2);
     const initialHeight = await height();
 
+    // Near the bottom, reclaiming the controls would put us back inside
+    // SuperChat's pinned zone and take away the jump button.
+    await messages.evaluate((el) => el.scrollBy(0, -180));
+    await expect(jump).toBeVisible();
+    await expect(destination).toBeVisible();
+    expect(await height()).toBe(initialHeight);
+
     // The extra space must show more history without moving the line being read.
     const readingPosition = await messages.evaluate((el) => {
       el.scrollBy(0, -400);
       return el.scrollTop;
     });
-    await expect(jump).toBeVisible();
     await expect.poll(height).toBeGreaterThan(initialHeight);
+    await expect(jump).toBeVisible();
     await expect(destination).toBeHidden();
     expect(await messages.evaluate((el) => el.scrollTop)).toBe(readingPosition);
 
