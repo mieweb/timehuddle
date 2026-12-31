@@ -61,11 +61,11 @@ describe('starting tickets from the plan post (#886)', () => {
       { ticketChips: new Map([['plan-post', [ticket]]]) },
       `- [ ] [${name}](/app/tickets/t1) (merged)`,
     );
-    const chip = screen.getByRole('link', { name: 'PR TH-881: Record notes: follow up' });
+    const chip = screen.getByRole('link', { name: 'TH PR 881: Record notes: follow up' });
     expect(chip.getAttribute('title')).toBe(name);
-    expect(chip.closest('.plan-ticket-start')?.textContent).toBe('PR TH-881');
+    expect(chip.closest('.plan-ticket-start')?.textContent).toBe('TH PR 881');
     expect(screen.getByRole('listitem').textContent).toContain(
-      'PR TH-881 Record notes: follow up (merged)',
+      'TH PR 881 Record notes: follow up (merged)',
     );
     fireEvent.click(screen.getByRole('button', { name: `Start timer for ${name}` }));
     expect(toggle).toHaveBeenCalledWith('t1', name);
@@ -81,10 +81,10 @@ describe('starting tickets from the plan post (#886)', () => {
   it.each<[HuddleTicketChip, string]>([
     [{ id: 't1', ref: 'timehuddle-998', kind: 'issue', code: 'TH', key: '998' }, 'TH #998'],
     [{ id: 't1', ref: 'widget-42', kind: 'issue', code: 'widget', key: '42' }, 'widget #42'],
-    [{ id: 't1', ref: 'widget-43', kind: 'pr', code: 'widget', key: '43' }, 'PR widget-43'],
+    [{ id: 't1', ref: 'widget-43', kind: 'pr', code: 'widget', key: '43' }, 'widget PR 43'],
     [
       { id: 't1', ref: 'timehuddle-web-42', kind: 'pr', code: 'timehuddle-web', key: '42' },
-      'PR timehuddle…-42',
+      'timehuddle… PR 42',
     ],
     [{ id: 't1', ref: 'TH-24', kind: 'internal' }, '☐ 24'],
     [{ id: 't1', ref: 'OPS-24', kind: 'internal' }, '☐ OPS-24'],

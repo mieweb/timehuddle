@@ -68,11 +68,11 @@ test('a plan distinguishes ticket sources and wraps full titles under the chips 
     const bubble = message.locator('[data-slot="superchat-bubble"]');
     const chips = bubble.locator('[data-reference-kind="ticket"]');
     await expect(chips).toHaveText([
-      'PR TH-881',
-      'PR TH-983',
+      'TH PR 881',
+      'TH PR 983',
       'TH #998',
       'widget #42',
-      'PR widget-43',
+      'widget PR 43',
       '☐ 24',
       `☐ ${rows[6].id.slice(-5)}`,
       'RMX #150',

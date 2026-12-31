@@ -75,7 +75,7 @@ function internalId(ref: string) {
 const chipText = {
   internal: (ref: string) => `☐ ${internalId(ref)}`,
   internalName: (ref: string) => `Internal ticket ${internalId(ref)}`,
-  pullRequest: (id: string) => `PR ${id}`,
+  pullRequest: (code: string, key: string) => `${code} PR ${key}`,
   issue: (code: string, key: string) => `${code} #${key}`,
 };
 
@@ -96,7 +96,7 @@ function ticketChipLabel(ref: string, source?: HuddleTicketChip) {
   if (source.kind === 'internal') return chipText.internal(ref);
   const code = shortCode(source.code);
   return source.kind === 'pr'
-    ? chipText.pullRequest(`${code}-${source.key}`)
+    ? chipText.pullRequest(code, source.key)
     : chipText.issue(code, source.key);
 }
 
