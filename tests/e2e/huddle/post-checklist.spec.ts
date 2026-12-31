@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { selectSharedTestTeam } from '../fixtures/team';
 import { loginAs, TEST_USERS } from '../fixtures/users';
 import { deletePost, getUserIdByEmail, inboxMessage, insertPost } from './helpers';
+import { seedTicketChipPlan } from './ticket-chip-fixture';
 
 test('a phone wraps checklist links with the surrounding prose and keeps ordinary bullets', async ({
   page,
@@ -9,8 +10,6 @@ test('a phone wraps checklist links with the surrounding prose and keeps ordinar
   await loginAs(page, TEST_USERS.owner1);
   const teamId = await selectSharedTestTeam(page);
   const title = `Progress ${Date.now()}`;
-  const ticketTitle = 'Record meeting notes and follow up with the team';
-  const note = '(This has been merged)';
   const postId = await insertPost({
     teamId,
     userId: await getUserIdByEmail(TEST_USERS.member1.email),
@@ -19,7 +18,6 @@ test('a phone wraps checklist links with the surrounding prose and keeps ordinar
       title,
       '',
       '- [x] [#123](https://example.org/issues/123) Refresh the calendar view (PR [#456](https://example.org/pull/456)) — ready for review',
-      `- [ ] [timehuddle-881: ${ticketTitle}](/app/tickets/t1) ${note}`,
       '- [ ] **Next** — check notifications',
       '- Follow up with the team',
     ].join('\n'),
@@ -30,10 +28,9 @@ test('a phone wraps checklist links with the surrounding prose and keeps ordinar
     await page.goto(`/app/huddle?post=${postId}`);
     const message = inboxMessage(page, title);
     const boxes = message.getByRole('checkbox');
-    await expect(boxes).toHaveCount(3);
+    await expect(boxes).toHaveCount(2);
     await expect(boxes.first()).toBeChecked();
     await expect(boxes.nth(1)).not.toBeChecked();
-    await expect(boxes.nth(2)).not.toBeChecked();
 
     // The bubble can fit the screen even when each link is a column one digit wide.
     // Measure the text itself, since the link's box can span several lines.
@@ -46,16 +43,50 @@ test('a phone wraps checklist links with the surrounding prose and keeps ordinar
       });
       expect(lines, `${name} should read as one number`).toBe(1);
     }
+    const bubble = message.locator('[data-slot="superchat-bubble"]');
+    expect(await bubble.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(message.getByText('Follow up with the team')).toHaveCSS('list-style-type', 'disc');
+  } finally {
+    await deletePost(postId);
+  }
+});
 
-    const item = message.locator('li').filter({ hasText: ticketTitle });
-    const chip = item.locator('[data-reference-kind="ticket"]');
-    await expect(chip).toBeVisible();
-    await expect(chip).toHaveText('#881', { useInnerText: true });
-    await expect(chip).toHaveAttribute('href', '/app/tickets/t1');
-    await expect(item).toContainText(`${ticketTitle} ${note}`, { useInnerText: true });
-
-    // A wrapped line of prose should reach back under the chip, not stay in a narrow column.
-    const wrapsUnderChip = await chip.evaluate((element) => {
+test('a plan distinguishes ticket sources and wraps full titles under the chips on a phone', async ({
+  page,
+}) => {
+  await loginAs(page, TEST_USERS.owner1);
+  const teamId = await selectSharedTestTeam(page);
+  const { postId, heading, rows, cleanup } = await seedTicketChipPlan({
+    teamId,
+    userId: await getUserIdByEmail(TEST_USERS.member1.email),
+    heading: `Plan ${Date.now()}`,
+  });
+  try {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto(`/app/huddle?post=${postId}`);
+    const message = inboxMessage(page, heading);
+    const bubble = message.locator('[data-slot="superchat-bubble"]');
+    const chips = bubble.locator('[data-reference-kind="ticket"]');
+    await expect(chips).toHaveText([
+      'PR TH-881',
+      'PR TH-983',
+      'TH #998',
+      'widget #42',
+      'PR widget-43',
+      '☐ TH-24',
+      `☐ ${rows[6].id.slice(-5)}`,
+      'RMX #150',
+      'Redmine #151',
+    ]);
+    for (const [index, { id, title }] of rows.entries()) {
+      await expect(chips.nth(index)).toHaveAttribute('href', `/app/tickets/${id}`);
+      await expect(bubble.locator('li').nth(index)).toContainText(title, { useInnerText: true });
+    }
+    await expect(bubble).toContainText('Record meeting notes (This has been merged)', {
+      useInnerText: true,
+    });
+    // The next line of prose should reach back under the chip, not stay in a narrow column.
+    const wrapsUnderChip = await chips.first().evaluate((element) => {
       const bounds = element.getBoundingClientRect();
       const prose = document.createRange();
       prose.selectNodeContents(element.closest('li')!);
@@ -66,14 +97,10 @@ test('a phone wraps checklist links with the surrounding prose and keeps ordinar
       );
     });
     expect(wrapsUnderChip).toBe(true);
-
-    const bubble = message.locator('[data-slot="superchat-bubble"]');
     expect(await bubble.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await expect(message.getByText('Follow up with the team', { exact: true })).toHaveCSS(
-      'list-style-type',
-      'disc',
-    );
+    await chips.first().click();
+    await expect(page).toHaveURL(new RegExp(`/app/tickets/${rows[0].id}`));
   } finally {
-    await deletePost(postId);
+    await cleanup();
   }
 });

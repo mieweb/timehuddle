@@ -980,6 +980,11 @@ export default function Huddle() {
   const planStart = useMemo<PlanStart>(() => {
     const sessionId = activeClockEvent && !activeClockEvent.endTime ? activeClockEvent.id : null;
     return {
+      ticketChips: new Map(
+        activePosts.flatMap((post) =>
+          post.ticketChips?.length ? [[post.id, post.ticketChips] as const] : [],
+        ),
+      ),
       postIds: new Set(
         sessionId && user
           ? activePosts

@@ -3,6 +3,7 @@ import { createMarkdownRenderer } from '@mieweb/ui/components/SuperChat';
 import { createReferencesPlugin } from '@mieweb/ui/components/SuperChat/plugins';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { HuddleTicketChip } from '../../lib/api';
 import { PlanStartProvider, withPlanStart, type PlanStart } from './planStartPlugin';
 import { PERSON_LINKS, TICKET_LINKS } from './referenceTriggers';
 
@@ -17,6 +18,7 @@ const PLAN =
 function renderPost(messageId: string, plan: Partial<PlanStart> = {}, text = PLAN) {
   const toggle = vi.fn();
   const value: PlanStart = {
+    ticketChips: new Map(),
     postIds: new Set(['plan-post']),
     toggle,
     isBusy: () => false,
@@ -47,12 +49,23 @@ describe('starting tickets from the plan post (#886)', () => {
 
   it('keeps the full title out of the timer group and passes the original name on start', () => {
     const name = 'timehuddle-881: Record notes: follow up';
-    const toggle = renderPost('plan-post', {}, `- [ ] [${name}](/app/tickets/t1) (merged)`);
-    const chip = screen.getByRole('link', { name });
-    expect(chip.textContent).toBe('#881');
-    expect(chip.closest('.plan-ticket-start')?.textContent).toBe('#881');
+    const ticket: HuddleTicketChip = {
+      id: 't1',
+      ref: 'timehuddle-881',
+      kind: 'pr',
+      code: 'TH',
+      key: '881',
+    };
+    const toggle = renderPost(
+      'plan-post',
+      { ticketChips: new Map([['plan-post', [ticket]]]) },
+      `- [ ] [${name}](/app/tickets/t1) (merged)`,
+    );
+    const chip = screen.getByRole('link', { name: 'PR TH-881: Record notes: follow up' });
+    expect(chip.getAttribute('title')).toBe(name);
+    expect(chip.closest('.plan-ticket-start')?.textContent).toBe('PR TH-881');
     expect(screen.getByRole('listitem').textContent).toContain(
-      '#881 Record notes: follow up (merged)',
+      'PR TH-881 Record notes: follow up (merged)',
     );
     fireEvent.click(screen.getByRole('button', { name: `Start timer for ${name}` }));
     expect(toggle).toHaveBeenCalledWith('t1', name);
@@ -65,9 +78,68 @@ describe('starting tickets from the plan post (#886)', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it.each<[HuddleTicketChip, string]>([
+    [{ id: 't1', ref: 'timehuddle-998', kind: 'issue', code: 'TH', key: '998' }, 'TH #998'],
+    [{ id: 't1', ref: 'widget-42', kind: 'issue', code: 'widget', key: '42' }, 'widget #42'],
+    [{ id: 't1', ref: 'widget-43', kind: 'pr', code: 'widget', key: '43' }, 'PR widget-43'],
+    [
+      { id: 't1', ref: 'timehuddle-web-42', kind: 'pr', code: 'timehuddle-web', key: '42' },
+      'PR timehuddle…-42',
+    ],
+    [{ id: 't1', ref: 'TH-24', kind: 'internal' }, '☐ TH-24'],
+    [{ id: 't1', ref: 'OPS-24', kind: 'internal' }, '☐ OPS-24'],
+    [{ id: 't1', ref: '#3fa2c', kind: 'internal' }, '☐ 3fa2c'],
+    [{ id: 't1', ref: 'RMX-150', kind: 'issue', code: 'RMX', key: '150' }, 'RMX #150'],
+    [{ id: 't1', ref: 'TH-27', kind: 'issue', code: 'Redmine', key: '151' }, 'Redmine #151'],
+  ])('uses source metadata for %o in an attached ticket label', (ticket, expected) => {
+    renderPost(
+      'post:label',
+      { ticketChips: new Map([['post', [ticket]]]) },
+      `[${ticket.ref}: Title](/app/tickets/t1)`,
+    );
+    const link = screen.getByRole('link');
+    expect(link.textContent).toBe(expected);
+    expect(link.getAttribute('aria-label')).toBe(
+      `${ticket.kind === 'internal' ? 'Internal ticket ' + ticket.ref : expected}: Title`,
+    );
+    expect(screen.getByText('Title').closest('a')).toBeNull();
+  });
+
+  it('recognizes an internal ID saved before the client knew the organization prefix', () => {
+    const ticket: HuddleTicketChip = { id: 'abc3fa2c', kind: 'internal', ref: 'OPS-12' };
+    renderPost(
+      'post',
+      { ticketChips: new Map([['post', [ticket]]]) },
+      '[#3fa2c: Sync](/app/tickets/abc3fa2c)',
+    );
+    expect(screen.getByRole('link').textContent).toBe('☐ 3fa2c');
+  });
+
+  it('does not substitute the current source for an older saved reference or another post', () => {
+    const current: HuddleTicketChip = { id: 't1', ref: 'TH-2', kind: 'internal' };
+    const other: HuddleTicketChip = {
+      id: 't1',
+      ref: 'widget-42',
+      kind: 'pr',
+      code: 'widget',
+      key: '42',
+    };
+    renderPost(
+      'here',
+      {
+        ticketChips: new Map([
+          ['here', [current]],
+          ['there', [other]],
+        ]),
+      },
+      '[widget-42: Review](/app/tickets/t1)',
+    );
+    expect(screen.getByRole('link').textContent).toBe('widget-42');
+  });
+
   it.each([
-    ['TimeHuddle-881', '#881'],
-    ['timehuddle-web-42: Fix login', 'timehuddle-web-42'],
+    ['TimeHuddle-881', 'TimeHuddle-881'],
+    ['timehuddle-web-42: Fix login', 'timehuddle…-42'],
     ['RMX-150: Prepare slides', 'RMX-150'],
     ['#3fa2c: Plan review', '#3fa2c'],
     ['Notes: see details', 'Notes: see details'],

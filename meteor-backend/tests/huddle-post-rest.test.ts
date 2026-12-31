@@ -1079,6 +1079,7 @@ describe('huddle post tickets', () => {
   let ticketA: string;
   let ticketB: string;
   let foreignTicket: string;
+  let deletedTicket: string;
 
   beforeAll(async () => {
     const db = await getDb();
@@ -1098,9 +1099,10 @@ describe('huddle post tickets', () => {
         linkedIssue: { source: 'redmine', id: '656', host: 'redmine.example.com' },
       }),
       ticket('Other team ticket', new ObjectId().toHexString()),
+      ticket('Deleted ticket', teamId, { number: 9, status: 'deleted' }),
     ];
     await db.collection('tickets').insertMany(docs);
-    [ticketA, ticketB, foreignTicket] = docs.map((d) => d._id.toHexString());
+    [ticketA, ticketB, foreignTicket, deletedTicket] = docs.map((d) => d._id.toHexString());
   });
 
   afterAll(async () => {
@@ -1108,7 +1110,7 @@ describe('huddle post tickets', () => {
     await db
       .collection('tickets')
       .deleteMany({
-        _id: { $in: [ticketA, ticketB, foreignTicket].map((id) => new ObjectId(id)) },
+        _id: { $in: [ticketA, ticketB, foreignTicket, deletedTicket].map((id) => new ObjectId(id)) },
       });
   });
 
@@ -1146,6 +1148,50 @@ describe('huddle post tickets', () => {
       { id: ticketA, title: 'Ticket A', label: 'TH-7: Ticket A' },
       { id: ticketB, title: 'Ticket B', label: 'TH-8: Ticket B' },
     ]);
+  });
+
+  it('returns chips only for same-team Markdown links without attaching the tickets', async () => {
+    const text = [
+      `[TH-7: Ticket A](/app/tickets/${ticketA})`,
+      `[Other team](/app/tickets/${foreignTicket})`,
+      `[TH-9: Deleted](/app/tickets/${deletedTicket})`,
+      `[TH-8: Ticket B](/app/tickets/${ticketB})`,
+    ].join(' ');
+    const created = await createWithTickets({ content: { text, mentions: [] } });
+    expect(created.ok).toBe(true);
+
+    const feed = await wormhole<{ posts: { id: string; tickets: unknown; ticketChips: unknown }[] }>(
+      'huddle.getPosts',
+      { teamId },
+      authorJwt,
+    );
+    expect(feed.ok).toBe(true);
+    const post = feed.result.posts.find((p) => p.id === created.result.id);
+    expect(post?.ticketChips).toEqual([
+      { id: ticketA, ref: 'TH-7', kind: 'internal' },
+      { id: ticketB, ref: 'TH-8', kind: 'issue', code: 'Redmine', key: '656' },
+    ]);
+    expect(post?.tickets).toEqual([]);
+    expect(await storedTicketIds(created.result.id)).toEqual([]);
+  });
+
+  it('keeps a former member’s session history without resolving live ticket details', async () => {
+    const db = await getDb();
+    const user = await db.collection('users').findOne({ 'emails.address': OUTSIDER.email });
+    const clockEventId = new ObjectId().toHexString();
+    const text = `[TH-7: Original title](/app/tickets/${ticketA})`;
+    await db.collection('huddlePosts').insertOne({
+      teamId, clockEventId, userId: String(user!._id), createdAt: new Date(),
+      content: { text, mentions: [] }, ticketIds: [ticketA],
+    });
+    const reply = await wormhole<{ post: { content: { text: string }; tickets: unknown; ticketChips?: unknown } }>(
+      'huddle.getMyPostForSession',
+      { teamId, clockEventId },
+      outsiderJwt,
+    );
+    expect(reply.result.post.content.text).toBe(text);
+    expect(reply.result.post.tickets).toEqual([]);
+    expect(reply.result.post.ticketChips).toBeUndefined();
   });
 
   it('still takes an older client’s single ticketId', async () => {

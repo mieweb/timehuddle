@@ -1410,6 +1410,11 @@ export interface HuddlePostReconfirmation {
   edits: HuddleReviewedEdit[];
 }
 
+/** Display facts for a same-team ticket link. The saved ref alone cannot distinguish PRs. */
+export type HuddleTicketChip = { id: string; ref: string } & (
+  { kind: 'internal' } | { kind: 'issue' | 'pr'; code: string; key: string }
+);
+
 export interface HuddlePost {
   id: string;
   teamId: string;
@@ -1425,6 +1430,8 @@ export interface HuddlePost {
    * is how the feed names it (#788): `TH-7: Fix login`.
    */
   tickets?: { id: string; title: string | null; label?: string | null }[];
+  /** Includes text-only links in automatic updates, which aren't attachments. */
+  ticketChips?: HuddleTicketChip[];
   attachments: HuddlePostAttachment[];
   likes: string[];
   commentCount: number;

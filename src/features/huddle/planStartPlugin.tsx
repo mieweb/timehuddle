@@ -12,9 +12,12 @@ import { ReferenceChip } from '@mieweb/ui';
 import { useTextRenderContext, type SuperChatRenderPlugin } from '@mieweb/ui/components/SuperChat';
 import React, { createContext, useContext } from 'react';
 
+import type { HuddleTicketChip } from '../../lib/api';
 import { TimerControl } from '../../ui/TimerControl';
 
 export interface PlanStart {
+  /** Resolved per post, including updates that have no timer button. */
+  ticketChips: ReadonlyMap<string, readonly HuddleTicketChip[]>;
   /** Ids of the posts whose ticket chips start timers. */
   postIds: ReadonlySet<string>;
   /** Start the ticket, or stop it when it's the one running. */
@@ -63,6 +66,34 @@ function textOf(node: HastNode | undefined): string {
 // hand-written link text alone, even if it contains a colon.
 const TICKET_LABEL = /^([\w.-]+-\d+|#[\w-]+)(?:: (.+))?$/s;
 
+const chipText = {
+  internal: (ref: string) => `☐ ${ref.replace(/^#/, '')}`,
+  internalName: (ref: string) => `Internal ticket ${ref}`,
+  pullRequest: (id: string) => `PR ${id}`,
+  issue: (code: string, key: string) => `${code} #${key}`,
+};
+
+// Keep the number visible even for a long repository without a short code.
+function shortCode(code: string) {
+  return code.length > 12 ? `${code.slice(0, 10)}…` : code;
+}
+
+function matchesSavedRef(item: HuddleTicketChip, ref: string) {
+  // Before the client knows the team's prefix it saves the ticket ID's tail.
+  return item.ref === ref || (item.kind === 'internal' && ref === `#${item.id.slice(-5)}`);
+}
+
+function ticketChipLabel(ref: string, source?: HuddleTicketChip) {
+  // Old servers, deleted tickets and historical refs after a relink: never
+  // guess the kind or apply a new number to an unrelated saved label.
+  if (!source) return ref.replace(/^.+(?=-\d+$)/, shortCode);
+  if (source.kind === 'internal') return chipText.internal(ref);
+  const code = shortCode(source.code);
+  return source.kind === 'pr'
+    ? chipText.pullRequest(`${code}-${source.key}`)
+    : chipText.issue(code, source.key);
+}
+
 /** Compact ticket links in Huddle posts, with a timer in the author's active plan. */
 export function withPlanStart(plugin: SuperChatRenderPlugin): SuperChatRenderPlugin {
   const found = plugin.components?.a;
@@ -78,15 +109,21 @@ export function withPlanStart(plugin: SuperChatRenderPlugin): SuperChatRenderPlu
 
     const name = textOf(props.node as HastNode | undefined) || ticketId;
     const [, ref, title] = (typeof props.children === 'string' && TICKET_LABEL.exec(name)) || [];
+    // SuperChat renders attached-only tickets in a separate "postId:label" slot.
+    const source = plan?.ticketChips
+      .get(messageId.replace(/:label$/, ''))
+      ?.find((item) => item.id === ticketId && matchesSavedRef(item, ref));
+    const label = ref && ticketChipLabel(ref, source);
+    const spoken = source?.kind === 'internal' ? chipText.internalName(ref) : label;
     // Huddle routes in-app anchors on click capture. Keep the original name
-    // for the link and timer, including the repository and the full title.
+    // for the tooltip and the timer, including the full repository name.
     let chip = ref ? (
       <ReferenceChip
         href={href}
         kind="ticket"
         variant="default"
-        label={ref.replace(/^timehuddle-(\d+)$/i, '#$1')}
-        aria-label={name}
+        label={label}
+        aria-label={source ? (title ? `${spoken}: ${title}` : spoken) : name}
         title={name}
       />
     ) : (

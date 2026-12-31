@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+  huddleTicketChip,
   huddleTicketLabel,
   redmineIssueLabel,
   ticketName,
@@ -77,6 +78,49 @@ describe('huddleTicketLabel', () => {
 
   it('falls back to the tail of its id before it is numbered', () => {
     expect(label({ number: undefined }).ref).toBe('#3fa2c');
+  });
+});
+
+describe('huddleTicketChip', () => {
+  const chip = (ticket: Record<string, unknown>) =>
+    huddleTicketChip({ _id: ID, number: 123, ...ticket }, IDS, REDMINE_HOST);
+
+  it.each([
+    ['mieweb/timehuddle/pull/881/files?diff=split', 'timehuddle-881', 'pr', 'TH'],
+    ['MIEweb/TimeHuddle/issues/881?next=/pull/42', 'TimeHuddle-881', 'issue', 'TH'],
+    ['another/timehuddle/issues/881', 'timehuddle-881', 'issue', 'timehuddle'],
+    ['mieweb/timehuddle-web/pull/881', 'timehuddle-web-881', 'pr', 'timehuddle-web'],
+  ])('keeps the original ref and identifies the GitHub chip for %s', (path, ref, kind, code) => {
+    expect(chip({ github: `https://github.com/${path}` })).toEqual({ ref, kind, code, key: '881' });
+  });
+
+  it('keeps internal IDs for numbered and unnumbered tickets and ordinary links', () => {
+    expect(chip({})).toEqual({ ref: 'TH-123', kind: 'internal' });
+    expect(chip({ number: undefined })).toEqual({ ref: '#3fa2c', kind: 'internal' });
+    expect(
+      chip({ github: 'https://github.com/mieweb/timehuddle/pull/881', linkIsIssue: false }),
+    ).toEqual({ ref: 'TH-123', kind: 'internal' });
+  });
+
+  it('uses the registered Redmine code or falls back to the source name and issue number', () => {
+    expect(chip({ github: 'https://jira.example.com/issues/772', linkIsIssue: true })).toEqual({
+      ref: 'JRA-772',
+      kind: 'issue',
+      code: 'JRA',
+      key: '772',
+    });
+    expect(chip({ linkedIssue: { id: '656' } })).toEqual({
+      ref: 'RMX-656',
+      kind: 'issue',
+      code: 'RMX',
+      key: '656',
+    });
+    expect(chip({ linkedIssue: { id: '656', host: 'other.example.com' } })).toEqual({
+      ref: 'TH-123',
+      kind: 'issue',
+      code: 'Redmine',
+      key: '656',
+    });
   });
 });
 
