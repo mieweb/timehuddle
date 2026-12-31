@@ -36,6 +36,54 @@ function renderPost(messageId: string, plan: Partial<PlanStart> = {}, text = PLA
   return toggle;
 }
 
+describe('direct GitHub links in chat (#1013)', () => {
+  const pr = 'https://github.com/mieweb/timehuddle/pull/1000';
+
+  it('shows a chip when the entire message is one pasted URL', () => {
+    renderPost('post', {}, pr);
+    const chip = screen.getByRole('link', { name: 'TH PR 1000' });
+    expect(chip.getAttribute('data-reference-kind')).toBe('ticket');
+    expect(chip.getAttribute('href')).toBe(pr);
+  });
+
+  it('keeps the original destination, punctuation and prose without adding a timer', () => {
+    const url = `${pr}/files?diff=split#discussion_r123`;
+    renderPost('plan-post', {}, `Review ${url}, then merge.`);
+    const chip = screen.getByRole('link', { name: 'TH PR 1000' });
+    expect(chip.getAttribute('href')).toBe(url);
+    expect(chip.getAttribute('title')).toBe(url);
+    expect(chip.getAttribute('target')).toBe('_blank');
+    expect(chip.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(chip.closest('p')?.textContent).toBe('Review TH PR 1000, then merge.');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('distinguishes issues and PRs, with aliases scoped to the repository owner', () => {
+    const issue = 'https://github.com/mieweb/timehuddle/issues/1013';
+    const other = 'https://github.com/other/timehuddle/pull/7';
+    const long = 'https://github.com/example/operations-dashboard/issues/54';
+    renderPost('post', {}, `<${issue}> ${other} [${long}](${long})`);
+    expect(screen.getAllByRole('link').map((el) => el.textContent)).toEqual([
+      'TH #1013',
+      'timehuddle PR 7',
+      'operations… #54',
+    ]);
+  });
+
+  it('preserves named links, code, repository pages and unrelated hosts', () => {
+    const repo = 'https://github.com/mieweb/timehuddle';
+    const other = 'https://example.org/mieweb/timehuddle/pull/1000';
+    renderPost('post', {}, `[Review this](${pr}) \`${pr}\` ${repo} ${other}`);
+    expect(screen.getByRole('link', { name: 'Review this' }).getAttribute('href')).toBe(pr);
+    expect(screen.getByText(pr).tagName).toBe('CODE');
+    expect(screen.getAllByRole('link').map((el) => el.textContent)).toEqual([
+      'Review this',
+      repo,
+      other,
+    ]);
+  });
+});
+
 describe('starting tickets from the plan post (#886)', () => {
   it('puts a timer button in front of each ticket of the plan post; the running one stops', () => {
     const toggle = renderPost('plan-post', { isRunning: (id: string) => id === 't1' });

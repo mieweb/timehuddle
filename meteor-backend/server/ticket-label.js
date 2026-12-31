@@ -3,7 +3,7 @@
  * and on a post's tickets (#788): by the ID it leads with in the Tickets table
  * (#689) and its title. Pure: no Meteor, no database.
  */
-import { github, matchIssueUrl, outsideIdOf, redmine, showId } from '@timehuddle/ticket-sources';
+import { githubTicketChip, outsideIdOf, redmine } from '@timehuddle/ticket-sources';
 
 /** The ticket's own page in the app, where a reader with access sees the rest. */
 export function ticketPath(source, ticketId) {
@@ -48,10 +48,6 @@ export function huddleTicketLabel(ticket, ids, redmineHost) {
   return { ref, title: ticket.title ?? null, path: ticketPath('huddle', id) };
 }
 
-// GitHub's IDs only include the repository name. Scope short codes to the
-// owner as well so another owner's repository doesn't inherit the alias.
-const REPO_CODES = new Map([['mieweb/timehuddle', 'TH']]);
-
 /**
  * Keep the original ref for stored Markdown and search. Only the chip needs
  * to know which kind of record it names. The saved GitHub web URL distinguishes
@@ -60,12 +56,8 @@ const REPO_CODES = new Map([['mieweb/timehuddle', 'TH']]);
 export function huddleTicketChip(ticket, { ticketPrefix, sourcePrefixes }, redmineHost) {
   const link = ticket.linkIsIssue === false ? null : ticket.github;
   const carried = carriedRef(ticket.linkedIssue, sourcePrefixes, redmineHost);
-  const item = carried ? null : matchIssueUrl(github, link);
-  if (item?.container) {
-    const code = REPO_CODES.get(item.container.toLowerCase()) ?? item.container.split('/')[1];
-    const kind = new URL(link).pathname.split('/')[3] === 'pull' ? 'pr' : 'issue';
-    return { ref: showId(github, item), kind, code, key: item.key };
-  }
+  const item = carried ? null : githubTicketChip(link, 'ticket');
+  if (item) return item;
   const outside = carried ?? outsideIdOf(link, sourcePrefixes);
   if (outside) {
     // A registered issue server supplies the organization's own short code.

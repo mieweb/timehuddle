@@ -5,6 +5,7 @@ import {
   SOURCES,
   defineSource,
   github,
+  githubTicketChip,
   githubWorkKey,
   hook,
   isHook,
@@ -22,6 +23,45 @@ it('identifies GitHub work by repository and number across issue and pull reques
   expect(githubWorkKey('https://github.com/other/repo/issues/7')).toBe('other/repo#7');
   expect(githubWorkKey('https://example.org/org/repo/issues/7')).toBeNull();
   expect(githubWorkKey('https://github.com/org/repo')).toBeNull();
+});
+
+describe('githubTicketChip', () => {
+  it.each([
+    ['MIEweb/TimeHuddle/pull/1000/files?diff=split#discussion', 'TimeHuddle-1000', 'pr', 'TH'],
+    ['mieweb/timehuddle/issues/1000?next=/pull/42', 'timehuddle-1000', 'issue', 'TH'],
+    ['other/timehuddle/issues/1000/', 'timehuddle-1000', 'issue', 'timehuddle'],
+    ['team/my-repo/pull/1000', 'my-repo-1000', 'pr', 'my-repo'],
+  ])('identifies %s from its path and owner', (path, ref, kind, code) => {
+    expect(githubTicketChip(`https://github.com/${path}`, 'direct')).toEqual({
+      ref,
+      kind,
+      code,
+      key: '1000',
+    });
+  });
+
+  it.each([
+    undefined,
+    'https://github.com/mieweb/timehuddle',
+    'https://github.com/mieweb/timehuddle/pull/1000oops',
+    'https://github.com.example.org/mieweb/timehuddle/pull/1000',
+    'https://someone@github.com/mieweb/timehuddle/pull/1000',
+    'https://github.com:8443/mieweb/timehuddle/pull/1000',
+    'ftp://github.com/mieweb/timehuddle/pull/1000',
+  ])('leaves %s alone', (url) => {
+    expect(githubTicketChip(url, 'direct')).toBeNull();
+  });
+
+  it('keeps the PR identity on a ticket but leaves a direct patch download visible', () => {
+    const url = 'https://github.com/team/my-repo/pull/1000.patch';
+    expect(githubTicketChip(url, 'direct')).toBeNull();
+    expect(githubTicketChip(url, 'ticket')).toEqual({
+      ref: 'my-repo-1000',
+      kind: 'pr',
+      code: 'my-repo',
+      key: '1000',
+    });
+  });
 });
 
 describe('the three definitions', () => {
