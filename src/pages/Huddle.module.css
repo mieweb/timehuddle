@@ -13,6 +13,22 @@
   overflow-wrap: anywhere;
 }
 
+/* Keep the undocked + beside the one-line draft. Its menu holds Stop for
+   recordings even when focus has moved back to the thread. Hide Send and
+   the destination together, keeping uploads mounted until focus returns. */
+.compactComposer
+  :global([data-slot='chat-composer-grid'])
+  > :has([data-mieweb-chat-input])
+  ~ :not(:has([data-slot='chat-composer-add-button'])),
+.inbox .compactComposer :global([data-slot='chat-composer-leading-slot']),
+.compactComposer :global([data-slot='chat-composer-attachments']),
+.compactComposer
+  :global([data-slot='chat-composer-capture-ribbon']):not(
+    :has([data-capture-action][aria-pressed='true'])
+  ) {
+  display: none;
+}
+
 /* ChatComposer draws its own + after the leadingSlot, and the slot is one
    wrapper; let the slot's children join the row so Pulse (behind its "/")
    can sit to the right of the +. Visual order only: in the DOM, and so for

@@ -156,6 +156,92 @@ test.describe('Huddle conversation topics', () => {
     cleanup.conversations = [];
   });
 
+  test('scrolling back on a phone gives the timeline more space and preserves the draft (#1006)', async ({
+    page,
+  }) => {
+    // One long post gives the open standup enough history even on an empty team.
+    const text = Array.from({ length: 80 }, (_, i) => `- Update ${i + 1} for the team`).join('\n');
+    cleanup.posts.push(new ObjectId(await seedPost(page, { teamId, text })));
+    const other = await seedClosedWorkday({
+      teamId,
+      userId,
+      dateKey: '2026-01-07',
+      text: uniqueToken('alternate-destination'),
+      closedHoursAgo: 3,
+    });
+    cleanup.conversations.push(other.workdayId);
+    cleanup.posts.push(other.postId);
+
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.goto('/app/huddle');
+    const messages = page.getByRole('log', { name: 'Messages' });
+    const input = inboxComposer(page);
+    const destination = page.getByRole('button', { name: /Choose where this post goes/ });
+    const jump = page.getByRole('button', { name: 'Scroll to bottom' });
+    const height = () => messages.evaluate((el) => el.clientHeight);
+    const gap = () => messages.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect(destination).toBeVisible();
+    await expect.poll(() => messages.evaluate((el) => el.scrollTop)).toBeGreaterThan(800);
+    await expect.poll(gap).toBeLessThan(2);
+    const initialHeight = await height();
+
+    // Near the bottom, reclaiming the controls would put us back inside
+    // SuperChat's pinned zone and take away the jump button.
+    await messages.evaluate((el) => el.scrollBy(0, -180));
+    await expect(jump).toBeVisible();
+    await expect(destination).toBeVisible();
+    expect(await height()).toBe(initialHeight);
+
+    // The extra space must show more history without moving the line being read.
+    const readingPosition = await messages.evaluate((el) => {
+      el.scrollBy(0, -400);
+      return el.scrollTop;
+    });
+    await expect.poll(height).toBeGreaterThan(initialHeight);
+    await expect(jump).toBeVisible();
+    await expect(destination).toBeHidden();
+    expect(await messages.evaluate((el) => el.scrollTop)).toBe(readingPosition);
+
+    await input.click();
+    await expect(input).toBeFocused();
+    await destination.click();
+    await page.getByRole('menuitem', { name: /Wed, Jan 7 .*posts until/ }).click();
+    const draft = `${uniqueToken('scroll-draft')}\nSecond line\nThird line`;
+    await input.fill(draft);
+    const name = 'weekly-standup-meeting-notes-and-follow-up-items.pdf';
+    const attachment = page.getByLabel(`Remove attachment ${name}`);
+    await page.locator('input[type="file"][accept*="image/jpeg"]').setInputFiles({
+      name,
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\n%%EOF\n'),
+    });
+    await expect(attachment).toBeVisible();
+    await input.blur();
+    await messages.evaluate((el) => el.scrollBy(0, -400));
+    await expect(destination).toBeHidden();
+    await expect(attachment).toBeHidden();
+    await input.click();
+    await expect(input).toHaveValue(draft);
+    await expect(attachment).toBeVisible();
+    await expect(destination).toContainText('Wed, Jan 7');
+    await attachment.click();
+
+    // When the capture tools live in +, that menu is the only way to stop
+    // a recording. It must still open from the collapsed row.
+    const undock = page.getByRole('button', { name: 'Undock capture ribbon' });
+    if (await undock.isVisible()) await undock.click();
+    await messages.focus();
+    await messages.evaluate((el) => el.scrollTo(0, 0));
+    await expect(destination).toBeHidden();
+    await page.getByRole('button', { name: 'Add to message' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Dock capture ribbon' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await jump.click();
+    await expect(destination).toBeVisible();
+    await expect.poll(gap).toBeLessThan(2);
+    await expect(input).toHaveValue(draft);
+  });
+
   test('a workday past the team window is locked: the box is off until a destination is picked, then the post goes there (rows 8, 34)', async ({
     page,
   }) => {
