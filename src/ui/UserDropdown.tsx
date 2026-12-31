@@ -95,7 +95,7 @@ export const UserDropdown: React.FC = () => {
           </button>
         }
         placement="bottom-end"
-        width={224}
+        className="account-menu min-w-0"
       >
         {/* User info */}
         <div className="flex items-center gap-3 px-3 py-2.5">

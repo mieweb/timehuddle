@@ -11,9 +11,40 @@ html[data-theme='dark'] {
   background-color: #0a0a0a; /* neutral-950 */
 }
 
-/* Push app header below the device status bar on mobile (notch / Dynamic Island) */
+/* The iPhone Duo status area can occupy either physical edge, regardless of
+   text direction. Keep the bar backgrounds full width and inset their controls.
+   The header row and More sheet already supply their own inner gutters. */
+.app-header,
+.more-sheet {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
 .app-header {
   padding-top: max(env(safe-area-inset-top), 0px);
+}
+
+/* The avatar is last in the full-width header row. Use the same safe gutters
+   for its fixed menu so a half-turn moves both even without a resize event.
+   The auto margin aligns the menu to the end of the row in either direction. */
+.account-menu {
+  --menu-left: calc(1rem + env(safe-area-inset-left, 0px));
+  --menu-right: calc(1rem + env(safe-area-inset-right, 0px));
+  left: var(--menu-left) !important; /* Override Dropdown's inline left only. */
+  right: var(--menu-right);
+  margin-inline-start: auto;
+  width: min(224px, 100% - var(--menu-left) - var(--menu-right));
+}
+
+/* Keep the actual scrollports clear, so scrolling sideways can't move a
+   control back under the status area. Dialogs render outside this column. */
+.top-nav,
+.app-prompt-strip,
+.whats-new-banner,
+.app-main-scroll,
+.app-modal {
+  margin-left: env(safe-area-inset-left, 0px);
+  margin-right: env(safe-area-inset-right, 0px);
 }
 
 /* Push sidebar brand row below the status bar on mobile */
@@ -28,13 +59,24 @@ html[data-theme='dark'] {
 }
 
 /* Bottom nav safe area — sits above the iPhone home indicator */
-.bottom-nav {
+.bottom-nav:not([data-side]) {
   height: calc(var(--bottom-nav-height) + max(env(safe-area-inset-bottom), 0px));
   padding-bottom: max(env(safe-area-inset-bottom), 0px);
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
 }
 
 /* Main scroll area on mobile — clears bottom nav + home indicator */
 @media not (min-width: 768px) {
+  :root:has(.bottom-nav[data-side]) {
+    --bottom-nav-height: 0px;
+  }
+
+  .app-toasts {
+    margin-left: env(safe-area-inset-left, 0px);
+    margin-right: env(safe-area-inset-right, 0px);
+  }
+
   :root:not([data-keyboard-open]) .app-main-scroll {
     padding-bottom: calc(var(--bottom-nav-height) + max(env(safe-area-inset-bottom), 0px));
   }

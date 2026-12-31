@@ -1,5 +1,5 @@
 /**
- * BottomNav — Mobile-only bottom navigation bar.
+ * BottomNav — Mobile navigation, placed at the bottom or in an available side bar.
  *
  * Visible only on small screens (md:hidden).
  * Five tabs: Dashboard, Huddle, Clock In/Out (center FAB), Tickets, More.
@@ -35,7 +35,7 @@ import { useKeyboardInset } from '@mieweb/ui/hooks';
 import { Capacitor } from '@capacitor/core';
 import { Film } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import React, { useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 
 import { useClockToggle } from '../lib/useClockToggle';
 import { useSession } from '../lib/useSession';
@@ -62,6 +62,27 @@ const TABS: NavTab[] = [
   { icon: MoreHorizontalIcon, label: 'More', href: '', isMore: true },
 ];
 
+const NAV_LABELS = { bottom: 'Bottom navigation', side: 'Side navigation' };
+
+declare global {
+  interface Window {
+    // MainViewController publishes UIKit's bar region in WebView coordinates.
+    timeHuddleSideBar?: { left: number; top: number; width: number; height: number };
+  }
+}
+
+function subscribeToBar(listener: () => void) {
+  window.addEventListener('timehuddle:sidebar', listener);
+  return () => window.removeEventListener('timehuddle:sidebar', listener);
+}
+
+function sideBarFrame() {
+  const frame = window.timeHuddleSideBar;
+  // Keep the bottom row on older shells and whenever the system needs more
+  // room. Each tab gets the same 56pt target as the central clock button.
+  return frame && frame.width >= 56 && frame.height >= TABS.length * 56 ? frame : undefined;
+}
+
 interface MoreItem {
   icon: LucideIcon;
   label: string;
@@ -70,13 +91,7 @@ interface MoreItem {
   badge?: number;
 }
 
-const MORE_ITEMS: MoreItem[] = [
-  { icon: UsersIcon, label: 'Teams', href: '/app/teams' },
-  { icon: PersonIcon, label: 'People', href: '/app/organization' },
-  { icon: BriefcaseIcon, label: 'Enterprise', href: '/app/enterprise' },
-  { icon: CircleUserIcon, label: 'Profile', href: settingsPath('profile') },
-  { icon: SettingsIcon, label: 'Settings', href: '/app/settings' },
-];
+const ABOUT_PATH = '/app/about';
 
 /** Sub-sections of the More sheet — the account menu's Admin/Developers/Help
  *  groups (./accountMenu), which drill down into a row list instead of
@@ -89,6 +104,7 @@ const MORE_TILE_CLASS =
   'flex flex-col items-center gap-1.5 rounded-xl bg-neutral-50 py-4 text-neutral-700 transition-colors hover:bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700';
 
 export const BottomNav: React.FC = () => {
+  const sideBar = useSyncExternalStore(subscribeToBar, sideBarFrame);
   // Older native shells may receive this web bundle before the Keyboard plugin.
   // The shared hook publishes one keyboard state for the bar and its clearance.
   useKeyboardInset({
@@ -102,13 +118,25 @@ export const BottomNav: React.FC = () => {
   const { user } = useSession();
   const accountSections = useAccountMenuSections();
   const media = useMediaNav();
-  // Media leads the sheet while it shows.
-  const moreItems: MoreItem[] = media.visible
-    ? [
-        { icon: Film, label: MEDIA_TEXT.title, href: MEDIA_PATH, badge: media.attention },
-        ...MORE_ITEMS,
-      ]
-    : MORE_ITEMS;
+  const moreItems: MoreItem[] = [
+    { icon: UsersIcon, label: 'Teams', href: '/app/teams' },
+    { icon: PersonIcon, label: 'People', href: '/app/organization' },
+    { icon: BriefcaseIcon, label: 'Enterprise', href: '/app/enterprise' },
+    {
+      icon: CircleUserIcon,
+      label: 'Profile',
+      href: user?.username ? `/app/profile/${user.username}` : settingsPath('profile'),
+    },
+    { icon: SettingsIcon, label: 'Settings', href: '/app/settings' },
+  ];
+  if (media.visible) {
+    moreItems.unshift({
+      icon: Film,
+      label: MEDIA_TEXT.title,
+      href: MEDIA_PATH,
+      badge: media.attention,
+    });
+  }
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreSection, setMoreSection] = useState<MoreSection>('root');
   const moreButtonRef = React.useRef<HTMLButtonElement>(null);
@@ -170,10 +198,6 @@ export const BottomNav: React.FC = () => {
     closeMore();
     navigate(href);
   };
-  const goToProfile = () => {
-    closeMore();
-    navigate(user?.username ? `/app/profile/${user.username}` : settingsPath('profile'));
-  };
 
   const activeSection = accountSections.find((section) => section.id === moreSection);
 
@@ -185,16 +209,25 @@ export const BottomNav: React.FC = () => {
   return (
     <MotionConfig transition={{ type: 'spring', damping: 26, stiffness: 300 }}>
       <nav
-        className="bottom-nav fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-neutral-200 bg-white px-2 dark:border-neutral-800 dark:bg-neutral-900 md:hidden"
-        aria-label="Bottom navigation"
+        className={`bottom-nav fixed z-40 flex items-center md:hidden ${
+          sideBar
+            ? 'flex-col justify-evenly'
+            : 'inset-x-0 bottom-0 justify-around border-t border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900'
+        }`}
+        data-side={sideBar ? '' : undefined}
+        style={sideBar}
+        aria-label={sideBar ? NAV_LABELS.side : NAV_LABELS.bottom}
       >
         {/* The FAB and tab buttons stay raw: `Button` wraps its children in a
             single `truncate` span and its base is a horizontal `inline-flex`,
             neither of which can express an icon stacked over a label. */}
         {TABS.map((tab) => {
-          const isActive =
-            isActivePath(pathname, tab.href) ||
-            (tab.href === '/app/dashboard' && pathname === '/app');
+          // More has no route of its own. An empty href would match every page.
+          const isActive = tab.isMore
+            ? isActivePath(pathname, ABOUT_PATH) ||
+              moreItems.some((item) => isActivePath(pathname, item.href))
+            : isActivePath(pathname, tab.href) ||
+              (tab.href === '/app/dashboard' && pathname === '/app');
 
           if (tab.isFab) {
             return (
@@ -243,8 +276,10 @@ export const BottomNav: React.FC = () => {
               aria-label={tab.isMore ? MEDIA_TEXT.moreLabel(tab.label, media.attention) : tab.label}
               aria-current={isActive ? 'page' : undefined}
               aria-haspopup={tab.isMore ? 'dialog' : undefined}
+              aria-expanded={tab.isMore ? moreOpen : undefined}
               className={[
-                'relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-xs transition-colors',
+                'relative flex flex-col items-center justify-center gap-0.5 py-2 text-xs transition-colors',
+                sideBar ? 'h-14 w-full shrink-0' : 'flex-1',
                 isActive
                   ? 'text-primary-600 dark:text-primary-400'
                   : 'text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200',
@@ -303,7 +338,7 @@ export const BottomNav: React.FC = () => {
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
               transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-              className="absolute inset-x-0 bottom-0 flex max-h-[88vh] flex-col rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-xl dark:bg-neutral-900"
+              className="more-sheet absolute inset-x-0 bottom-0 flex max-h-[88vh] flex-col rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-xl dark:bg-neutral-900"
             >
               <div className="flex shrink-0 items-center gap-2 border-b border-neutral-100 px-5 py-4 dark:border-neutral-800">
                 {moreSection !== 'root' && (
@@ -337,9 +372,7 @@ export const BottomNav: React.FC = () => {
                       <button
                         key={item.label}
                         type="button"
-                        onClick={
-                          item.label === 'Profile' ? goToProfile : () => goToMoreItem(item.href)
-                        }
+                        onClick={() => goToMoreItem(item.href)}
                         aria-label={item.badge ? MEDIA_TEXT.navLabel(item.badge) : undefined}
                         className={`${MORE_TILE_CLASS} relative`}
                       >
@@ -390,7 +423,7 @@ export const BottomNav: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  onClick={() => goToMoreItem('/app/about')}
+                  onClick={() => goToMoreItem(ABOUT_PATH)}
                   aria-label={`About TimeHuddle, version ${APP_VERSION}`}
                   className="more-sheet-version mx-auto mt-4 block rounded px-2 py-1 font-mono text-[10px] text-neutral-400 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-neutral-600"
                 >
