@@ -173,6 +173,9 @@ async function attachPostTickets(posts) {
         : [];
     return [...new Set([...(post.ticketIds ?? []).map(String), ...linked])];
   });
+  // A ticket can change without editing its post. Date the lookup before
+  // awaiting it so a slow response doesn't appear newer than a later read.
+  const ticketsReadAt = Date.now();
   const byId = await fetchPostTickets([...new Set(ids.flat())]);
   posts.forEach((post, i) => {
     const find = (id) => {
@@ -184,6 +187,8 @@ async function attachPostTickets(posts) {
       return { id, title: found?.title ?? null, label: found?.label ?? null };
     });
     post.ticketChips = ids[i].flatMap((id) => find(id)?.chip ?? []);
+    // A lookup that found only deleted tickets is still authoritative.
+    if (ids[i].length) post.ticketsReadAt = ticketsReadAt;
   });
 }
 
@@ -360,6 +365,7 @@ async function enrichPost(post) {
     content: post.content ?? { text: '', mentions: [] },
     tickets: post.tickets,
     ticketChips: post.ticketChips,
+    ticketsReadAt: post.ticketsReadAt,
     attachments: (post.attachments ?? []).map((att) => ({
       ...att,
       // Its name, and who may rename it: the video's owner, not necessarily

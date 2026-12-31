@@ -101,6 +101,26 @@ export function postEditedAt(
     : undefined;
 }
 
+/**
+ * Relinking or deleting a ticket leaves the post's edit time unchanged.
+ * Keep labels and chip sources from the newer lookup together, including
+ * empty results. A cached REST page must not undo a newer live lookup.
+ */
+export function withRefreshedTickets(post: HuddlePost, snapshot: HuddlePost): HuddlePost {
+  if (
+    snapshot.updatedAt !== post.updatedAt ||
+    (snapshot.ticketsReadAt ?? 0) <= (post.ticketsReadAt ?? 0)
+  ) {
+    return post;
+  }
+  return {
+    ...post,
+    tickets: snapshot.tickets,
+    ticketChips: snapshot.ticketChips,
+    ticketsReadAt: snapshot.ticketsReadAt,
+  };
+}
+
 type VideoMarks = Pick<HuddlePost, 'pendingVideos' | 'missingVideos'>;
 
 /**

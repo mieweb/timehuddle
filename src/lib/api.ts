@@ -1432,6 +1432,8 @@ export interface HuddlePost {
   tickets?: { id: string; title: string | null; label?: string | null }[];
   /** Includes text-only links in automatic updates, which aren't attachments. */
   ticketChips?: HuddleTicketChip[];
+  /** Server time (epoch ms) of the ticket lookup, even if all linked tickets were deleted. */
+  ticketsReadAt?: number;
   attachments: HuddlePostAttachment[];
   likes: string[];
   commentCount: number;

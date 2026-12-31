@@ -1160,7 +1160,14 @@ describe('huddle post tickets', () => {
     const created = await createWithTickets({ content: { text, mentions: [] } });
     expect(created.ok).toBe(true);
 
-    const feed = await wormhole<{ posts: { id: string; tickets: unknown; ticketChips: unknown }[] }>(
+    const deletedOnly = await createWithTickets({
+      content: { text: `[TH-9: Deleted](/app/tickets/${deletedTicket})`, mentions: [] },
+    });
+    expect(deletedOnly.ok).toBe(true);
+
+    const feed = await wormhole<{
+      posts: { id: string; tickets: unknown; ticketChips: unknown; ticketsReadAt: number }[];
+    }>(
       'huddle.getPosts',
       { teamId },
       authorJwt,
@@ -1173,6 +1180,10 @@ describe('huddle post tickets', () => {
     ]);
     expect(post?.tickets).toEqual([]);
     expect(await storedTicketIds(created.result.id)).toEqual([]);
+    // A refresh must be able to clear the last chip, even with no tickets left.
+    const empty = feed.result.posts.find((p) => p.id === deletedOnly.result.id);
+    expect(empty?.ticketChips).toEqual([]);
+    expect(empty?.ticketsReadAt).toBeGreaterThan(0);
   });
 
   it('keeps a former member’s session history without resolving live ticket details', async () => {

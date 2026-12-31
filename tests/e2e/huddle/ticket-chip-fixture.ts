@@ -86,7 +86,9 @@ export async function seedTicketChipPlan({
   }));
   const rows = tickets.map(({ _id, title }, index) => {
     const id = _id.toHexString();
-    return { id, title, ref: examples[index].ref ?? `#${id.slice(-5)}` };
+    const update = (changes: { github: string } | { status: 'deleted' }) =>
+      db.collection('tickets').updateOne({ _id }, { $set: changes });
+    return { id, title, ref: examples[index].ref ?? `#${id.slice(-5)}`, update };
   });
   const text = [
     heading,
