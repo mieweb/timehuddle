@@ -252,8 +252,8 @@ test.describe('Record video in TimeHuddle: the composer', () => {
     const conversationId = (await created.json()).result.id as string;
     await page.goto(`/app/huddle?team=${teamId}&conversation=conversation:${conversationId}`);
 
-    const standalone = page.getByRole('button', { name: 'Post a video with Pulse' });
     const ribbon = page.getByRole('toolbar', { name: 'Record and capture' });
+    const standalone = ribbon.getByRole('button', { name: 'Post a video with Pulse' });
     const record = ribbon.getByRole('button', { name: RECORD });
     await expect(record).toBeVisible({ timeout: 20_000 });
     await expect(standalone).toBeVisible();

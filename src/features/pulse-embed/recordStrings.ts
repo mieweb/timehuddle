@@ -8,6 +8,7 @@
 export const RECORD_TEXT = {
   /** The record button's name, the same everywhere (Q19). */
   record: 'Record video in TimeHuddle',
+  postWithPulse: 'Post a video with Pulse',
   /** Said after the button's name, so a list of them tells its rows apart. */
   forPlace: (label: string) => (label ? `For ${label}` : ''),
 

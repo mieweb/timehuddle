@@ -156,6 +156,44 @@ test.describe('Huddle conversation topics', () => {
     cleanup.conversations = [];
   });
 
+  test('on a phone To and Ticket share a row and Pulse follows the capture ribbon', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.goto('/app/huddle');
+    const destination = page.getByRole('button', {
+      name: /^To: .+ › .+Choose where this post goes/,
+    });
+    const ticket = page.getByRole('button', { name: 'Ticket', exact: true });
+    const send = page.getByRole('button', { name: 'Send message' });
+    const ribbon = page.getByRole('toolbar', { name: 'Record and capture' });
+    const pulse = { name: 'Post a video with Pulse' };
+    await expect(destination).toBeVisible();
+    await expect(ribbon.getByRole('button', pulse)).toBeVisible();
+    await inboxComposer(page).fill('Draft for the standup');
+    await expect(ticket).toHaveText('Ticket');
+    await expect(send).toBeEnabled();
+    await expect(send).toBeInViewport({ ratio: 1 });
+
+    // The team and the standup title must leave room for both buttons.
+    const [toBox, ticketBox, sendBox] = await Promise.all(
+      [destination, ticket, send].map((button) => button.boundingBox()),
+    );
+    expect(toBox!.y).toBeCloseTo(ticketBox!.y, 0);
+    expect(toBox!.x + toBox!.width).toBeLessThanOrEqual(ticketBox!.x);
+    expect(ticketBox!.x + ticketBox!.width).toBeLessThanOrEqual(sendBox!.x);
+    const card = page.locator('[data-slot="chat-composer-card"]');
+    expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+    await ribbon.getByRole('button', { name: 'Undock capture ribbon' }).click();
+    await expect(ribbon).toBeHidden();
+    await page.getByRole('button', { name: 'Add to message' }).click();
+    await expect(page.getByRole('menuitem', pulse)).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Dock capture ribbon' }).click();
+    await expect(ribbon.getByRole('button', pulse)).toBeVisible();
+    await expect(inboxComposer(page)).toHaveValue('Draft for the standup');
+  });
+
   test('scrolling back on a phone gives the timeline more space and preserves the draft (#1006)', async ({
     page,
   }) => {

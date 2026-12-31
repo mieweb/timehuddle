@@ -3,6 +3,7 @@ import { ChatComposer } from '@mieweb/ui';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { videoApi } from '../../lib/api';
 import { markPrePromptSeen, resetPrePromptForTests } from '../pulse-embed/PermissionPrePrompt';
 import { RECORD_TEXT } from '../pulse-embed/recordStrings';
 import { PULSE_EMBED_OFF, PulseEmbedContext, type PulseEmbed } from '../pulse-embed/usePulseEmbed';
@@ -15,11 +16,12 @@ function Composer({ destination, thread }: { destination: string | null; thread:
     destination ? { teamId: 'T1', conversationId: destination } : null,
     'Group',
     thread,
+    { disabled: false, prepare: false, onSettled: vi.fn() },
   );
   return (
     <>
       <ChatComposer captureRibbon={capture?.ribbon} />
-      {capture?.prompt}
+      {capture?.feedback}
     </>
   );
 }
@@ -62,13 +64,33 @@ describe('Huddle capture ribbon', () => {
     };
     fake.dispose();
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
   const composer = (destination: string | null, thread = 'conversation:C1') => (
     <PulseEmbedContext.Provider value={embed}>
       <Composer destination={destination} thread={thread} />
     </PulseEmbedContext.Provider>
   );
+
+  it('keeps the standalone app available without PulseKit and shows a failed reservation', async () => {
+    embed = PULSE_EMBED_OFF;
+    const reserve = vi.spyOn(videoApi, 'reserve').mockRejectedValue(new Error('Standup closed'));
+    render(composer('C1'));
+    const ribbon = within(screen.getByRole('toolbar', { name: 'Record and capture' }));
+    expect(ribbon.queryByRole('button', { name: RECORD_TEXT.record })).toBeNull();
+    const app = ribbon.getByRole('button', {
+      name: RECORD_TEXT.postWithPulse,
+    }) as HTMLButtonElement;
+    fireEvent.click(app);
+    expect(app.disabled).toBe(true);
+    expect(await screen.findByText('Standup closed')).toBeTruthy();
+    expect(reserve).toHaveBeenCalledWith({ kind: 'huddle', teamId: 'T1', conversationId: 'C1' });
+    expect(app.disabled).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
 
   it('drops a stale permission prompt after changing or locking the destination', async () => {
     const { rerender } = render(composer('C1'));

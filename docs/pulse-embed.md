@@ -528,21 +528,22 @@ app has a separate identifier and OTA is off.
 
 1. In [Settings → Team](#turn-it-on-team-by-team), enable **Record with Pulse in the iPhone app**.
    Select the test team and open a conversation in **Huddle** that accepts posts. Check the
-   destination above **Ticket**. Type a few words without sending them.
+   destination beside **Ticket**. Type a few words without sending them.
 2. Tap the ribbon's video camera (**Record video in TimeHuddle**). The first use explains
    camera and microphone access. Choose **Not now** to cancel or **Continue** to record.
    Tap **Export**, confirm the destination and tap **Send**. Verify one playable video post
    appears in that conversation and the words are still in the message box.
-3. Tap **Undock capture ribbon** and choose **+ → Record video in TimeHuddle**. Cancel the
-   recorder, then use **+ → Dock capture ribbon** to restore the toolbar.
-4. With Pulse installed, tap the separate **Pulse** button below the message. Check that
-   the Pulse app opens for the same destination and that you can use a project there.
-   Switch off the team setting and check that only the in-app camera disappears.
+3. Tap **Undock capture ribbon** and open **+**. Check that both **Record video in TimeHuddle**
+   and **Post a video with Pulse** appear. Choose the first, cancel the recorder, then
+   use **+ → Dock capture ribbon** to restore the toolbar.
+4. With Pulse installed, tap the red **Pulse** logo beside the camera on the ribbon. Check
+   that the Pulse app opens for the same destination and that you can continue a project
+   there. Switch off the team setting and check that only the in-app camera disappears.
 
-The following views use the test adapter in Chrome at 390 × 844.
+The docked ribbon and the **+** menu below use the test adapter in Chromium at 390 × 844.
 
-<img src="images/pulse-embed/huddle-ribbon.png" width="235" alt="Huddle with the video camera in the Record group and the red Pulse button below the message" />
-<img src="images/pulse-embed/huddle-menu.png" width="235" alt="The plus menu has Record video in TimeHuddle and Dock capture ribbon" />
+<img src="images/pulse-embed/huddle-ribbon.png" width="235" alt="The video camera and red Pulse logo together on the ribbon, with To and Ticket on one line below the message" />
+<img src="images/pulse-embed/huddle-menu.png" width="235" alt="The plus menu offers Record video in TimeHuddle, Post a video with Pulse and Dock capture ribbon" />
 
 This example uses the real PulseKit 0.1.0 plugin on an iPhone 15 Pro simulator running
 iOS 17.5. The recorder names the new standup. Importing a ten-second MP4 from Photos
@@ -552,11 +553,12 @@ and choosing **Export → Send** produced one playable post in that standup.
 <img src="images/pulse-embed/huddle-post.png" width="210" alt="One video in the new standup above the ribbon and Pulse app shortcut" />
 <img src="images/pulse-embed/huddle-playback.png" width="210" alt="Video playing three seconds into the ten-second post" />
 
-The shared [capture ribbon API](https://github.com/mieweb/ui/blob/e539e6b24c56671d21d545c874cbb4098cfc61d4/README.md#put-record-video-on-a-capture-ribbon)
-supplies the action. `useHuddlePulseCapture` passes it through
+The shared [capture ribbon API](https://github.com/mieweb/ui/blob/707db5259a1e87a8a326c502588e211c5c05fe0a/README.md#put-record-video-on-a-capture-ribbon)
+supplies both actions. `useHuddlePulseCapture` passes them through
 `composerProps.captureRibbon.extraCaptures`. TimeHuddle owns the selected conversation,
 permission prompt, PulseKit session and delivery. Changing conversations or losing write
-access dismisses a pending prompt. The separate Pulse app shortcut uses `leadingSlot`.
+access dismisses a pending prompt. The app link and QR code stay with the conversation
+when the writer docks or undocks the ribbon.
 Tap the camera, then **Not now**. Undock and re-dock the ribbon. Check that a tooltip
 never covers the prompt or stays over the composer after returning from the recorder.
 
