@@ -185,7 +185,7 @@ export const BottomNav: React.FC = () => {
   return (
     <MotionConfig transition={{ type: 'spring', damping: 26, stiffness: 300 }}>
       <nav
-        className="bottom-nav fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-neutral-200 bg-white px-2 dark:border-neutral-800 dark:bg-neutral-900 md:hidden"
+        className="bottom-nav fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900 md:hidden"
         aria-label="Bottom navigation"
       >
         {/* The FAB and tab buttons stay raw: `Button` wraps its children in a
@@ -303,7 +303,7 @@ export const BottomNav: React.FC = () => {
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
               transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-              className="absolute inset-x-0 bottom-0 flex max-h-[88vh] flex-col rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-xl dark:bg-neutral-900"
+              className="more-sheet absolute inset-x-0 bottom-0 flex max-h-[88vh] flex-col rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-xl dark:bg-neutral-900"
             >
               <div className="flex shrink-0 items-center gap-2 border-b border-neutral-100 px-5 py-4 dark:border-neutral-800">
                 {moreSection !== 'root' && (

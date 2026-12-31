@@ -88,13 +88,14 @@ export const UserDropdown: React.FC = () => {
         trigger={
           <button
             type="button"
-            className="flex items-center gap-2 rounded-full px-1 py-0.5 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="account-menu-trigger flex items-center gap-2 rounded-full px-1 py-0.5 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
             aria-label="Account menu"
           >
             <UserAvatar name={displayName} size="sm" src={user?.image} />
           </button>
         }
         placement="bottom-end"
+        className="account-menu"
         width={224}
       >
         {/* User info */}
