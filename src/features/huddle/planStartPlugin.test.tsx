@@ -46,6 +46,13 @@ describe('direct GitHub links in chat (#1013)', () => {
     expect(chip.getAttribute('href')).toBe(pr);
   });
 
+  it('preserves the Markdown title when the link text is the GitHub URL', () => {
+    renderPost('post', {}, `[${pr}](${pr} "Review after CI")`);
+    const chip = screen.getByRole('link', { name: 'TH PR 1000' });
+    expect(chip.getAttribute('title')).toBe('Review after CI');
+    expect(chip.getAttribute('href')).toBe(pr);
+  });
+
   it('keeps the original destination, punctuation and prose without adding a timer', () => {
     const url = `${pr}/files?diff=split#discussion_r123`;
     renderPost('plan-post', {}, `Review ${url}, then merge.`);

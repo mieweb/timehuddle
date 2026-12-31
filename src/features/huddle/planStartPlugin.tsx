@@ -123,7 +123,7 @@ export function withPlanStart(plugin: SuperChatRenderPlugin): SuperChatRenderPlu
           kind="ticket"
           variant="default"
           label={ticketChipLabel(github.ref, github)}
-          title={href}
+          title={typeof props.title === 'string' ? props.title : href}
           target="_blank"
           rel="noopener noreferrer"
         />
