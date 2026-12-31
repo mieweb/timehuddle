@@ -82,6 +82,7 @@ import {
   topicIdOfThread,
   topicTitle,
   withClockVideoProgress,
+  withRefreshedTickets,
   withTodayConversation,
   withTopicConversations,
 } from '../features/huddle/superChatFeed';
@@ -596,7 +597,8 @@ export default function Huddle() {
         });
       }
       const currentPost = byId.get(id)!;
-      const merged = withClockVideoProgress(currentPost, restPost);
+      const withTickets = withRefreshedTickets(currentPost, restPost);
+      const merged = withClockVideoProgress(withTickets, restPost);
       if (merged !== currentPost) byId.set(id, merged);
       // Linking or stopping a timer doesn't touch its post either, and may come
       // on top of any merge above: fill a missing timer, and keep the stint's
@@ -980,6 +982,11 @@ export default function Huddle() {
   const planStart = useMemo<PlanStart>(() => {
     const sessionId = activeClockEvent && !activeClockEvent.endTime ? activeClockEvent.id : null;
     return {
+      ticketChips: new Map(
+        activePosts.flatMap((post) =>
+          post.ticketChips?.length ? [[post.id, post.ticketChips] as const] : [],
+        ),
+      ),
       postIds: new Set(
         sessionId && user
           ? activePosts

@@ -9,22 +9,22 @@
  *      Pulse video), so the manual refresh is the reliable update path.
  *
  * Pull-to-refresh only activates on touch-capable devices, so this suite uses
- * a `hasTouch` context and dispatches a real touch drag over the feed via CDP.
+ * a `hasTouch` context and dispatches a synthetic drag over the feed.
  */
 import { test, expect, type Page, type BrowserContext } from '@playwright/test';
 import { TEST_USERS, loginAs } from '../fixtures/users';
 import { selectSharedTestTeam } from '../fixtures/team';
-import { openPostInInbox, postFromHuddle } from '../huddle/helpers';
+import { getUserIdByEmail, inboxMessage, openPostInInbox, postFromHuddle } from '../huddle/helpers';
+import { seedTicketChipPlan } from '../huddle/ticket-chip-fixture';
 
 test.describe('Huddle Feed Refresh', () => {
   let context: BrowserContext;
   let page: Page;
+  let teamId: string;
 
   /**
    * Fire pull-to-refresh by dispatching a synthetic touch drag directly on the
-   * PullToRefresh container. Dispatching real DOM TouchEvents on the element
-   * that owns the listeners is far more reliable than CDP coordinate hit-tests
-   * (the sticky header sits outside the gesture container).
+   * PullToRefresh container to avoid hitting the sticky header instead.
    */
   async function pullToRefresh(p: Page): Promise<void> {
     await p.evaluate(() => {
@@ -37,19 +37,12 @@ test.describe('Huddle Feed Refresh', () => {
       const x = rect.left + rect.width / 2;
       const y0 = rect.top + 5;
 
-      const event = (type: string, clientY: number): TouchEvent => {
-        const touch = new Touch({
-          identifier: 0,
-          target: el,
-          clientX: x,
-          clientY,
-          pageX: x,
-          pageY: clientY,
-        });
+      // WebKit doesn't expose a usable Touch constructor. Supply the touch
+      // lists on an ordinary DOM event so both engines exercise the same drag.
+      const event = (type: string, clientY: number) => {
+        const touch = { identifier: 0, target: el, clientX: x, clientY, pageX: x, pageY: clientY };
         const ended = type === 'touchend';
-        return new TouchEvent(type, {
-          cancelable: true,
-          bubbles: true,
+        return Object.assign(new Event(type, { cancelable: true, bubbles: true }), {
           touches: ended ? [] : [touch],
           targetTouches: ended ? [] : [touch],
           changedTouches: [touch],
@@ -69,7 +62,7 @@ test.describe('Huddle Feed Refresh', () => {
     page = await context.newPage();
 
     await loginAs(page, TEST_USERS.admin1);
-    await selectSharedTestTeam(page);
+    teamId = await selectSharedTestTeam(page);
     await page.goto('/app/huddle');
     await page.waitForLoadState('networkidle');
   });
@@ -84,6 +77,33 @@ test.describe('Huddle Feed Refresh', () => {
 
     // The new post appears without a manual reload (post → refreshFeed).
     await openPostInInbox(page, uniqueText);
+  });
+
+  test('pull-to-refresh updates relinked and deleted ticket chips on an unchanged post', async () => {
+    const { postId, heading, rows, cleanup } = await seedTicketChipPlan({
+      teamId,
+      userId: await getUserIdByEmail(TEST_USERS.member1.email),
+      heading: `Refresh plan ${Date.now()}`,
+    });
+    try {
+      await page.goto(`/app/huddle?post=${postId}`);
+      const chips = inboxMessage(page, heading).locator('[data-reference-kind="ticket"]');
+      await expect(chips.nth(2)).toHaveText('TH #998');
+      await expect(chips.nth(3)).toHaveText('widget #42');
+      await expect(chips.nth(4)).toHaveText('widget PR 43');
+
+      // Only the tickets change, so the live post still has its original timestamp.
+      await rows[2].update({ status: 'deleted' });
+      await rows[3].update({ github: 'https://github.com/example/widget/pull/42' });
+      await rows[4].update({ github: 'https://github.com/example/other/issues/99' });
+      await pullToRefresh(page);
+
+      await expect(chips.nth(2)).toHaveText('timehuddle-998');
+      await expect(chips.nth(3)).toHaveText('widget PR 42');
+      await expect(chips.nth(4)).toHaveText('widget-43');
+    } finally {
+      await cleanup();
+    }
   });
 
   test('pull-to-refresh re-fetches the feed over REST', async () => {

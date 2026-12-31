@@ -1,4 +1,5 @@
 import { Meteor } from 'meteor/meteor';
+import { ticketIdsInText } from '@timehuddle/plan-items';
 import { rawDb, isValidId } from './collections';
 import { requireIdentity } from './auth-bridge';
 import { requireProfileAccess } from './profile-access';
@@ -6,7 +7,7 @@ import { resolveSince } from './huddle-window-core';
 import { priorSeconds } from './timer-updates-core';
 import { optionalRedmineBaseUrl } from './redmine-client';
 import { hostOf, ticketIdsForTeams } from './ticket-ids';
-import { huddleTicketLabel, ticketName } from './ticket-label';
+import { huddleTicketChip, ticketName } from './ticket-label';
 import {
   discardMedia,
   discardUnusedMedia,
@@ -158,14 +159,36 @@ async function requireTeamTickets(ticketIds, teamId) {
 }
 
 /**
- * `{ id, title, label }` for each of a post's tickets, given a lookup from
- * `fetchPostTickets`. A deleted ticket has no title. `label` is how the feed
- * names it (ticket-label.js, #788): `TH-7: Fix login`, or `RMX-656` alone.
+ * Timer and check-off updates link tickets in Markdown without attaching
+ * them. Resolve both in one batch, but don't turn a link into an attachment
+ * (that would change threading). Never resolve another team's ticket from
+ * a pasted link, even in a feed with posts from multiple teams.
  */
-function toPostTickets(post, ticketsById) {
-  return (post.ticketIds ?? []).map((id) => {
-    const found = ticketsById.get(String(id));
-    return { id, title: found?.title ?? null, label: found?.label ?? null };
+async function attachPostTickets(posts) {
+  const ids = posts.map((post) => {
+    const text = post.content?.text;
+    const linked =
+      typeof text === 'string' && text.includes('/app/tickets/')
+        ? ticketIdsInText(text).filter(isValidId)
+        : [];
+    return [...new Set([...(post.ticketIds ?? []).map(String), ...linked])];
+  });
+  // A ticket can change without editing its post. Date the lookup before
+  // awaiting it so a slow response doesn't appear newer than a later read.
+  const ticketsReadAt = Date.now();
+  const byId = await fetchPostTickets([...new Set(ids.flat())]);
+  posts.forEach((post, i) => {
+    const find = (id) => {
+      const ticket = byId.get(String(id));
+      return ticket?.teamId === String(post.teamId) ? ticket : undefined;
+    };
+    post.tickets = (post.ticketIds ?? []).map((id) => {
+      const found = find(id);
+      return { id, title: found?.title ?? null, label: found?.label ?? null };
+    });
+    post.ticketChips = ids[i].flatMap((id) => find(id)?.chip ?? []);
+    // A lookup that found only deleted tickets is still authoritative.
+    if (ids[i].length) post.ticketsReadAt = ticketsReadAt;
   });
 }
 
@@ -174,7 +197,7 @@ async function fetchPostTickets(ticketIds) {
   const tickets = await rawDb()
     .collection('tickets')
     .find(
-      { _id: { $in: ticketIds.map(toId) } },
+      { _id: { $in: ticketIds.map(toId) }, status: { $ne: 'deleted' } },
       { projection: { teamId: 1, title: 1, number: 1, github: 1, linkIsIssue: 1, linkedIssue: 1 } },
     )
     .toArray();
@@ -184,13 +207,14 @@ async function fetchPostTickets(ticketIds) {
   );
   const redmineHost = hostOf(optionalRedmineBaseUrl());
   return new Map(
-    tickets.map((t) => [
-      String(t._id),
-      {
-        title: t.title,
-        label: ticketName(huddleTicketLabel(t, idsByTeam.get(String(t.teamId)), redmineHost)),
-      },
-    ]),
+    tickets.map((ticket) => {
+      const id = String(ticket._id);
+      const teamId = String(ticket.teamId);
+      const chip = huddleTicketChip(ticket, idsByTeam.get(teamId), redmineHost);
+      const title = ticket.title;
+      const label = ticketName({ ref: chip.ref, title });
+      return [id, { teamId, title, label, chip: { id, ...chip } }];
+    }),
   );
 }
 
@@ -306,8 +330,7 @@ async function enrichPost(post) {
   // call sites; single-post call sites fall back to their own lookups.
   const { userName, userInitials } = post.authorInfo ?? (await getUserInfo(post.userId));
 
-  const tickets =
-    post.tickets ?? toPostTickets(post, await fetchPostTickets(post.ticketIds ?? []));
+  if (!post.tickets) await attachPostTickets([post]);
 
   const id = post._id?.toHexString ? post._id.toHexString() : String(post._id);
 
@@ -340,7 +363,9 @@ async function enrichPost(post) {
     userName,
     userInitials,
     content: post.content ?? { text: '', mentions: [] },
-    tickets,
+    tickets: post.tickets,
+    ticketChips: post.ticketChips,
+    ticketsReadAt: post.ticketsReadAt,
     attachments: (post.attachments ?? []).map((att) => ({
       ...att,
       // Its name, and who may rename it: the video's owner, not necessarily
@@ -556,21 +581,19 @@ async function videoFactsFor(videoIds) {
 async function attachEnrichment(posts) {
   if (!posts.length) return posts;
   const userIds = [...new Set(posts.map((p) => String(p.userId)))];
-  const ticketIds = [...new Set(posts.flatMap((p) => (p.ticketIds ?? []).map(String)))];
-  const [users, ticketsById, videoNames] = await Promise.all([
+  const [users, videoNames] = await Promise.all([
     rawDb()
       .collection('users')
       .find({ _id: { $in: userIds } }, { projection: { 'profile.name': 1 } })
       .toArray(),
-    fetchPostTickets(ticketIds),
     videoFactsFor(posts.flatMap(postVideoIds)),
+    attachPostTickets(posts),
     attachSessions(posts),
     attachTimers(posts),
   ]);
   const usersById = new Map(users.map((u) => [String(u._id), u]));
   for (const post of posts) {
     post.authorInfo = toUserInfo(usersById.get(String(post.userId)));
-    post.tickets = toPostTickets(post, ticketsById);
     post.videoNames = videoNames;
   }
   return posts;
@@ -1679,7 +1702,12 @@ Meteor.methods({
       { teamId, userId, clockEventId, status: { $ne: 'draft' }, ...SESSION_POST_FILTER },
       { sort: SESSION_POST_SORT }
     );
-    return { post: post ? await enrichPost(post) : null };
+    if (!post) return { post: null };
+    // An author can revisit a past session even after leaving the team.
+    // In that case don't resolve current ticket details from the old post.
+    const team = await getTeam(teamId);
+    if (!team?.members?.includes(userId) && !team?.admins?.includes(userId)) post.tickets = [];
+    return { post: await enrichPost(post) };
   },
 
   async 'huddle.deletePost'({ postId }) {

@@ -62,8 +62,8 @@ export function withWorkingTimer(plugin: SuperChatRenderPlugin): SuperChatRender
     const priorMs = (timer.priorSeconds ?? 0) * 1000;
     const title = textOf(props.node as HastNode | undefined);
     return (
-      <span className="working-on-ticket inline-flex max-w-full flex-wrap items-center gap-1 align-middle">
-        <span className="flex min-w-0">{link}</span>
+      <span className="working-on-ticket">
+        {link}{' '}
         <TimePill
           runningSince={running ? timer.startTime - priorMs : null}
           seconds={

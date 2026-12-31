@@ -3,7 +3,7 @@
  * and on a post's tickets (#788): by the ID it leads with in the Tickets table
  * (#689) and its title. Pure: no Meteor, no database.
  */
-import { outsideIdOf } from '@timehuddle/ticket-sources';
+import { github, matchIssueUrl, outsideIdOf, redmine, showId } from '@timehuddle/ticket-sources';
 
 /** The ticket's own page in the app, where a reader with access sees the rest. */
 export function ticketPath(source, ticketId) {
@@ -42,15 +42,42 @@ function carriedRef(linkedIssue, sourcePrefixes, redmineHost) {
  * @param {string | null} redmineHost the deployment's own Redmine host
  * @returns {{ ref: string, title: string | null, path: string }}
  */
-export function huddleTicketLabel(ticket, { ticketPrefix, sourcePrefixes }, redmineHost) {
+export function huddleTicketLabel(ticket, ids, redmineHost) {
   const id = String(ticket._id);
-  const own = huddleTicketRef(id, ticket.number, ticketPrefix);
-  const link = ticket.linkIsIssue === false ? null : ticket.github;
-  const ref =
-    carriedRef(ticket.linkedIssue, sourcePrefixes, redmineHost) ??
-    outsideIdOf(link, sourcePrefixes) ??
-    own;
+  const { ref } = huddleTicketChip(ticket, ids, redmineHost);
   return { ref, title: ticket.title ?? null, path: ticketPath('huddle', id) };
+}
+
+// GitHub's IDs only include the repository name. Scope short codes to the
+// owner as well so another owner's repository doesn't inherit the alias.
+const REPO_CODES = new Map([['mieweb/timehuddle', 'TH']]);
+
+/**
+ * Keep the original ref for stored Markdown and search. Only the chip needs
+ * to know which kind of record it names. The saved GitHub web URL distinguishes
+ * issues and PRs without a network lookup or exposing the URL in the feed.
+ */
+export function huddleTicketChip(ticket, { ticketPrefix, sourcePrefixes }, redmineHost) {
+  const link = ticket.linkIsIssue === false ? null : ticket.github;
+  const carried = carriedRef(ticket.linkedIssue, sourcePrefixes, redmineHost);
+  const item = carried ? null : matchIssueUrl(github, link);
+  if (item?.container) {
+    const code = REPO_CODES.get(item.container.toLowerCase()) ?? item.container.split('/')[1];
+    const kind = new URL(link).pathname.split('/')[3] === 'pull' ? 'pr' : 'issue';
+    return { ref: showId(github, item), kind, code, key: item.key };
+  }
+  const outside = carried ?? outsideIdOf(link, sourcePrefixes);
+  if (outside) {
+    // A registered issue server supplies the organization's own short code.
+    const [code, key] = outside.split('-');
+    return { ref: outside, kind: 'issue', code, key };
+  }
+  const ref = huddleTicketRef(String(ticket._id), ticket.number, ticketPrefix);
+  if (ticket.linkedIssue?.id) {
+    // An unregistered Redmine server has no prefix. Its ticket is still external.
+    return { ref, kind: 'issue', code: redmine.label, key: ticket.linkedIssue.id };
+  }
+  return { ref, kind: 'internal' };
 }
 
 /**

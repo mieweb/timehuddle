@@ -14,6 +14,7 @@ import {
   postRevisions,
   keptAttachments,
   withClockVideoProgress,
+  withRefreshedTickets,
   withTodayConversation,
   conversationThreadId,
   toConversationTopics,
@@ -65,6 +66,48 @@ function makePost(overrides: Partial<HuddlePost> & { id: string }): HuddlePost {
 const VIEWER_MEMBER = { userId: 'user-aisha', isAdmin: false };
 const VIEWER_OTHER_MEMBER = { userId: 'user-priya', isAdmin: false };
 const VIEWER_ADMIN = { userId: 'user-priya', isAdmin: true };
+
+describe('withRefreshedTickets', () => {
+  const live = makePost({
+    id: 'plan',
+    likes: ['user-priya'],
+    tickets: [{ id: 't1', title: 'Fix login', label: 'TH-7: Fix login' }],
+    ticketChips: [{ id: 't1', ref: 'TH-7', kind: 'internal' }],
+    ticketsReadAt: 10,
+  });
+
+  it('takes refreshed labels and chips together while preserving live post state', () => {
+    const refreshed = makePost({
+      id: live.id,
+      tickets: [{ id: 't1', title: 'Fix login', label: 'widget-42: Fix login' }],
+      ticketChips: [{ id: 't1', ref: 'widget-42', kind: 'pr', code: 'widget', key: '42' }],
+      ticketsReadAt: 20,
+    });
+    const merged = withRefreshedTickets(live, refreshed);
+    expect(merged).toEqual({ ...refreshed, likes: live.likes });
+    expect(withRefreshedTickets(merged, live)).toBe(merged);
+    expect(withRefreshedTickets(merged, refreshed)).toBe(merged);
+  });
+
+  it('clears the last deleted chip and keeps an older response from reviving it', () => {
+    const deleted = { id: 't1', title: null, label: null };
+    const snapshot = makePost({
+      id: live.id,
+      tickets: [deleted],
+      ticketChips: [],
+      ticketsReadAt: 20,
+    });
+    const merged = withRefreshedTickets(live, snapshot);
+    expect(merged.ticketChips).toEqual([]);
+    expect(merged.tickets).toEqual([deleted]);
+    expect(withRefreshedTickets(merged, live)).toBe(merged);
+  });
+
+  it('never applies ticket data to another edit, even if the lookup started later', () => {
+    const edited = makePost({ id: live.id, updatedAt: new Date(NOW).toISOString() });
+    expect(withRefreshedTickets(edited, live)).toBe(edited);
+  });
+});
 
 describe('postsToConversations', () => {
   describe('grouping', () => {
