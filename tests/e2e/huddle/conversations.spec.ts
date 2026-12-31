@@ -226,9 +226,16 @@ test.describe('Huddle conversation topics', () => {
     await expect(destination).toContainText('Wed, Jan 7');
     await attachment.click();
 
-    await input.blur();
+    // When the capture tools live in +, that menu is the only way to stop
+    // a recording. It must still open from the collapsed row.
+    const undock = page.getByRole('button', { name: 'Undock capture ribbon' });
+    if (await undock.isVisible()) await undock.click();
+    await messages.focus();
     await messages.evaluate((el) => el.scrollTo(0, 0));
     await expect(destination).toBeHidden();
+    await page.getByRole('button', { name: 'Add to message' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Dock capture ribbon' })).toBeVisible();
+    await page.keyboard.press('Escape');
     await jump.click();
     await expect(destination).toBeVisible();
     await expect.poll(gap).toBeLessThan(2);

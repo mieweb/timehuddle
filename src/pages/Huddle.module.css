@@ -13,12 +13,19 @@
   overflow-wrap: anywhere;
 }
 
-/* SuperChat's responsive layout keeps the draft to one line. While reading,
-   leave that field as the way back in. Hide Send together with its destination
-   and keep the controls and upload previews mounted for when focus returns. */
-.compactComposer :global([data-slot='chat-composer-grid']) > :has([data-mieweb-chat-input]) ~ *,
+/* Keep the undocked + beside the one-line draft. Its menu holds Stop for
+   recordings even when focus has moved back to the thread. Hide Send and
+   the destination together, keeping uploads mounted until focus returns. */
+.compactComposer
+  :global([data-slot='chat-composer-grid'])
+  > :has([data-mieweb-chat-input])
+  ~ :not(:has([data-slot='chat-composer-add-button'])),
+.inbox .compactComposer :global([data-slot='chat-composer-leading-slot']),
 .compactComposer :global([data-slot='chat-composer-attachments']),
-.compactComposer :global([data-slot='chat-composer-capture-ribbon']) {
+.compactComposer
+  :global([data-slot='chat-composer-capture-ribbon']):not(
+    :has([data-capture-action][aria-pressed='true'])
+  ) {
   display: none;
 }
 
