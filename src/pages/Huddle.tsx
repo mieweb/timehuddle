@@ -104,8 +104,6 @@ import {
 import type { MediaItem } from '../features/huddle/types';
 import { ScheduleDialog, ScheduledPostsButton } from '../features/huddle/ScheduleSend';
 import { SCHEDULE_TEXT, type PostSchedule } from '../features/huddle/postSchedule';
-import { PulseButton } from '../features/pulse-upload/PulseButton';
-import { UnsentHereLink } from '../features/pulse-embed/PulseRecordButton';
 import { pulseArtifactId, videoLabel } from '../features/pulse-upload/artifact';
 import { PulseVideoPlayer, VIDEO_CARD_SIZE } from '../features/pulse-upload/PulseVideoPlayer';
 import { renderSuperChatMedia } from '../features/pulse-upload/VideoFeedView';
@@ -1403,9 +1401,14 @@ export default function Huddle() {
       }
     : null;
   const pulseCapture = useHuddlePulseCapture(
-    pulseDisabled || !onScreen ? null : pulseTarget,
+    noticeOpen ? null : pulseTarget,
     composerDestinationName,
     activeConversationId,
+    {
+      disabled: pulseDisabled || !onScreen || (!topicsReady && !topicsFailed),
+      prepare: pageVisible && conversationShown && topicsReady,
+      onSettled: () => void refreshActiveScope(),
+    },
   );
   // The open thread when it is a workday that no longer takes posts: its header
   // says so. One still inside the window takes posts like any other, so it
@@ -2095,7 +2098,6 @@ export default function Huddle() {
                           className: composerLayout.compact ? styles.compactComposer : undefined,
                           textareaProps: { onFocus: composerLayout.expand },
                           captureRibbon: pulseCapture?.ribbon,
-                          // Pulse sits in this row; say it's another way to post.
                           placeholder: noticeOpen
                             ? NOTICE_TEXT.noReplies
                             : composerLocked
@@ -2131,10 +2133,8 @@ export default function Huddle() {
                               ]
                             : undefined,
                           leadingSlot: noticeOpen ? undefined : (
-                            // ChatComposer's leadingSlot wrapper has no gap of its own, and the
-                            // CSS module lets its two children join the composer's row.
                             <>
-                              <div className="flex min-w-0 flex-wrap items-center gap-1.5 [&>*]:max-w-full">
+                              <ButtonGroup orientation="horizontal" className={styles.postActions}>
                                 {/* Where this post goes (#866); a menu of everywhere it can go. */}
                                 <DestinationPicker
                                   triggerRef={destinationChipRef}
@@ -2167,59 +2167,26 @@ export default function Huddle() {
                                     disabled={composerLocked}
                                   />
                                 )}
-                                <ScheduledPostsButton
-                                  posts={myScheduledPosts}
-                                  onSendNow={async (post) => {
-                                    await huddleApi.sendScheduledNow(post.id);
-                                    await refreshActiveScope();
-                                  }}
-                                  onReschedule={async (post, next) => {
-                                    await huddleApi.reschedulePost(post.id, {
-                                      deliverAt: next.deliverAt.toISOString(),
-                                      postDate: toDateString(next.deliverAt),
-                                    });
-                                    await refreshActiveScope();
-                                  }}
-                                  onDelete={async (post) => {
-                                    await huddleApi.deletePost(post.id);
-                                    await refreshActiveScope();
-                                  }}
-                                />
-                              </div>
-                              {/* The standalone Pulse app stays available beside the composer's +,
-                                  even when the ribbon can open the in-app recorder. */}
-                              {pulseTarget && (
-                                <div
-                                  className={`huddle-composer-pulse flex items-center gap-1.5 ${styles.pulseGroup}`}
-                                >
-                                  <span
-                                    className={`huddle-composer-or px-1 text-sm text-muted-foreground ${styles.pulseOr}`}
-                                    aria-hidden="true"
-                                  >
-                                    /
-                                  </span>
-                                  <PulseButton
-                                    destination={{ kind: 'huddle', ...pulseTarget }}
-                                    ariaLabel="Post a video with Pulse"
-                                    disabled={pulseDisabled || (!topicsReady && !topicsFailed)}
-                                    prepare={
-                                      onScreen &&
-                                      pageVisible &&
-                                      conversationShown &&
-                                      topicsReady &&
-                                      !pulseDisabled
-                                    }
-                                    onSettled={() => void refreshActiveScope()}
-                                  />
-                                  {pulseCapture && (
-                                    <UnsentHereLink
-                                      key={pulseCapture.contextKey}
-                                      contextKey={pulseCapture.contextKey}
-                                    />
-                                  )}
-                                  {pulseCapture?.prompt}
-                                </div>
-                              )}
+                              </ButtonGroup>
+                              <ScheduledPostsButton
+                                posts={myScheduledPosts}
+                                onSendNow={async (post) => {
+                                  await huddleApi.sendScheduledNow(post.id);
+                                  await refreshActiveScope();
+                                }}
+                                onReschedule={async (post, next) => {
+                                  await huddleApi.reschedulePost(post.id, {
+                                    deliverAt: next.deliverAt.toISOString(),
+                                    postDate: toDateString(next.deliverAt),
+                                  });
+                                  await refreshActiveScope();
+                                }}
+                                onDelete={async (post) => {
+                                  await huddleApi.deletePost(post.id);
+                                  await refreshActiveScope();
+                                }}
+                              />
+                              {pulseCapture?.feedback}
                             </>
                           ),
                         }}

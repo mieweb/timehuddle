@@ -29,40 +29,29 @@
   display: none;
 }
 
-/* ChatComposer draws its own + after the leadingSlot, and the slot is one
-   wrapper; let the slot's children join the row so Pulse (behind its "/")
-   can sit to the right of the +. Visual order only: in the DOM, and so for
-   the keyboard, Pulse still comes before the +. */
-.inbox :global([data-slot='chat-composer-leading-slot']) {
-  display: contents;
-}
-.pulseGroup {
-  order: 1;
-}
-
-/* Docking the capture tools can remove the +. The separator belongs to
-   the pair of actions, so never leave it beside Pulse alone. */
+/* When the ribbon is undocked, reserve room for + on the same row.
+   Scheduled posts and upload feedback can wrap inside the slot. */
 .inbox
-  :global([data-slot='chat-composer-card']):not(:has([data-slot='chat-composer-add-button']))
-  .pulseOr {
-  display: none;
+  :global([data-slot='chat-composer-grid'])
+  > :has(> [data-slot='chat-composer-leading-slot']) {
+  flex-wrap: nowrap;
+}
+.inbox :global([data-slot='chat-composer-leading-slot']) {
+  gap: 0.375rem;
 }
 
-/* A narrow message box (a tablet, beside the sidebar and the list of days)
-   has ~200px for "Ticket + / Pulse", which needs ~225px. Dropping the "/" and
-   trimming the Pulse chip's sides keeps "Ticket + Pulse" on one line; anything
-   narrower wraps Pulse onto its own line, never "/ Pulse". Sized against the
-   box itself, not the window, since the columns beside it decide its width. */
-.inbox :global([data-slot='chat-composer-card']) {
-  container-type: inline-size;
+/* Give the destination whatever is left after Ticket and Send. The picker
+   keeps the full destination as its accessible name and in its menu. */
+.postActions {
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.375rem;
 }
-@container (max-width: 270px) {
-  .pulseOr {
-    display: none;
-  }
-  .pulseGroup :global([data-slot='button']) {
-    padding-inline: 0.5rem;
-  }
+.postActions > :first-child {
+  min-width: 0;
+}
+.postActions > :not(:first-child) {
+  flex-shrink: 0;
 }
 
 /* Use the list marker gutter for the checkbox. Links and prose must share

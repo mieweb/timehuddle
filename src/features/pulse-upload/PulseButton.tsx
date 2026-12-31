@@ -76,39 +76,11 @@ export const PulseChip: React.FC<PulseChipProps> = ({
   compact,
   onFiles,
 }) => {
-  const { reserving, error, status, modalOpen, destination, progress, processing } = pulse;
+  const { reserving, error, status, modalOpen } = pulse;
   const fileInput = useRef<HTMLInputElement>(null);
   // The logo alone: its name, and anything it has to say, are in its tooltip.
   const iconOnly = compact === 'always' && !main;
-  const sending = progress !== null || processing;
-  // A file on its way: said beside the chips, or (card) on the Upload button.
-  const inFlight =
-    progress !== null
-      ? `${card ? 'Uploading' : 'Uploading…'} ${Math.round(progress * 100)}%`
-      : processing
-        ? card
-          ? 'Processing…'
-          : 'Processing your video…'
-        : '';
-  // Beside the chip, the same words the window uses — for when it's closed,
-  // and in the TimeHuddle app, which opens Pulse without one. A landed video
-  // says nothing here — unless a step after delivery failed (the plan posted
-  // but the clock-in didn't), which the note then says.
-  const note = inFlight
-    ? card
-      ? ''
-      : inFlight
-    : modalOpen
-      ? ''
-      : status?.state === 'kept'
-        ? keptMessage(status.reason)
-        : status?.state === 'expired'
-          ? EXPIRED_MESSAGE
-          : status?.state === 'done'
-            ? followUpNote(destination, status.note)
-            : '';
-  const announced =
-    (card && inFlight) || (!modalOpen && status?.state === 'done' ? landedLabel(destination) : '');
+  const { sending, inFlight, note } = uploadMessages(pulse, card);
   const shared = {
     onClick: () => void pulse.start(),
     disabled: disabled || reserving || sending,
@@ -211,6 +183,62 @@ export const PulseChip: React.FC<PulseChipProps> = ({
   ) : (
     pulseControl
   );
+  const feedback = <PulseUploadFeedback pulse={pulse} card={card} iconOnly={iconOnly} />;
+  return card ? (
+    <>
+      {feedback}
+      {chips}
+    </>
+  ) : (
+    <>
+      {chips}
+      {feedback}
+    </>
+  );
+};
+
+function uploadMessages(pulse: PulseUpload, card = false) {
+  const { status, modalOpen, destination, progress, processing } = pulse;
+  const sending = progress !== null || processing;
+  // A file on its way: said beside the chips, or (card) on the Upload button.
+  const inFlight =
+    progress !== null
+      ? `${card ? 'Uploading' : 'Uploading…'} ${Math.round(progress * 100)}%`
+      : processing
+        ? card
+          ? 'Processing…'
+          : 'Processing your video…'
+        : '';
+  // Beside the chip, the same words the window uses — for when it's closed,
+  // and in the TimeHuddle app, which opens Pulse without one. A landed video
+  // says nothing here — unless a step after delivery failed (the plan posted
+  // but the clock-in didn't), which the note then says.
+  const note = inFlight
+    ? card
+      ? ''
+      : inFlight
+    : modalOpen
+      ? ''
+      : status?.state === 'kept'
+        ? keptMessage(status.reason)
+        : status?.state === 'expired'
+          ? EXPIRED_MESSAGE
+          : status?.state === 'done'
+            ? followUpNote(destination, status.note)
+            : '';
+  const announced =
+    (card && inFlight) || (!modalOpen && status?.state === 'done' ? landedLabel(destination) : '');
+  return { sending, inFlight, note, announced };
+}
+
+/** Keep status and errors mounted even when the trigger moves between ribbon and menu. */
+export function PulseUploadFeedback({
+  pulse,
+  card,
+  iconOnly,
+}: Pick<PulseChipProps, 'pulse' | 'card'> & { iconOnly?: boolean }) {
+  const { status, error } = pulse;
+  const { sending, note, announced } = uploadMessages(pulse, card);
   const errorText = error && (
     <Text
       as="span"
@@ -242,21 +270,13 @@ export const PulseChip: React.FC<PulseChipProps> = ({
       {note || announced}
     </Text>
   );
-  // Card: messages come first, so they sit to the left of the buttons.
-  return card ? (
+  return (
     <>
-      {errorText}
-      {statusText}
-      {chips}
-    </>
-  ) : (
-    <>
-      {chips}
       {errorText}
       {statusText}
     </>
   );
-};
+}
 
 interface PulseButtonProps {
   destination: PulseDestination;
