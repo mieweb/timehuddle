@@ -24,6 +24,12 @@ html[data-theme='dark'] {
   padding-top: max(env(safe-area-inset-top), 0px);
 }
 
+/* The avatar sits one header gutter inside the safe edge. Leave the same
+   gutter on the opposite side when the menu needs to shrink. */
+.account-menu {
+  width: min(224px, 100% - 2rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+}
+
 /* Turning between landscape orientations can move the avatar without a resize.
    Follow it even while the portaled menu is open. Only override Dropdown's
    inline horizontal position where the browser can anchor it to the button. */

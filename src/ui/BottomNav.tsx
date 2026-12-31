@@ -91,13 +91,7 @@ interface MoreItem {
   badge?: number;
 }
 
-const MORE_ITEMS: MoreItem[] = [
-  { icon: UsersIcon, label: 'Teams', href: '/app/teams' },
-  { icon: PersonIcon, label: 'People', href: '/app/organization' },
-  { icon: BriefcaseIcon, label: 'Enterprise', href: '/app/enterprise' },
-  { icon: CircleUserIcon, label: 'Profile', href: settingsPath('profile') },
-  { icon: SettingsIcon, label: 'Settings', href: '/app/settings' },
-];
+const ABOUT_PATH = '/app/about';
 
 /** Sub-sections of the More sheet — the account menu's Admin/Developers/Help
  *  groups (./accountMenu), which drill down into a row list instead of
@@ -124,13 +118,25 @@ export const BottomNav: React.FC = () => {
   const { user } = useSession();
   const accountSections = useAccountMenuSections();
   const media = useMediaNav();
-  // Media leads the sheet while it shows.
-  const moreItems: MoreItem[] = media.visible
-    ? [
-        { icon: Film, label: MEDIA_TEXT.title, href: MEDIA_PATH, badge: media.attention },
-        ...MORE_ITEMS,
-      ]
-    : MORE_ITEMS;
+  const moreItems: MoreItem[] = [
+    { icon: UsersIcon, label: 'Teams', href: '/app/teams' },
+    { icon: PersonIcon, label: 'People', href: '/app/organization' },
+    { icon: BriefcaseIcon, label: 'Enterprise', href: '/app/enterprise' },
+    {
+      icon: CircleUserIcon,
+      label: 'Profile',
+      href: user?.username ? `/app/profile/${user.username}` : settingsPath('profile'),
+    },
+    { icon: SettingsIcon, label: 'Settings', href: '/app/settings' },
+  ];
+  if (media.visible) {
+    moreItems.unshift({
+      icon: Film,
+      label: MEDIA_TEXT.title,
+      href: MEDIA_PATH,
+      badge: media.attention,
+    });
+  }
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreSection, setMoreSection] = useState<MoreSection>('root');
   const moreButtonRef = React.useRef<HTMLButtonElement>(null);
@@ -192,10 +198,6 @@ export const BottomNav: React.FC = () => {
     closeMore();
     navigate(href);
   };
-  const goToProfile = () => {
-    closeMore();
-    navigate(user?.username ? `/app/profile/${user.username}` : settingsPath('profile'));
-  };
 
   const activeSection = accountSections.find((section) => section.id === moreSection);
 
@@ -222,7 +224,8 @@ export const BottomNav: React.FC = () => {
         {TABS.map((tab) => {
           // More has no route of its own. An empty href would match every page.
           const isActive = tab.isMore
-            ? moreItems.some((item) => isActivePath(pathname, item.href))
+            ? isActivePath(pathname, ABOUT_PATH) ||
+              moreItems.some((item) => isActivePath(pathname, item.href))
             : isActivePath(pathname, tab.href) ||
               (tab.href === '/app/dashboard' && pathname === '/app');
 
@@ -369,9 +372,7 @@ export const BottomNav: React.FC = () => {
                       <button
                         key={item.label}
                         type="button"
-                        onClick={
-                          item.label === 'Profile' ? goToProfile : () => goToMoreItem(item.href)
-                        }
+                        onClick={() => goToMoreItem(item.href)}
                         aria-label={item.badge ? MEDIA_TEXT.navLabel(item.badge) : undefined}
                         className={`${MORE_TILE_CLASS} relative`}
                       >
@@ -422,7 +423,7 @@ export const BottomNav: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  onClick={() => goToMoreItem('/app/about')}
+                  onClick={() => goToMoreItem(ABOUT_PATH)}
                   aria-label={`About TimeHuddle, version ${APP_VERSION}`}
                   className="more-sheet-version mx-auto mt-4 block rounded px-2 py-1 font-mono text-[10px] text-neutral-400 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-neutral-600"
                 >

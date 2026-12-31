@@ -59,6 +59,32 @@ test.describe('Account menu on a phone-width screen', () => {
     await expect(sheet.getByRole('button', { name: 'Developers' })).toHaveCount(0);
   });
 
+  test('More is the only current tab on Profile and About', async ({ page }) => {
+    await loginAs(page, TEST_USERS.owner1);
+    const nav = page.getByRole('navigation', { name: 'Bottom navigation' });
+    const current = nav.locator('[aria-current="page"]');
+    await expect(current).toHaveAccessibleName('Home');
+
+    const sheet = await openMoreSheet(page);
+    await sheet.getByRole('button', { name: 'Profile' }).click();
+    await expect(page).toHaveURL(/\/app\/profile\/[^/?]+(?:\?|$)/);
+    await expect(current).toHaveAccessibleName('More');
+    await expect(sheet).toBeHidden();
+
+    await openMoreSheet(page);
+    await sheet.getByRole('button', { name: /^About TimeHuddle/ }).click();
+    await expect(page).toHaveURL(/\/app\/about(?:\?|$)/);
+    await expect(current).toHaveAccessibleName('More');
+    await expect(sheet).toBeHidden();
+
+    // Profile falls back to this Settings section when there is no username.
+    await page.goto('/app/settings?section=profile');
+    await expect(current).toHaveAccessibleName('More');
+
+    await nav.getByRole('button', { name: 'Huddle' }).click();
+    await expect(current).toHaveAccessibleName('Huddle');
+  });
+
   test('an org owner reaches Usage in Settings, and the old link goes there', async ({ page }) => {
     await loginAs(page, TEST_USERS.owner1);
     await page.goto('/app/org/usage');

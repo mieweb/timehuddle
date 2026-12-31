@@ -1,6 +1,40 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test as base, type Locator, type Page } from '@playwright/test';
+import { MongoClient } from 'mongodb';
 import { selectSharedTestTeam } from '../fixtures/team';
 import { loginAs, TEST_USERS } from '../fixtures/users';
+
+// Fresh accounts have no unread releases. Give this test a returning user
+// even on retries, then restore the shared seed user's original marker.
+const test = base.extend<{ returningPage: Page }>({
+  returningPage: async ({ page }, use) => {
+    const user = TEST_USERS.owner1;
+    const client = await MongoClient.connect(
+      process.env.MONGO_URL ?? 'mongodb://127.0.0.1:27017/timehuddle_test?replicaSet=rs0',
+    );
+    try {
+      const users = client.db().collection('users');
+      const previous = await users.findOneAndUpdate(
+        { 'emails.address': user.email },
+        { $set: { releaseNotesSeenVersion: '0.0.1' } },
+        { projection: { releaseNotesSeenVersion: 1 } },
+      );
+      if (!previous) throw new Error('Missing returning user');
+      try {
+        await loginAs(page, user);
+        await use(page);
+      } finally {
+        await users.updateOne(
+          { _id: previous._id },
+          previous.releaseNotesSeenVersion === undefined
+            ? { $unset: { releaseNotesSeenVersion: '' } }
+            : { $set: { releaseNotesSeenVersion: previous.releaseNotesSeenVersion } },
+        );
+      }
+    } finally {
+      await client.close();
+    }
+  },
+});
 
 // Browser clicks alone can pass under system UI. Check the full hit area
 // against the edge reported by the closed iPhone Duo simulator (#1012).
@@ -35,15 +69,39 @@ test('an open account menu follows the avatar when the status bar changes sides'
   await expect(page).toHaveURL(/\/app\/settings/);
 });
 
-test('Huddle and its dialog stay clear of the right status area', async ({ page }) => {
+test('the account menu shrinks within both safe edges on narrow screens', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { right: 84 } });
+  await loginAs(page, TEST_USERS.owner1);
+  await page.getByRole('button', { name: 'Account menu' }).click();
+  // Check the outer panel, including its border, not just the inner list.
+  const panel = page.locator('.account-menu');
+  await expectInside(panel, 16, 220);
+
+  // Less space than Dropdown's usual 12rem minimum, with the opposite edge reserved.
+  await page.setViewportSize({ width: 280, height: 700 });
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 84, right: 0 } });
+  await expectInside(panel, 100, 264);
+  await panel.getByRole('menuitem', { name: 'Settings' }).click();
+  await expect(page).toHaveURL(/\/app\/settings/);
+});
+
+test('dismiss the update banner and open New conversation clear of the status area', async ({
+  returningPage: page,
+}) => {
   await page.setViewportSize({ width: 466, height: 678 });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { right: 84, bottom: 34 } });
-  await loginAs(page, TEST_USERS.owner1);
   const teamId = await selectSharedTestTeam(page);
   await page.goto(`/app/huddle?team=${teamId}`);
   await expectInside(page.getByRole('button', { name: 'Account menu' }), 0, 382);
   await expectInside(page.getByRole('button', { name: /^Notifications(,|$)/ }), 0, 382);
+  const dismiss = page.getByRole('button', { name: 'Dismiss what’s new' });
+  await expectInside(dismiss, 0, 382);
+  await dismiss.click();
+  await expect(dismiss).toBeHidden();
+
   const nav = page.getByRole('navigation', { name: 'Bottom navigation' });
   const more = nav.getByRole('button', { name: 'More' });
   await expectInside(more, 0, 382);
