@@ -65,3 +65,51 @@ test('Huddle and its dialog stay clear of the right status area', async ({ page 
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
 });
+
+test('five tabs use the native bar region and give Huddle the bottom row back', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 466, height: 678 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { right: 84, bottom: 34 } });
+  await loginAs(page, TEST_USERS.owner1);
+  await page.goto('/app/huddle');
+
+  // A web-only update has the safe-area insets but no bar region from UIKit.
+  const bottom = page.getByRole('navigation', { name: 'Bottom navigation' });
+  const main = page.getByRole('main');
+  await expect(bottom).toBeVisible();
+  await expect(main).toHaveCSS('padding-bottom', '98px');
+
+  const publishBar = (height: number) =>
+    page.evaluate((height) => {
+      window.timeHuddleSideBar = { left: 386, top: 174, width: 56, height };
+      window.dispatchEvent(new Event('timehuddle:sidebar'));
+    }, height);
+  await publishBar(470);
+  const side = page.getByRole('navigation', { name: 'Side navigation' });
+  await expect(side).toBeVisible();
+  await expect(bottom).toHaveCount(0);
+  await expect(main).toHaveCSS('padding-bottom', '34px');
+  await expect(side.locator('[aria-current="page"]')).toHaveAccessibleName('Huddle');
+
+  let previousBottom = 174;
+  for (const name of ['Home', 'Huddle', 'Clock In', 'Tickets', 'More']) {
+    const tab = side.getByRole('button', { name });
+    await expectInside(tab, 386, 442);
+    const box = (await tab.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(previousBottom);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    previousBottom = box.y + box.height;
+  }
+  expect(previousBottom).toBeLessThanOrEqual(644);
+  await side.getByRole('button', { name: 'More' }).click();
+  const sheet = page.getByRole('dialog', { name: 'More' });
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+
+  // The available region can shrink without a viewport resize.
+  await publishBar(240);
+  await expect(bottom).toBeVisible();
+  await expect(main).toHaveCSS('padding-bottom', '98px');
+});

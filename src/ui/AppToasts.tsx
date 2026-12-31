@@ -47,7 +47,7 @@ export const AppToasts: React.FC = () => {
   return (
     <MotionConfig reducedMotion="user">
       <div
-        className="app-toasts pointer-events-none fixed inset-x-4 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 md:inset-x-auto md:bottom-4 md:end-4 md:items-end"
+        className="app-toasts pointer-events-none fixed inset-x-4 bottom-[calc(var(--bottom-nav-height)+1.5rem+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 md:inset-x-auto md:bottom-4 md:end-4 md:items-end"
         aria-live="polite"
       >
         <AnimatePresence initial={false}>

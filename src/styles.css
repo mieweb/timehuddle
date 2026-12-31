@@ -62,7 +62,7 @@ html[data-theme='dark'] {
 }
 
 /* Bottom nav safe area — sits above the iPhone home indicator */
-.bottom-nav {
+.bottom-nav:not([data-side]) {
   height: calc(var(--bottom-nav-height) + max(env(safe-area-inset-bottom), 0px));
   padding-bottom: max(env(safe-area-inset-bottom), 0px);
   padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
@@ -71,6 +71,15 @@ html[data-theme='dark'] {
 
 /* Main scroll area on mobile — clears bottom nav + home indicator */
 @media not (min-width: 768px) {
+  :root:has(.bottom-nav[data-side]) {
+    --bottom-nav-height: 0px;
+  }
+
+  .app-toasts {
+    margin-left: env(safe-area-inset-left, 0px);
+    margin-right: env(safe-area-inset-right, 0px);
+  }
+
   :root:not([data-keyboard-open]) .app-main-scroll {
     padding-bottom: calc(var(--bottom-nav-height) + max(env(safe-area-inset-bottom), 0px));
   }

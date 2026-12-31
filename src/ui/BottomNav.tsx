@@ -1,5 +1,5 @@
 /**
- * BottomNav — Mobile-only bottom navigation bar.
+ * BottomNav — Mobile navigation, placed at the bottom or in an available side bar.
  *
  * Visible only on small screens (md:hidden).
  * Five tabs: Dashboard, Huddle, Clock In/Out (center FAB), Tickets, More.
@@ -35,7 +35,7 @@ import { useKeyboardInset } from '@mieweb/ui/hooks';
 import { Capacitor } from '@capacitor/core';
 import { Film } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
-import React, { useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 
 import { useClockToggle } from '../lib/useClockToggle';
 import { useSession } from '../lib/useSession';
@@ -61,6 +61,27 @@ const TABS: NavTab[] = [
   { icon: ClipboardListIcon, label: 'Tickets', href: '/app/tickets' },
   { icon: MoreHorizontalIcon, label: 'More', href: '', isMore: true },
 ];
+
+const NAV_LABELS = { bottom: 'Bottom navigation', side: 'Side navigation' };
+
+declare global {
+  interface Window {
+    // MainViewController publishes UIKit's bar region in WebView coordinates.
+    timeHuddleSideBar?: { left: number; top: number; width: number; height: number };
+  }
+}
+
+function subscribeToBar(listener: () => void) {
+  window.addEventListener('timehuddle:sidebar', listener);
+  return () => window.removeEventListener('timehuddle:sidebar', listener);
+}
+
+function sideBarFrame() {
+  const frame = window.timeHuddleSideBar;
+  // Keep the bottom row on older shells and whenever the system needs more
+  // room. Each tab gets the same 56pt target as the central clock button.
+  return frame && frame.width >= 56 && frame.height >= TABS.length * 56 ? frame : undefined;
+}
 
 interface MoreItem {
   icon: LucideIcon;
@@ -89,6 +110,7 @@ const MORE_TILE_CLASS =
   'flex flex-col items-center gap-1.5 rounded-xl bg-neutral-50 py-4 text-neutral-700 transition-colors hover:bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700';
 
 export const BottomNav: React.FC = () => {
+  const sideBar = useSyncExternalStore(subscribeToBar, sideBarFrame);
   // Older native shells may receive this web bundle before the Keyboard plugin.
   // The shared hook publishes one keyboard state for the bar and its clearance.
   useKeyboardInset({
@@ -185,16 +207,24 @@ export const BottomNav: React.FC = () => {
   return (
     <MotionConfig transition={{ type: 'spring', damping: 26, stiffness: 300 }}>
       <nav
-        className="bottom-nav fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900 md:hidden"
-        aria-label="Bottom navigation"
+        className={`bottom-nav fixed z-40 flex items-center md:hidden ${
+          sideBar
+            ? 'flex-col justify-evenly'
+            : 'inset-x-0 bottom-0 justify-around border-t border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900'
+        }`}
+        data-side={sideBar ? '' : undefined}
+        style={sideBar}
+        aria-label={sideBar ? NAV_LABELS.side : NAV_LABELS.bottom}
       >
         {/* The FAB and tab buttons stay raw: `Button` wraps its children in a
             single `truncate` span and its base is a horizontal `inline-flex`,
             neither of which can express an icon stacked over a label. */}
         {TABS.map((tab) => {
-          const isActive =
-            isActivePath(pathname, tab.href) ||
-            (tab.href === '/app/dashboard' && pathname === '/app');
+          // More has no route of its own. An empty href would match every page.
+          const isActive = tab.isMore
+            ? moreItems.some((item) => isActivePath(pathname, item.href))
+            : isActivePath(pathname, tab.href) ||
+              (tab.href === '/app/dashboard' && pathname === '/app');
 
           if (tab.isFab) {
             return (
@@ -243,8 +273,10 @@ export const BottomNav: React.FC = () => {
               aria-label={tab.isMore ? MEDIA_TEXT.moreLabel(tab.label, media.attention) : tab.label}
               aria-current={isActive ? 'page' : undefined}
               aria-haspopup={tab.isMore ? 'dialog' : undefined}
+              aria-expanded={tab.isMore ? moreOpen : undefined}
               className={[
-                'relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2 text-xs transition-colors',
+                'relative flex flex-col items-center justify-center gap-0.5 py-2 text-xs transition-colors',
+                sideBar ? 'h-14 w-full shrink-0' : 'flex-1',
                 isActive
                   ? 'text-primary-600 dark:text-primary-400'
                   : 'text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200',
