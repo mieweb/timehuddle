@@ -179,7 +179,7 @@ test.describe('Huddle conversation topics', () => {
     // Closed, and nothing can be written until the writer says where it goes.
     await expect(page.getByText('Closed', { exact: true })).toBeVisible();
     await expect(inboxComposer(page)).toBeDisabled();
-    await expect(inboxComposer(page)).toHaveAttribute('placeholder', /Choose where to post/);
+    await expect(inboxComposer(page)).toHaveAttribute('placeholder', /This standup is closed/);
 
     await page.getByRole('button', { name: 'Choose where to post' }).click();
     // The closed day itself is not on the list; the open workday is.
