@@ -48,26 +48,36 @@ async function expectInside(control: Locator, left: number, right: number) {
     .toBeLessThanOrEqual(right);
 }
 
-test('an open account menu follows the avatar when the status bar changes sides', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 678, height: 466 });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 84 } });
-  await loginAs(page, TEST_USERS.owner1);
-  await expectInside(page.getByRole('button', { name: /^Switch organization/ }), 84, 678);
-  const avatar = page.getByRole('button', { name: 'Account menu' });
-  await avatar.click();
-  const menu = page.getByRole('menu');
-  await expectInside(menu, 84, 678);
+for (const dir of ['ltr', 'rtl'] as const) {
+  test(`the open account menu follows the avatar through a half-turn (${dir})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 678, height: 466 });
+    const cdp = await page.context().newCDPSession(page);
+    const leftBar = { left: 84, right: 0 };
+    const rightBar = { left: 0, right: 84 };
+    const [before, after] = dir === 'ltr' ? [leftBar, rightBar] : [rightBar, leftBar];
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: before });
+    await loginAs(page, TEST_USERS.owner1);
+    await page.evaluate((direction) => (document.documentElement.dir = direction), dir);
+    await expectInside(
+      page.getByRole('button', { name: /^Switch organization/ }),
+      before.left,
+      678 - before.right,
+    );
+    const avatar = page.getByRole('button', { name: 'Account menu' });
+    await avatar.click();
+    const panel = page.locator('.account-menu');
+    await expectInside(panel, before.left + 16, 678 - before.right - 16);
 
-  // Rotating 180 degrees leaves the viewport size unchanged.
-  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { left: 0, right: 84 } });
-  await expectInside(avatar, 0, 594);
-  await expectInside(menu, 0, 594);
-  await menu.getByRole('menuitem', { name: 'Settings' }).click();
-  await expect(page).toHaveURL(/\/app\/settings/);
-});
+    // Move the status controls to the avatar's side without resizing the viewport.
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: after });
+    await expectInside(avatar, after.left, 678 - after.right);
+    await expectInside(panel, after.left + 16, 678 - after.right - 16);
+    await panel.getByRole('menuitem', { name: 'Settings' }).click();
+    await expect(page).toHaveURL(/\/app\/settings/);
+  });
+}
 
 test('the account menu shrinks within both safe edges on narrow screens', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });

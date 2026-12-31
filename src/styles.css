@@ -24,25 +24,16 @@ html[data-theme='dark'] {
   padding-top: max(env(safe-area-inset-top), 0px);
 }
 
-/* The avatar sits one header gutter inside the safe edge. Leave the same
-   gutter on the opposite side when the menu needs to shrink. */
+/* The avatar is last in the full-width header row. Use the same safe gutters
+   for its fixed menu so a half-turn moves both even without a resize event.
+   The auto margin aligns the menu to the end of the row in either direction. */
 .account-menu {
-  width: min(224px, 100% - 2rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-}
-
-/* Turning between landscape orientations can move the avatar without a resize.
-   Follow it even while the portaled menu is open. Only override Dropdown's
-   inline horizontal position where the browser can anchor it to the button. */
-@supports (inset-inline-end: anchor(end)) {
-  .account-menu-trigger {
-    anchor-name: --account-menu-trigger;
-  }
-
-  .account-menu {
-    position-anchor: --account-menu-trigger;
-    inset-inline-start: auto !important;
-    inset-inline-end: anchor(end) !important;
-  }
+  --menu-left: calc(1rem + env(safe-area-inset-left, 0px));
+  --menu-right: calc(1rem + env(safe-area-inset-right, 0px));
+  left: var(--menu-left) !important; /* Override Dropdown's inline left only. */
+  right: var(--menu-right);
+  margin-inline-start: auto;
+  width: min(224px, 100% - var(--menu-left) - var(--menu-right));
 }
 
 /* Keep the actual scrollports clear, so scrolling sideways can't move a
